@@ -1,0 +1,355 @@
+package httptransport
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+
+	"artifact-registry/internal/domain"
+	"artifact-registry/internal/infrastructure/database"
+	"artifact-registry/internal/security/audit"
+	"artifact-registry/internal/security/auth"
+	"artifact-registry/internal/security/rbac"
+	"artifact-registry/internal/transport/http/middleware"
+
+	"github.com/google/uuid"
+)
+
+// Router связывает HTTP-маршруты с движком и подсистемами безопасности.
+type Router struct {
+	mux        *http.ServeMux
+	db         *database.PostgresDB
+	engine     *domain.RepositoryEngine
+	enforcer   *rbac.Enforcer
+	auditLog   *audit.Logger
+	ociHandler http.Handler
+	npmHandler http.Handler
+}
+
+// NewRouter создает и настраивает HTTP-маршрутизатор.
+func NewRouter(
+	db *database.PostgresDB,
+	engine *domain.RepositoryEngine,
+	enforcer *rbac.Enforcer,
+	auditLog *audit.Logger,
+	ociHandler http.Handler,
+	npmHandler http.Handler,
+) http.Handler {
+	r := &Router{
+		mux:        http.NewServeMux(),
+		db:         db,
+		engine:     engine,
+		enforcer:   enforcer,
+		auditLog:   auditLog,
+		ociHandler: ociHandler,
+		npmHandler: npmHandler,
+	}
+
+	r.registerRoutes()
+	return middleware.AuthMiddleware(db)(r.mux)
+}
+
+func (r *Router) registerRoutes() {
+	// Системные эндпоинты и безопасность
+	r.mux.HandleFunc("GET /api/v1/health", r.handleHealth)
+	r.mux.HandleFunc("GET /api/v1/auth/me", r.handleMe)
+	r.mux.HandleFunc("POST /api/v1/auth/change-password", r.handleChangePassword)
+	r.mux.HandleFunc("POST /api/v1/auth/tokens", r.handleCreateToken)
+
+	// Управление репозиториями
+	r.mux.HandleFunc("GET /api/v1/repositories", r.handleListRepositories)
+	r.mux.HandleFunc("POST /api/v1/repositories", r.handleCreateRepository)
+
+	// Подключаемый модуль OCI / Docker Registry V2
+	if r.ociHandler != nil {
+		r.mux.Handle("/v2/", r.ociHandler)
+		r.mux.Handle("/v2", r.ociHandler)
+	}
+
+	// Подключаемый модуль NPM Registry
+	if r.npmHandler != nil {
+		r.mux.Handle("/npm/", r.npmHandler)
+	}
+
+	// Базовый унифицированный транспорт для артефактов (Raw / проверка RBAC и Immutability)
+	r.mux.HandleFunc("GET /repository/{repoKey}/{path...}", r.handleDownloadArtifact)
+	r.mux.HandleFunc("PUT /repository/{repoKey}/{path...}", r.handleUploadArtifact)
+}
+
+func (r *Router) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if actor.IsAnonymous {
+		http.Error(w, "требуется аутентификация", http.StatusUnauthorized)
+		return
+	}
+	writeJSON(w, http.StatusOK, actor)
+}
+
+type changePasswordRequest struct {
+	NewPassword string `json:"new_password"`
+}
+
+func (r *Router) handleChangePassword(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if actor.IsAnonymous || actor.UserID == nil {
+		http.Error(w, "требуется аутентификация", http.StatusUnauthorized)
+		return
+	}
+
+	var body changePasswordRequest
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil || len(body.NewPassword) < 10 {
+		http.Error(w, "новый пароль должен содержать минимум 10 символов", http.StatusBadRequest)
+		return
+	}
+
+	hash, err := auth.HashPassword(body.NewPassword)
+	if err != nil {
+		http.Error(w, "ошибка хэширования пароля", http.StatusInternalServerError)
+		return
+	}
+
+	if err := r.db.UpdateUserPassword(req.Context(), *actor.UserID, hash); err != nil {
+		http.Error(w, "ошибка обновления пароля", http.StatusInternalServerError)
+		return
+	}
+
+	r.auditLog.Log(domain.AuditEvent{
+		ActorID:       actor.UserID,
+		ActorUsername: actor.Username,
+		Action:        domain.AuditActionLogin,
+		Path:          "/api/v1/auth/change-password",
+		ClientIP:      extractIP(req),
+		UserAgent:     req.UserAgent(),
+	})
+
+	writeJSON(w, http.StatusOK, map[string]string{"message": "пароль успешно обновлен"})
+}
+
+type createTokenRequest struct {
+	Name string      `json:"name"`
+	Role domain.Role `json:"role"`
+}
+
+func (r *Router) handleCreateToken(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermWrite, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+	if actor.UserID == nil {
+		http.Error(w, "требуется аутентификация", http.StatusUnauthorized)
+		return
+	}
+
+	var body createTokenRequest
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Name == "" {
+		http.Error(w, "некорректные параметры запроса", http.StatusBadRequest)
+		return
+	}
+
+	targetRole := body.Role
+	if targetRole == "" || actor.Role != domain.RoleAdmin {
+		targetRole = actor.Role
+	}
+
+	plainToken, tokenHash, err := auth.GenerateAPIToken()
+	if err != nil {
+		http.Error(w, "ошибка генерации токена", http.StatusInternalServerError)
+		return
+	}
+
+	tokenRecord := &domain.Token{
+		ID:        uuid.New(),
+		UserID:    *actor.UserID,
+		Name:      body.Name,
+		TokenHash: tokenHash,
+		Role:      targetRole,
+	}
+
+	if err := r.db.CreateToken(req.Context(), tokenRecord); err != nil {
+		http.Error(w, "ошибка сохранения токена", http.StatusInternalServerError)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"id":    tokenRecord.ID,
+		"name":  tokenRecord.Name,
+		"role":  tokenRecord.Role,
+		"token": plainToken,
+	})
+}
+
+func (r *Router) handleListRepositories(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermRead, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	repos, err := r.db.ListRepositories(req.Context())
+	if err != nil {
+		http.Error(w, "ошибка получения списка репозиториев", http.StatusInternalServerError)
+		return
+	}
+	if repos == nil {
+		repos = []domain.Repository{}
+	}
+
+	writeJSON(w, http.StatusOK, repos)
+}
+
+func (r *Router) handleCreateRepository(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	var repo domain.Repository
+	if err := json.NewDecoder(req.Body).Decode(&repo); err != nil || repo.Key == "" || repo.Format == "" {
+		http.Error(w, "некорректная конфигурация репозитория", http.StatusBadRequest)
+		return
+	}
+	if repo.Type == "" {
+		repo.Type = domain.RepoTypeHosted
+	}
+
+	if err := r.db.CreateRepository(req.Context(), &repo); err != nil {
+		http.Error(w, fmt.Sprintf("ошибка создания репозитория: %v", err), http.StatusConflict)
+		return
+	}
+
+	writeJSON(w, http.StatusCreated, repo)
+}
+
+func (r *Router) handleUploadArtifact(w http.ResponseWriter, req *http.Request) {
+	repoKey := req.PathValue("repoKey")
+	artPath := req.PathValue("path")
+
+	repo, err := r.db.GetRepositoryByKey(req.Context(), repoKey)
+	if err != nil {
+		if errors.Is(err, domain.ErrRepositoryNotFound) {
+			http.Error(w, "репозиторий не найден", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "внутренняя ошибка сервера", http.StatusInternalServerError)
+		return
+	}
+
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermWrite, repo); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	expectedSHA256 := req.Header.Get("X-Checksum-Sha256")
+	art, err := r.engine.UploadArtifact(req.Context(), repoKey, artPath, req.Body, expectedSHA256)
+	if err != nil {
+		if errors.Is(err, domain.ErrArtifactAlreadyExists) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	r.auditLog.Log(domain.AuditEvent{
+		ActorID:        actor.UserID,
+		ActorUsername:  actor.Username,
+		Action:         domain.AuditActionUpload,
+		RepositoryKey:  repoKey,
+		ArtifactSHA256: art.SHA256,
+		Path:           artPath,
+		ClientIP:       extractIP(req),
+		UserAgent:      req.UserAgent(),
+	})
+
+	writeJSON(w, http.StatusCreated, art)
+}
+
+func (r *Router) handleDownloadArtifact(w http.ResponseWriter, req *http.Request) {
+	repoKey := req.PathValue("repoKey")
+	artPath := req.PathValue("path")
+
+	repo, err := r.db.GetRepositoryByKey(req.Context(), repoKey)
+	if err != nil {
+		if errors.Is(err, domain.ErrRepositoryNotFound) {
+			http.Error(w, "репозиторий не найден", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "внутренняя ошибка сервера", http.StatusInternalServerError)
+		return
+	}
+
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermRead, repo); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	stream, art, err := r.engine.DownloadArtifact(req.Context(), repoKey, artPath)
+	if err != nil {
+		if errors.Is(err, domain.ErrArtifactNotFound) {
+			http.Error(w, "артефакт не найден", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "внутренняя ошибка сервера", http.StatusInternalServerError)
+		return
+	}
+	defer func() { _ = stream.Close() }()
+
+	r.auditLog.Log(domain.AuditEvent{
+		ActorID:        actor.UserID,
+		ActorUsername:  actor.Username,
+		Action:         domain.AuditActionDownload,
+		RepositoryKey:  repoKey,
+		ArtifactSHA256: art.SHA256,
+		Path:           artPath,
+		ClientIP:       extractIP(req),
+		UserAgent:      req.UserAgent(),
+	})
+
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", strconv.FormatInt(art.SizeBytes, 10))
+	w.Header().Set("X-Checksum-Sha256", art.SHA256)
+	w.Header().Set("ETag", fmt.Sprintf(`"%s"`, art.SHA256))
+	w.WriteHeader(http.StatusOK)
+
+	_, _ = io.Copy(w, stream)
+}
+
+func handleSecurityError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, domain.ErrUnauthorized):
+		w.Header().Set("WWW-Authenticate", `Basic realm="Artifact Registry"`)
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+	case errors.Is(err, domain.ErrPasswordChangeReq):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	case errors.Is(err, domain.ErrForbidden):
+		http.Error(w, err.Error(), http.StatusForbidden)
+	default:
+		http.Error(w, "доступ запрещен", http.StatusForbidden)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func extractIP(req *http.Request) string {
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
+	if err != nil {
+		return req.RemoteAddr
+	}
+	return host
+}
