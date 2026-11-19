@@ -101,6 +101,64 @@ type MavenArtifact struct {
 	UpdatedAt    time.Time
 }
 
+// APTPackage описывает загруженный .deb пакет в репозитории APT.
+type APTPackage struct {
+	ID            uuid.UUID
+	RepositoryID  uuid.UUID
+	Distribution  string
+	Component     string
+	Architecture  string
+	PackageName   string
+	Version       string
+	PoolPath      string
+	ControlStanza string
+	BlobSHA256    string
+	BlobMD5       string
+	SizeBytes     int64
+	CreatedAt     time.Time
+}
+
+// APTReleaseIndex хранит сгенерированные и подписанные индексные файлы APT для дистрибутива.
+type APTReleaseIndex struct {
+	RepositoryID    uuid.UUID
+	Distribution    string
+	Component       string
+	Architecture    string
+	PackagesPlain   []byte
+	PackagesGz      []byte
+	ReleasePlain    []byte
+	ReleaseGPG      []byte
+	InReleaseSigned []byte
+	UpdatedAt       time.Time
+}
+
+// RPMPackage описывает загруженный .rpm пакет в репозитории YUM/DNF.
+type RPMPackage struct {
+	ID           uuid.UUID
+	RepositoryID uuid.UUID
+	Name         string
+	Epoch        int
+	Version      string
+	Release      string
+	Arch         string
+	Summary      string
+	Description  string
+	Filename     string
+	BlobSHA256   string
+	SizeBytes    int64
+	CreatedAt    time.Time
+}
+
+// RPMRepoMetadata хранит сгенерированные и GPG-подписанные файлы repodata/ для DNF/YUM.
+type RPMRepoMetadata struct {
+	RepositoryID  uuid.UUID
+	RepomdXML     []byte
+	RepomdAsc     []byte
+	PrimaryXMLGz  []byte
+	PrimarySHA256 string
+	UpdatedAt     time.Time
+}
+
 // NewPostgresDB создает пул соединений и инициализирует схему БД.
 func NewPostgresDB(ctx context.Context, cfg config.DatabaseConfig) (*PostgresDB, error) {
 	connStr := fmt.Sprintf(
@@ -307,6 +365,72 @@ func (db *PostgresDB) initSchema(ctx context.Context) error {
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_maven_artifacts_path ON maven_artifacts(repository_id, artifact_path);
+
+	-- Таблица пакетов Debian / Astra Linux (.deb)
+	CREATE TABLE IF NOT EXISTS apt_packages (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		distribution VARCHAR(64) NOT NULL DEFAULT 'stable',
+		component VARCHAR(64) NOT NULL DEFAULT 'main',
+		architecture VARCHAR(32) NOT NULL,
+		package_name VARCHAR(255) NOT NULL,
+		version VARCHAR(128) NOT NULL,
+		pool_path TEXT NOT NULL,
+		control_stanza TEXT NOT NULL,
+		blob_sha256 VARCHAR(64) NOT NULL,
+		blob_md5 VARCHAR(32) NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		CONSTRAINT uq_apt_pkg_version UNIQUE (repository_id, distribution, component, architecture, package_name, version)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_apt_packages_lookup ON apt_packages(repository_id, distribution, component, architecture);
+	CREATE INDEX IF NOT EXISTS idx_apt_packages_pool ON apt_packages(repository_id, pool_path);
+
+	-- Таблица сгенерированных и GPG-подписанных индексов APT (Packages, Release, InRelease)
+	CREATE TABLE IF NOT EXISTS apt_release_indexes (
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		distribution VARCHAR(64) NOT NULL,
+		component VARCHAR(64) NOT NULL,
+		architecture VARCHAR(32) NOT NULL,
+		packages_plain BYTEA NOT NULL,
+		packages_gz BYTEA NOT NULL,
+		release_plain BYTEA NOT NULL,
+		release_gpg BYTEA NOT NULL,
+		inrelease_signed BYTEA NOT NULL,
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (repository_id, distribution, component, architecture)
+	);
+	-- Таблица пакетов RPM (RHEL / Rocky / Fedora / РЕД ОС)
+	CREATE TABLE IF NOT EXISTS rpm_packages (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		name VARCHAR(255) NOT NULL,
+		epoch INTEGER NOT NULL DEFAULT 0,
+		version VARCHAR(128) NOT NULL,
+		release VARCHAR(128) NOT NULL,
+		arch VARCHAR(32) NOT NULL,
+		summary TEXT NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '',
+		filename TEXT NOT NULL,
+		blob_sha256 VARCHAR(64) NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		CONSTRAINT uq_rpm_pkg_nevra UNIQUE (repository_id, name, epoch, version, release, arch)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_rpm_packages_repo ON rpm_packages(repository_id, name);
+	CREATE INDEX IF NOT EXISTS idx_rpm_packages_filename ON rpm_packages(repository_id, filename);
+
+	-- Таблица сгенерированных метаданных repodata/ (repomd.xml, repomd.xml.asc, primary.xml.gz)
+	CREATE TABLE IF NOT EXISTS rpm_repo_metadata (
+		repository_id UUID PRIMARY KEY REFERENCES repositories(id) ON DELETE CASCADE,
+		repomd_xml BYTEA NOT NULL,
+		repomd_asc BYTEA NOT NULL,
+		primary_xml_gz BYTEA NOT NULL,
+		primary_sha256 VARCHAR(64) NOT NULL,
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	);
 	`
 	_, err := db.Pool.Exec(ctx, schema)
 	return err
@@ -1004,4 +1128,266 @@ func (db *PostgresDB) InsertAuditEvent(ctx context.Context, ev *domain.AuditEven
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	`, ev.ID, ev.Timestamp, ev.ActorID, ev.ActorUsername, ev.Action, ev.RepositoryKey, ev.ArtifactSHA256, ev.Path, ev.ClientIP, ev.UserAgent)
 	return err
+}
+
+// SaveAPTPackage сохраняет метаданные .deb пакета с проверкой правила immutability.
+func (db *PostgresDB) SaveAPTPackage(ctx context.Context, p *APTPackage, isImmutable bool) error {
+	if p.ID == uuid.Nil {
+		p.ID = uuid.New()
+	}
+
+	if isImmutable {
+		_, err := db.Pool.Exec(ctx, `
+			INSERT INTO apt_packages (id, repository_id, distribution, component, architecture, package_name, version, pool_path, control_stanza, blob_sha256, blob_md5, size_bytes, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+		`, p.ID, p.RepositoryID, p.Distribution, p.Component, p.Architecture, p.PackageName, p.Version, p.PoolPath, p.ControlStanza, p.BlobSHA256, p.BlobMD5, p.SizeBytes)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrArtifactAlreadyExists
+			}
+			return fmt.Errorf("insert immutable apt package: %w", err)
+		}
+		return nil
+	}
+
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO apt_packages (id, repository_id, distribution, component, architecture, package_name, version, pool_path, control_stanza, blob_sha256, blob_md5, size_bytes, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+		ON CONFLICT (repository_id, distribution, component, architecture, package_name, version) DO UPDATE
+		SET pool_path = EXCLUDED.pool_path,
+		    control_stanza = EXCLUDED.control_stanza,
+		    blob_sha256 = EXCLUDED.blob_sha256,
+		    blob_md5 = EXCLUDED.blob_md5,
+		    size_bytes = EXCLUDED.size_bytes,
+		    created_at = NOW()
+	`, p.ID, p.RepositoryID, p.Distribution, p.Component, p.Architecture, p.PackageName, p.Version, p.PoolPath, p.ControlStanza, p.BlobSHA256, p.BlobMD5, p.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("upsert apt package: %w", err)
+	}
+	return nil
+}
+
+// ListAPTPackages возвращает все .deb пакеты репозитория для пересборки индексов.
+func (db *PostgresDB) ListAPTPackages(ctx context.Context, repoID uuid.UUID) ([]APTPackage, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, repository_id, distribution, component, architecture, package_name, version, pool_path, control_stanza, blob_sha256, blob_md5, size_bytes, created_at
+		FROM apt_packages
+		WHERE repository_id = $1
+		ORDER BY distribution ASC, component ASC, architecture ASC, package_name ASC, version ASC
+	`, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("list apt packages: %w", err)
+	}
+	defer rows.Close()
+
+	var list []APTPackage
+	for rows.Next() {
+		var p APTPackage
+		if err := rows.Scan(&p.ID, &p.RepositoryID, &p.Distribution, &p.Component, &p.Architecture, &p.PackageName, &p.Version, &p.PoolPath, &p.ControlStanza, &p.BlobSHA256, &p.BlobMD5, &p.SizeBytes, &p.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan apt package: %w", err)
+		}
+		list = append(list, p)
+	}
+	return list, rows.Err()
+}
+
+// GetAPTPackageByPoolPath находит .deb пакет по относительному пути в пуле (`pool/main/f/foo/foo_1.0_amd64.deb`).
+func (db *PostgresDB) GetAPTPackageByPoolPath(ctx context.Context, repoID uuid.UUID, poolPath string) (*APTPackage, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT id, repository_id, distribution, component, architecture, package_name, version, pool_path, control_stanza, blob_sha256, blob_md5, size_bytes, created_at
+		FROM apt_packages
+		WHERE repository_id = $1 AND pool_path = $2
+		LIMIT 1
+	`, repoID, poolPath)
+
+	var p APTPackage
+	err := row.Scan(&p.ID, &p.RepositoryID, &p.Distribution, &p.Component, &p.Architecture, &p.PackageName, &p.Version, &p.PoolPath, &p.ControlStanza, &p.BlobSHA256, &p.BlobMD5, &p.SizeBytes, &p.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get apt package by pool path: %w", err)
+	}
+	return &p, nil
+}
+
+// SaveAPTReleaseIndex сохраняет сгенерированные и GPG-подписанные индексы APT.
+func (db *PostgresDB) SaveAPTReleaseIndex(ctx context.Context, idx *APTReleaseIndex) error {
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO apt_release_indexes (repository_id, distribution, component, architecture, packages_plain, packages_gz, release_plain, release_gpg, inrelease_signed, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		ON CONFLICT (repository_id, distribution, component, architecture) DO UPDATE
+		SET packages_plain = EXCLUDED.packages_plain,
+		    packages_gz = EXCLUDED.packages_gz,
+		    release_plain = EXCLUDED.release_plain,
+		    release_gpg = EXCLUDED.release_gpg,
+		    inrelease_signed = EXCLUDED.inrelease_signed,
+		    updated_at = NOW()
+	`, idx.RepositoryID, idx.Distribution, idx.Component, idx.Architecture, idx.PackagesPlain, idx.PackagesGz, idx.ReleasePlain, idx.ReleaseGPG, idx.InReleaseSigned)
+	if err != nil {
+		return fmt.Errorf("save apt release index: %w", err)
+	}
+	return nil
+}
+
+// GetAPTReleaseIndex возвращает индексные файлы для указанного дистрибутива, компонента и архитектуры.
+func (db *PostgresDB) GetAPTReleaseIndex(ctx context.Context, repoID uuid.UUID, dist, comp, arch string) (*APTReleaseIndex, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT repository_id, distribution, component, architecture, packages_plain, packages_gz, release_plain, release_gpg, inrelease_signed, updated_at
+		FROM apt_release_indexes
+		WHERE repository_id = $1 AND distribution = $2 AND component = $3 AND architecture = $4
+		LIMIT 1
+	`, repoID, dist, comp, arch)
+
+	var idx APTReleaseIndex
+	err := row.Scan(&idx.RepositoryID, &idx.Distribution, &idx.Component, &idx.Architecture, &idx.PackagesPlain, &idx.PackagesGz, &idx.ReleasePlain, &idx.ReleaseGPG, &idx.InReleaseSigned, &idx.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get apt release index: %w", err)
+	}
+	return &idx, nil
+}
+
+// GetAPTReleaseByDist возвращает первый доступный индекс для дистрибутива (для файлов Release / InRelease / Release.gpg).
+func (db *PostgresDB) GetAPTReleaseByDist(ctx context.Context, repoID uuid.UUID, dist string) (*APTReleaseIndex, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT repository_id, distribution, component, architecture, packages_plain, packages_gz, release_plain, release_gpg, inrelease_signed, updated_at
+		FROM apt_release_indexes
+		WHERE repository_id = $1 AND distribution = $2
+		ORDER BY updated_at DESC
+		LIMIT 1
+	`, repoID, dist)
+
+	var idx APTReleaseIndex
+	err := row.Scan(&idx.RepositoryID, &idx.Distribution, &idx.Component, &idx.Architecture, &idx.PackagesPlain, &idx.PackagesGz, &idx.ReleasePlain, &idx.ReleaseGPG, &idx.InReleaseSigned, &idx.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get apt release by dist: %w", err)
+	}
+	return &idx, nil
+}
+
+// SaveRPMPackage сохраняет метаданные .rpm пакета с проверкой правила immutability.
+func (db *PostgresDB) SaveRPMPackage(ctx context.Context, p *RPMPackage, isImmutable bool) error {
+	if p.ID == uuid.Nil {
+		p.ID = uuid.New()
+	}
+
+	if isImmutable {
+		_, err := db.Pool.Exec(ctx, `
+			INSERT INTO rpm_packages (id, repository_id, name, epoch, version, release, arch, summary, description, filename, blob_sha256, size_bytes, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+		`, p.ID, p.RepositoryID, p.Name, p.Epoch, p.Version, p.Release, p.Arch, p.Summary, p.Description, p.Filename, p.BlobSHA256, p.SizeBytes)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrArtifactAlreadyExists
+			}
+			return fmt.Errorf("insert immutable rpm package: %w", err)
+		}
+		return nil
+	}
+
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO rpm_packages (id, repository_id, name, epoch, version, release, arch, summary, description, filename, blob_sha256, size_bytes, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
+		ON CONFLICT (repository_id, name, epoch, version, release, arch) DO UPDATE
+		SET summary = EXCLUDED.summary,
+		    description = EXCLUDED.description,
+		    filename = EXCLUDED.filename,
+		    blob_sha256 = EXCLUDED.blob_sha256,
+		    size_bytes = EXCLUDED.size_bytes,
+		    created_at = NOW()
+	`, p.ID, p.RepositoryID, p.Name, p.Epoch, p.Version, p.Release, p.Arch, p.Summary, p.Description, p.Filename, p.BlobSHA256, p.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("upsert rpm package: %w", err)
+	}
+	return nil
+}
+
+// ListRPMPackages возвращает все .rpm пакеты репозитория для генерации repodata/primary.xml.gz.
+func (db *PostgresDB) ListRPMPackages(ctx context.Context, repoID uuid.UUID) ([]RPMPackage, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, repository_id, name, epoch, version, release, arch, summary, description, filename, blob_sha256, size_bytes, created_at
+		FROM rpm_packages
+		WHERE repository_id = $1
+		ORDER BY name ASC, version ASC, release ASC
+	`, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("list rpm packages: %w", err)
+	}
+	defer rows.Close()
+
+	var list []RPMPackage
+	for rows.Next() {
+		var p RPMPackage
+		if err := rows.Scan(&p.ID, &p.RepositoryID, &p.Name, &p.Epoch, &p.Version, &p.Release, &p.Arch, &p.Summary, &p.Description, &p.Filename, &p.BlobSHA256, &p.SizeBytes, &p.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan rpm package: %w", err)
+		}
+		list = append(list, p)
+	}
+	return list, rows.Err()
+}
+
+// GetRPMPackageByFilename находит .rpm пакет по имени файла.
+func (db *PostgresDB) GetRPMPackageByFilename(ctx context.Context, repoID uuid.UUID, filename string) (*RPMPackage, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT id, repository_id, name, epoch, version, release, arch, summary, description, filename, blob_sha256, size_bytes, created_at
+		FROM rpm_packages
+		WHERE repository_id = $1 AND filename = $2
+		LIMIT 1
+	`, repoID, filename)
+
+	var p RPMPackage
+	err := row.Scan(&p.ID, &p.RepositoryID, &p.Name, &p.Epoch, &p.Version, &p.Release, &p.Arch, &p.Summary, &p.Description, &p.Filename, &p.BlobSHA256, &p.SizeBytes, &p.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get rpm package by filename: %w", err)
+	}
+	return &p, nil
+}
+
+// SaveRPMRepoMetadata сохраняет сгенерированные и GPG-подписанные метаданные repodata/.
+func (db *PostgresDB) SaveRPMRepoMetadata(ctx context.Context, meta *RPMRepoMetadata) error {
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO rpm_repo_metadata (repository_id, repomd_xml, repomd_asc, primary_xml_gz, primary_sha256, updated_at)
+		VALUES ($1, $2, $3, $4, $5, NOW())
+		ON CONFLICT (repository_id) DO UPDATE
+		SET repomd_xml = EXCLUDED.repomd_xml,
+		    repomd_asc = EXCLUDED.repomd_asc,
+		    primary_xml_gz = EXCLUDED.primary_xml_gz,
+		    primary_sha256 = EXCLUDED.primary_sha256,
+		    updated_at = NOW()
+	`, meta.RepositoryID, meta.RepomdXML, meta.RepomdAsc, meta.PrimaryXMLGz, meta.PrimarySHA256)
+	if err != nil {
+		return fmt.Errorf("save rpm repo metadata: %w", err)
+	}
+	return nil
+}
+
+// GetRPMRepoMetadata возвращает метаданные repodata/ для репозитория.
+func (db *PostgresDB) GetRPMRepoMetadata(ctx context.Context, repoID uuid.UUID) (*RPMRepoMetadata, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT repository_id, repomd_xml, repomd_asc, primary_xml_gz, primary_sha256, updated_at
+		FROM rpm_repo_metadata
+		WHERE repository_id = $1
+		LIMIT 1
+	`, repoID)
+
+	var m RPMRepoMetadata
+	err := row.Scan(&m.RepositoryID, &m.RepomdXML, &m.RepomdAsc, &m.PrimaryXMLGz, &m.PrimarySHA256, &m.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get rpm repo metadata: %w", err)
+	}
+	return &m, nil
 }

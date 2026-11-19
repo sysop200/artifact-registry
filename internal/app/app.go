@@ -11,14 +11,17 @@ import (
 	"artifact-registry/internal/domain"
 	"artifact-registry/internal/infrastructure/database"
 	"artifact-registry/internal/infrastructure/storage"
+	"artifact-registry/internal/modules/apt"
 	"artifact-registry/internal/modules/docker"
 	"artifact-registry/internal/modules/helm"
 	"artifact-registry/internal/modules/maven"
 	"artifact-registry/internal/modules/npm"
 	"artifact-registry/internal/modules/nuget"
 	"artifact-registry/internal/modules/pypi"
+	"artifact-registry/internal/modules/rpm"
 	"artifact-registry/internal/security/audit"
 	"artifact-registry/internal/security/auth"
+	"artifact-registry/internal/security/gpg"
 	"artifact-registry/internal/security/rbac"
 	httptransport "artifact-registry/internal/transport/http"
 )
@@ -30,16 +33,19 @@ type Application struct {
 	DB           *database.PostgresDB
 	Engine       *domain.RepositoryEngine
 	AuditLog     *audit.Logger
+	GPGSigner    *gpg.Signer
 	OCIHandler   *docker.Handler
 	NPMHandler   *npm.Handler
 	PyPIHandler  *pypi.Handler
 	NuGetHandler *nuget.Handler
 	HelmHandler  *helm.Handler
 	MavenHandler *maven.Handler
+	APTHandler   *apt.Handler
+	RPMHandler   *rpm.Handler
 	HTTPServer   *http.Server
 }
 
-// NewApplication инициализирует все слои приложения и подключаемые модули форматов.
+// NewApplication инициализирует все слои приложения, GPG-подписант и подключаемые модули форматов.
 func NewApplication(ctx context.Context, cfg *config.Config) (*Application, error) {
 	var store storage.BlobStore
 	var err error
@@ -78,6 +84,15 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 
 	if err := bootstrapAdminUser(ctx, db, cfg.Security.BootstrapAdmin); err != nil {
 		return nil, fmt.Errorf("bootstrap admin user: %w", err)
+	}
+
+	keyPath := cfg.Security.GPGKeyPath
+	if keyPath == "" {
+		keyPath = filepath.Join(cfg.Storage.Filesystem.BasePath, "keys", "repository-signing.asc")
+	}
+	gpgSigner, err := gpg.NewOrLoadSigner(keyPath, "Artifact Registry Signing Key", "Repository Metadata Signer", "registry@corp.local")
+	if err != nil {
+		return nil, fmt.Errorf("initialize gpg signer: %w", err)
 	}
 
 	engine := domain.NewRepositoryEngine(db, store)
@@ -136,9 +151,26 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 		log.Println("Модуль формата Maven 2/3 Repository активирован.")
 	}
 
+	var aptHandler *apt.Handler
+	var aptHTTPHandler http.Handler
+	if cfg.Modules.APT {
+		aptHandler = apt.NewHandler(db, store, enforcer, auditLog, gpgSigner)
+		aptHTTPHandler = aptHandler
+		log.Println("Модуль формата APT / DEB Repository активирован.")
+	}
+
+	var rpmHandler *rpm.Handler
+	var rpmHTTPHandler http.Handler
+	if cfg.Modules.RPM {
+		rpmHandler = rpm.NewHandler(db, store, enforcer, auditLog, gpgSigner)
+		rpmHTTPHandler = rpmHandler
+		log.Println("Модуль формата RPM / YUM / DNF Repository активирован.")
+	}
+
 	handler := httptransport.NewRouter(
 		db, engine, enforcer, auditLog,
-		ociHTTPHandler, npmHTTPHandler, pypiHTTPHandler, nugetHTTPHandler, helmHTTPHandler, mavenHTTPHandler,
+		ociHTTPHandler, npmHTTPHandler, pypiHTTPHandler, nugetHTTPHandler,
+		helmHTTPHandler, mavenHTTPHandler, aptHTTPHandler, rpmHTTPHandler,
 	)
 
 	httpSrv := &http.Server{
@@ -155,17 +187,19 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 		DB:           db,
 		Engine:       engine,
 		AuditLog:     auditLog,
+		GPGSigner:    gpgSigner,
 		OCIHandler:   ociHandler,
 		NPMHandler:   npmHandler,
 		PyPIHandler:  pypiHandler,
 		NuGetHandler: nugetHandler,
 		HelmHandler:  helmHandler,
 		MavenHandler: mavenHandler,
+		APTHandler:   aptHandler,
+		RPMHandler:   rpmHandler,
 		HTTPServer:   httpSrv,
 	}, nil
 }
 
-// bootstrapAdminUser идемпотентно создает учетную запись администратора при первом запуске пустой БД.
 func bootstrapAdminUser(ctx context.Context, db *database.PostgresDB, cfg config.BootstrapAdminCfg) error {
 	if !cfg.Enabled {
 		return nil
@@ -197,8 +231,14 @@ func bootstrapAdminUser(ctx context.Context, db *database.PostgresDB, cfg config
 	return nil
 }
 
-// Close корректно останавливает фоновые воркеры и закрывает пул соединений БД.
+// Close корректно останавливает воркеры и закрывает соединения.
 func (a *Application) Close() {
+	if a.RPMHandler != nil {
+		a.RPMHandler.Close()
+	}
+	if a.APTHandler != nil {
+		a.APTHandler.Close()
+	}
 	if a.OCIHandler != nil {
 		_ = a.OCIHandler.Close()
 	}
