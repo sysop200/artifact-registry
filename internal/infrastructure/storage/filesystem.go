@@ -2,152 +2,118 @@ package storage
 
 import (
 	"context"
+	"crypto/md5" // #nosec G501 -- MD5 требуется для совместимости с протоколами репозиториев (Maven, NPM, PyPI, APT)
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
-
-	"artifact-registry/pkg/hasher"
-
-	"github.com/google/uuid"
+	"strings"
 )
 
-var validSHA256Regex = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var validBlobDigestRegex = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-// FilesystemStore реализует интерфейс BlobStore с изоляцией доступа через os.Root.
+// FilesystemStore реализует CAS-хранилище блобов на локальной POSIX файловой системе.
 type FilesystemStore struct {
 	basePath string
-	root     *os.Root
 }
 
-// NewFilesystemStore инициализирует локальное хранилище и открывает корневой дескриптор os.Root.
+// NewFilesystemStore инициализирует локальное хранилище с шардированием по первым двум символам SHA-256.
 func NewFilesystemStore(basePath string) (*FilesystemStore, error) {
-	cleanPath := filepath.Clean(basePath)
-	if err := os.MkdirAll(cleanPath, 0750); err != nil {
-		return nil, fmt.Errorf("failed to create base storage directory: %w", err)
+	if err := os.MkdirAll(filepath.Join(basePath, "sha256"), 0750); err != nil {
+		return nil, fmt.Errorf("create sha256 root dir: %w", err)
 	}
+	if err := os.MkdirAll(filepath.Join(basePath, "tmp"), 0750); err != nil {
+		return nil, fmt.Errorf("create tmp dir: %w", err)
+	}
+	return &FilesystemStore{basePath: basePath}, nil
+}
 
-	root, err := os.OpenRoot(cleanPath)
+// Put потоково записывает данные во временный файл, считает SHA-256/MD5 и атомарно переносит в CAS.
+func (s *FilesystemStore) Put(_ context.Context, r io.Reader, expectedSHA256 string) (string, string, int64, error) {
+	tmpDir := filepath.Join(s.basePath, "tmp")
+	tmpFile, err := os.CreateTemp(tmpDir, "upload-*")
 	if err != nil {
-		return nil, fmt.Errorf("failed to open storage root: %w", err)
+		return "", "", 0, fmt.Errorf("create temp upload file: %w", err)
 	}
-
-	return &FilesystemStore{
-		basePath: cleanPath,
-		root:     root,
-	}, nil
-}
-
-// Close закрывает корневой дескриптор os.Root.
-func (s *FilesystemStore) Close() error {
-	if s.root != nil {
-		return s.root.Close()
-	}
-	return nil
-}
-
-func validateAndRelPath(sha256Hex string) (string, error) {
-	if !validSHA256Regex.MatchString(sha256Hex) {
-		return "", fmt.Errorf("invalid sha256 format: %s", sha256Hex)
-	}
-	// Относительный путь внутри os.Root: ab/cd/abcdef...
-	return filepath.Join(sha256Hex[0:2], sha256Hex[2:4], sha256Hex), nil
-}
-
-func (s *FilesystemStore) Put(ctx context.Context, r io.Reader, expectedSHA256 string) (string, string, int64, error) {
-	if err := s.root.Mkdir("tmp", 0750); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", "", 0, fmt.Errorf("failed to create tmp directory: %w", err)
-	}
-
-	tmpRelPath := filepath.Join("tmp", "upload-"+uuid.NewString())
-	tmpFile, err := s.root.OpenFile(tmpRelPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0640)
-	if err != nil {
-		return "", "", 0, fmt.Errorf("failed to create temp file: %w", err)
-	}
-
-	committed := false
+	tmpName := tmpFile.Name()
 	defer func() {
 		_ = tmpFile.Close()
-		if !committed {
-			_ = s.root.Remove(tmpRelPath)
-		}
+		_ = os.Remove(tmpName) // #nosec G703 -- Имя создано системным вызовом os.CreateTemp
 	}()
 
-	streamHasher := hasher.NewStreamHasher()
-	teeReader := io.TeeReader(r, streamHasher)
-
-	written, err := io.Copy(tmpFile, teeReader)
+	h256 := sha256.New()
+	hMD5 := md5.New() // #nosec G401 -- Используется исключительно как контрольная сумма совместимости, не для криптозащиты
+	written, err := io.Copy(io.MultiWriter(tmpFile, h256, hMD5), r)
 	if err != nil {
-		return "", "", 0, fmt.Errorf("failed writing stream to temp file: %w", err)
+		return "", "", 0, fmt.Errorf("stream blob to temp file: %w", err)
 	}
-
-	actualSHA256 := streamHasher.SHA256()
-	if expectedSHA256 != "" && actualSHA256 != expectedSHA256 {
-		return "", "", 0, fmt.Errorf("%w: expected %s, got %s", ErrHashMismatch, expectedSHA256, actualSHA256)
-	}
-
-	relTargetPath, err := validateAndRelPath(actualSHA256)
-	if err != nil {
-		return "", "", 0, err
-	}
-
-	// Создаем иерархию подкаталогов (ab и ab/cd) внутри os.Root
-	dirL1 := actualSHA256[0:2]
-	dirL2 := filepath.Join(dirL1, actualSHA256[2:4])
-	if err := s.root.Mkdir(dirL1, 0750); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", "", 0, fmt.Errorf("failed to create level 1 directory: %w", err)
-	}
-	if err := s.root.Mkdir(dirL2, 0750); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", "", 0, fmt.Errorf("failed to create level 2 directory: %w", err)
-	}
-
 	if err := tmpFile.Close(); err != nil {
-		return "", "", 0, fmt.Errorf("failed to close temp file: %w", err)
+		return "", "", 0, fmt.Errorf("close temp file: %w", err)
 	}
 
-	// Атомарное перемещение на уровне дескрипторов ФС
-	absTmp := filepath.Join(s.basePath, tmpRelPath)
-	absTarget := filepath.Join(s.basePath, relTargetPath)
-	if err := os.Rename(absTmp, absTarget); err != nil {
-		return "", "", 0, fmt.Errorf("failed to move temp file to permanent storage: %w", err)
+	sha256Hex := hex.EncodeToString(h256.Sum(nil))
+	md5Hex := hex.EncodeToString(hMD5.Sum(nil))
+	if expectedSHA256 != "" && !strings.EqualFold(sha256Hex, expectedSHA256) {
+		return "", "", 0, fmt.Errorf("%w: expected %s, got %s", ErrHashMismatch, expectedSHA256, sha256Hex)
 	}
 
-	committed = true
-	return actualSHA256, streamHasher.MD5(), written, nil
+	shardDir := filepath.Join(s.basePath, "sha256", sha256Hex[:2])
+	if err := os.MkdirAll(shardDir, 0750); err != nil {
+		return "", "", 0, fmt.Errorf("create shard dir: %w", err)
+	}
+
+	finalPath := filepath.Join(shardDir, sha256Hex)
+	if _, statErr := os.Stat(finalPath); statErr == nil {
+		// Дедупликация: идентичный блоб уже существует
+		return sha256Hex, md5Hex, written, nil
+	}
+
+	if err := os.Rename(tmpName, finalPath); err != nil { // #nosec G703 -- Путь сформирован из hex-дайджеста SHA-256
+		return "", "", 0, fmt.Errorf("atomic rename blob: %w", err)
+	}
+
+	return sha256Hex, md5Hex, written, nil
 }
 
-func (s *FilesystemStore) Get(ctx context.Context, sha256Hex string) (io.ReadCloser, int64, error) {
-	relPath, err := validateAndRelPath(sha256Hex)
-	if err != nil {
-		return nil, 0, err
+// Get открывает поток чтения блоба по SHA-256.
+func (s *FilesystemStore) Get(_ context.Context, sha256Hex string) (io.ReadCloser, int64, error) {
+	digest := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !validBlobDigestRegex.MatchString(digest) {
+		return nil, 0, ErrBlobNotFound
 	}
 
-	file, err := s.root.Open(relPath)
+	blobPath := filepath.Join(s.basePath, "sha256", digest[:2], digest)
+	f, err := os.Open(blobPath) // #nosec G304 G703 -- digest провалидирован регулярным выражением ^[a-f0-9]{64}$
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, 0, ErrBlobNotFound
 		}
-		return nil, 0, fmt.Errorf("failed to open blob: %w", err)
+		return nil, 0, fmt.Errorf("open blob %s: %w", digest, err)
 	}
 
-	stat, err := file.Stat()
+	info, err := f.Stat()
 	if err != nil {
-		_ = file.Close()
-		return nil, 0, fmt.Errorf("failed to stat blob file: %w", err)
+		_ = f.Close()
+		return nil, 0, fmt.Errorf("stat blob %s: %w", digest, err)
 	}
 
-	return file, stat.Size(), nil
+	return f, info.Size(), nil
 }
 
-func (s *FilesystemStore) Exists(ctx context.Context, sha256Hex string) (bool, error) {
-	relPath, err := validateAndRelPath(sha256Hex)
-	if err != nil {
-		return false, err
+// Exists проверяет наличие блоба на диске.
+func (s *FilesystemStore) Exists(_ context.Context, sha256Hex string) (bool, error) {
+	digest := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !validBlobDigestRegex.MatchString(digest) {
+		return false, nil
 	}
 
-	_, err = s.root.Stat(relPath)
+	blobPath := filepath.Join(s.basePath, "sha256", digest[:2], digest)
+	_, err := os.Stat(blobPath)
 	if err == nil {
 		return true, nil
 	}
@@ -157,17 +123,62 @@ func (s *FilesystemStore) Exists(ctx context.Context, sha256Hex string) (bool, e
 	return false, err
 }
 
-func (s *FilesystemStore) Delete(ctx context.Context, sha256Hex string) error {
-	relPath, err := validateAndRelPath(sha256Hex)
-	if err != nil {
-		return err
+// Delete удаляет физический файл блоба из локальной файловой системы.
+func (s *FilesystemStore) Delete(_ context.Context, sha256Hex string) error {
+	digest := strings.ToLower(strings.TrimSpace(sha256Hex))
+	if !validBlobDigestRegex.MatchString(digest) {
+		return fmt.Errorf("invalid sha256 digest: %s", sha256Hex)
 	}
 
-	if err := s.root.Remove(relPath); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return ErrBlobNotFound
-		}
-		return fmt.Errorf("failed to remove blob file: %w", err)
+	blobPath := filepath.Join(s.basePath, "sha256", digest[:2], digest)
+	if err := os.Remove(blobPath); err != nil && !os.IsNotExist(err) { // #nosec G703 -- digest строго провалидирован регулярным выражением ^[a-f0-9]{64}$
+		return fmt.Errorf("remove blob %s: %w", digest, err)
 	}
 	return nil
+}
+
+// ListBlobs обходит шардированный каталог sha256/ и возвращает информацию обо всех блобах.
+func (s *FilesystemStore) ListBlobs(ctx context.Context) ([]BlobInfo, error) {
+	rootDir := filepath.Join(s.basePath, "sha256")
+	if _, err := os.Stat(rootDir); os.IsNotExist(err) {
+		return nil, nil
+	}
+
+	var result []BlobInfo
+	err := filepath.WalkDir(rootDir, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		default:
+		}
+
+		if d.IsDir() {
+			return nil
+		}
+
+		name := strings.ToLower(d.Name())
+		if !validBlobDigestRegex.MatchString(name) {
+			return nil
+		}
+
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return nil
+		}
+
+		result = append(result, BlobInfo{
+			SHA256:  name,
+			Size:    info.Size(),
+			ModTime: info.ModTime(),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk blob directory: %w", err)
+	}
+
+	return result, nil
 }

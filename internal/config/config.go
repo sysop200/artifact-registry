@@ -38,11 +38,12 @@ type DatabaseConfig struct {
 	MaxIdleConns int    `yaml:"max_idle_conns"`
 }
 
-// StorageConfig задает драйвер хранения блобов (filesystem или s3).
 type StorageConfig struct {
-	Driver     string               `yaml:"driver"`
-	Filesystem FilesystemStorageCfg `yaml:"filesystem"`
-	S3         S3StorageCfg         `yaml:"s3"`
+	Driver        string               `yaml:"driver"`
+	GCInterval    time.Duration        `yaml:"gc_interval"`
+	GCGracePeriod time.Duration        `yaml:"gc_grace_period"`
+	Filesystem    FilesystemStorageCfg `yaml:"filesystem"`
+	S3            S3StorageCfg         `yaml:"s3"`
 }
 
 // FilesystemStorageCfg содержит настройки локального POSIX-хранилища.
@@ -97,7 +98,12 @@ func Load(path string) (*Config, error) {
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
 		return nil, fmt.Errorf("parse yaml config: %w", err)
 	}
-
+	if cfg.Storage.GCInterval == 0 {
+		cfg.Storage.GCInterval = 12 * time.Hour
+	}
+	if cfg.Storage.GCGracePeriod == 0 {
+		cfg.Storage.GCGracePeriod = 24 * time.Hour
+	}
 	if cfg.Server.Host == "" {
 		cfg.Server.Host = "127.0.0.1"
 	}

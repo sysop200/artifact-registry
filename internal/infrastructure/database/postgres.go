@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"artifact-registry/internal/config"
@@ -1390,4 +1391,109 @@ func (db *PostgresDB) GetRPMRepoMetadata(ctx context.Context, repoID uuid.UUID) 
 		return nil, fmt.Errorf("get rpm repo metadata: %w", err)
 	}
 	return &m, nil
+}
+
+const gcAdvisoryLockID int64 = 782341905
+
+// TryAcquireGCLock пытается захватить распределенную блокировку PostgreSQL для сборщика мусора.
+func (db *PostgresDB) TryAcquireGCLock(ctx context.Context) (bool, error) {
+	var acquired bool
+	err := db.Pool.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, gcAdvisoryLockID).Scan(&acquired)
+	if err != nil {
+		return false, fmt.Errorf("acquire gc advisory lock: %w", err)
+	}
+	return acquired, nil
+}
+
+// ReleaseGCLock освобождает распределенную блокировку PostgreSQL.
+func (db *PostgresDB) ReleaseGCLock(ctx context.Context) {
+	_, _ = db.Pool.Exec(ctx, `SELECT pg_advisory_unlock($1)`, gcAdvisoryLockID)
+}
+
+// GetReferencedBlobDigests собирает множество всех активных SHA-256 дайджестов из всех существующих таблиц модулей.
+func (db *PostgresDB) GetReferencedBlobDigests(ctx context.Context) (map[string]struct{}, error) {
+	// Кандидаты пар (таблица, колонка) по всем форматам артефактов
+	type tableCol struct {
+		table  string
+		column string
+	}
+	candidates := []tableCol{
+		{"oci_manifests", "digest"},
+		{"npm_packages", "blob_sha256"},
+		{"npm_versions", "blob_sha256"},
+		{"pypi_packages", "blob_sha256"},
+		{"pypi_files", "blob_sha256"},
+		{"nuget_packages", "blob_sha256"},
+		{"helm_charts", "digest_sha256"},
+		{"helm_charts", "blob_sha256"},
+		{"maven_artifacts", "blob_sha256"},
+		{"apt_packages", "blob_sha256"},
+		{"rpm_packages", "blob_sha256"},
+	}
+
+	// Базовый запрос по общей таблице привязок (охватывает Raw и все модули, вызывающие LinkArtifactToRepository)
+	subqueries := []string{
+		`SELECT a.storage_path AS digest FROM repository_artifacts ra JOIN artifacts a ON a.id = ra.artifact_id`,
+	}
+
+	// Проверяем через information_schema, какие из таблиц и колонок реально существуют в текущей схеме БД
+	for _, c := range candidates {
+		var exists bool
+		err := db.Pool.QueryRow(ctx, `
+			SELECT EXISTS (
+				SELECT 1
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = $1
+				  AND column_name = $2
+			)
+		`, c.table, c.column).Scan(&exists)
+		if err != nil {
+			return nil, fmt.Errorf("check schema for %s.%s: %w", c.table, c.column, err)
+		}
+		if exists {
+			subqueries = append(subqueries, fmt.Sprintf(`SELECT %s AS digest FROM %s`, c.column, c.table))
+		}
+	}
+
+	query := fmt.Sprintf(`
+		SELECT DISTINCT digest FROM (
+			%s
+		) AS refs
+		WHERE digest IS NOT NULL AND digest <> ''
+	`, strings.Join(subqueries, "\n\t\t\tUNION\n\t\t\t"))
+
+	rows, err := db.Pool.Query(ctx, query)
+	if err != nil {
+		return nil, fmt.Errorf("query referenced blob digests: %w", err)
+	}
+	defer rows.Close()
+
+	refs := make(map[string]struct{})
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, fmt.Errorf("scan referenced digest: %w", err)
+		}
+		refs[strings.ToLower(strings.TrimSpace(d))] = struct{}{}
+	}
+	return refs, rows.Err()
+}
+
+// DeleteOrphanArtifactRecords удаляет из таблицы artifacts записи, на которые больше нет ссылок в repository_artifacts.
+func (db *PostgresDB) DeleteOrphanArtifactRecords(ctx context.Context, sha256List []string) (int64, error) {
+	if len(sha256List) == 0 {
+		return 0, nil
+	}
+	tag, err := db.Pool.Exec(ctx, `
+		DELETE FROM artifacts a
+		WHERE a.storage_path = ANY($1)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM repository_artifacts ra WHERE ra.artifact_id = a.id
+		  )
+	`, sha256List)
+	if err != nil {
+		return 0, fmt.Errorf("delete orphan artifact records: %w", err)
+	}
+	return tag.RowsAffected(), nil
 }

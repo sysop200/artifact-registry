@@ -28,24 +28,25 @@ import (
 
 // Application объединяет сервисы ядра, безопасность, транспорт и инфраструктурные адаптеры.
 type Application struct {
-	Config       *config.Config
-	BlobStore    storage.BlobStore
-	DB           *database.PostgresDB
-	Engine       *domain.RepositoryEngine
-	AuditLog     *audit.Logger
-	GPGSigner    *gpg.Signer
-	OCIHandler   *docker.Handler
-	NPMHandler   *npm.Handler
-	PyPIHandler  *pypi.Handler
-	NuGetHandler *nuget.Handler
-	HelmHandler  *helm.Handler
-	MavenHandler *maven.Handler
-	APTHandler   *apt.Handler
-	RPMHandler   *rpm.Handler
-	HTTPServer   *http.Server
+	Config           *config.Config
+	BlobStore        storage.BlobStore
+	DB               *database.PostgresDB
+	Engine           *domain.RepositoryEngine
+	GarbageCollector *domain.GarbageCollector
+	AuditLog         *audit.Logger
+	GPGSigner        *gpg.Signer
+	OCIHandler       *docker.Handler
+	NPMHandler       *npm.Handler
+	PyPIHandler      *pypi.Handler
+	NuGetHandler     *nuget.Handler
+	HelmHandler      *helm.Handler
+	MavenHandler     *maven.Handler
+	APTHandler       *apt.Handler
+	RPMHandler       *rpm.Handler
+	HTTPServer       *http.Server
 }
 
-// NewApplication инициализирует все слои приложения, GPG-подписант и подключаемые модули форматов.
+// NewApplication инициализирует все слои приложения, сборщик мусора, GPG-подписант и модули форматов.
 func NewApplication(ctx context.Context, cfg *config.Config) (*Application, error) {
 	var store storage.BlobStore
 	var err error
@@ -96,6 +97,9 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 	}
 
 	engine := domain.NewRepositoryEngine(db, store)
+	gc := domain.NewGarbageCollector(db, store, cfg.Storage.GCGracePeriod)
+	gc.StartScheduler(cfg.Storage.GCInterval)
+
 	enforcer := rbac.NewEnforcer(cfg.Security.AllowAnonymousRead)
 	auditLog := audit.NewLogger(db, 1024)
 
@@ -168,7 +172,7 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 	}
 
 	handler := httptransport.NewRouter(
-		db, engine, enforcer, auditLog,
+		db, engine, gc, enforcer, auditLog,
 		ociHTTPHandler, npmHTTPHandler, pypiHTTPHandler, nugetHTTPHandler,
 		helmHTTPHandler, mavenHTTPHandler, aptHTTPHandler, rpmHTTPHandler,
 	)
@@ -182,21 +186,22 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 	}
 
 	return &Application{
-		Config:       cfg,
-		BlobStore:    store,
-		DB:           db,
-		Engine:       engine,
-		AuditLog:     auditLog,
-		GPGSigner:    gpgSigner,
-		OCIHandler:   ociHandler,
-		NPMHandler:   npmHandler,
-		PyPIHandler:  pypiHandler,
-		NuGetHandler: nugetHandler,
-		HelmHandler:  helmHandler,
-		MavenHandler: mavenHandler,
-		APTHandler:   aptHandler,
-		RPMHandler:   rpmHandler,
-		HTTPServer:   httpSrv,
+		Config:           cfg,
+		BlobStore:        store,
+		DB:               db,
+		Engine:           engine,
+		GarbageCollector: gc,
+		AuditLog:         auditLog,
+		GPGSigner:        gpgSigner,
+		OCIHandler:       ociHandler,
+		NPMHandler:       npmHandler,
+		PyPIHandler:      pypiHandler,
+		NuGetHandler:     nugetHandler,
+		HelmHandler:      helmHandler,
+		MavenHandler:     mavenHandler,
+		APTHandler:       aptHandler,
+		RPMHandler:       rpmHandler,
+		HTTPServer:       httpSrv,
 	}, nil
 }
 
@@ -231,8 +236,11 @@ func bootstrapAdminUser(ctx context.Context, db *database.PostgresDB, cfg config
 	return nil
 }
 
-// Close корректно останавливает воркеры и закрывает соединения.
+// Close корректно останавливает планировщик GC, воркеры индексации и закрывает соединения.
 func (a *Application) Close() {
+	if a.GarbageCollector != nil {
+		a.GarbageCollector.Stop()
+	}
 	if a.RPMHandler != nil {
 		a.RPMHandler.Close()
 	}

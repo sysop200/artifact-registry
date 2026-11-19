@@ -4,27 +4,37 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 )
 
 var (
-	// ErrBlobNotFound возвращается, если файл с указанным SHA256 не найден в хранилище.
-	ErrBlobNotFound = errors.New("blob not found in storage")
-	// ErrHashMismatch возвращается при несоответствии рассчитанного SHA-256 ожидаемому.
-	ErrHashMismatch = errors.New("calculated sha256 does not match expected hash")
+	// ErrBlobNotFound возвращается при отсутствии блоба в хранилище.
+	ErrBlobNotFound = errors.New("blob not found")
+	// ErrHashMismatch возвращается при несовпадении вычисленного SHA-256 с ожидаемым.
+	ErrHashMismatch = errors.New("sha256 hash mismatch")
 )
 
-// BlobStore — интерфейс для потокового хранения бинарных данных.
-type BlobStore interface {
-	// Put сохраняет поток данных. Если expectedSHA256 пуст, хэш рассчитывается на лету.
-	// Возвращает рассчитанный SHA-256, MD5, размер в байтах или ошибку.
-	Put(ctx context.Context, r io.Reader, expectedSHA256 string) (sha256Hex string, md5Hex string, size int64, err error)
+// BlobInfo описывает метаданные физического файла в CAS-хранилище для сборщика мусора.
+type BlobInfo struct {
+	SHA256  string
+	Size    int64
+	ModTime time.Time
+}
 
-	// Get открывает поток на чтение блоба по его SHA-256 хэшу.
+// BlobStore определяет контракт контентно-адресуемого хранилища артефактов (CAS).
+type BlobStore interface {
+	// Put потоково сохраняет данные, вычисляет SHA-256 и MD5 и проверяет expectedSHA256 (если передан).
+	Put(ctx context.Context, r io.Reader, expectedSHA256 string) (sha256Hex string, md5Hex string, sizeBytes int64, err error)
+
+	// Get открывает поток чтения блоба по его SHA-256.
 	Get(ctx context.Context, sha256Hex string) (io.ReadCloser, int64, error)
 
-	// Exists проверяет физическое присутствие блоба в хранилище.
+	// Exists проверяет наличие блоба в хранилище.
 	Exists(ctx context.Context, sha256Hex string) (bool, error)
 
-	// Delete удаляет блоб из постоянного хранилища.
+	// Delete удаляет физический блоб из хранилища по его SHA-256.
 	Delete(ctx context.Context, sha256Hex string) error
+
+	// ListBlobs возвращает список всех физических блобов в хранилище для Mark-and-Sweep GC.
+	ListBlobs(ctx context.Context) ([]BlobInfo, error)
 }

@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"time"
 
 	"artifact-registry/internal/domain"
 	"artifact-registry/internal/infrastructure/database"
@@ -24,6 +25,7 @@ type Router struct {
 	mux          *http.ServeMux
 	db           *database.PostgresDB
 	engine       *domain.RepositoryEngine
+	gc           *domain.GarbageCollector
 	enforcer     *rbac.Enforcer
 	auditLog     *audit.Logger
 	ociHandler   http.Handler
@@ -40,6 +42,7 @@ type Router struct {
 func NewRouter(
 	db *database.PostgresDB,
 	engine *domain.RepositoryEngine,
+	gc *domain.GarbageCollector,
 	enforcer *rbac.Enforcer,
 	auditLog *audit.Logger,
 	ociHandler http.Handler,
@@ -55,6 +58,7 @@ func NewRouter(
 		mux:          http.NewServeMux(),
 		db:           db,
 		engine:       engine,
+		gc:           gc,
 		enforcer:     enforcer,
 		auditLog:     auditLog,
 		ociHandler:   ociHandler,
@@ -77,6 +81,10 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/auth/me", r.handleMe)
 	r.mux.HandleFunc("POST /api/v1/auth/change-password", r.handleChangePassword)
 	r.mux.HandleFunc("POST /api/v1/auth/tokens", r.handleCreateToken)
+
+	// Управление сборщиком мусора (Garbage Collection)
+	r.mux.HandleFunc("GET /api/v1/system/gc", r.handleGetGCStatus)
+	r.mux.HandleFunc("POST /api/v1/system/gc", r.handleRunGC)
 
 	// Управление репозиториями
 	r.mux.HandleFunc("GET /api/v1/repositories", r.handleListRepositories)
@@ -125,6 +133,75 @@ func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, actor)
+}
+
+type runGCRequest struct {
+	DryRun             bool `json:"dry_run"`
+	GracePeriodSeconds *int `json:"grace_period_seconds,omitempty"`
+}
+
+func (r *Router) handleGetGCStatus(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+	if r.gc == nil {
+		http.Error(w, "сборщик мусора не инициализирован", http.StatusServiceUnavailable)
+		return
+	}
+
+	last := r.gc.LastResult()
+	if last == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"status": "never_run"})
+		return
+	}
+	writeJSON(w, http.StatusOK, last)
+}
+
+func (r *Router) handleRunGC(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+	if r.gc == nil {
+		http.Error(w, "сборщик мусора не инициализирован", http.StatusServiceUnavailable)
+		return
+	}
+
+	var body runGCRequest
+	if req.Body != nil {
+		_ = json.NewDecoder(req.Body).Decode(&body)
+	}
+
+	var res *domain.GCResult
+	var err error
+	if body.GracePeriodSeconds != nil && *body.GracePeriodSeconds >= 0 {
+		res, err = r.gc.Run(req.Context(), body.DryRun, time.Duration(*body.GracePeriodSeconds)*time.Second)
+	} else {
+		res, err = r.gc.Run(req.Context(), body.DryRun)
+	}
+
+	if err != nil {
+		if errors.Is(err, domain.ErrGCAlreadyRunning) {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		http.Error(w, fmt.Sprintf("ошибка сборки мусора: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	r.auditLog.Log(domain.AuditEvent{
+		ActorID:       actor.UserID,
+		ActorUsername: actor.Username,
+		Action:        domain.AuditActionDelete,
+		Path:          fmt.Sprintf("/api/v1/system/gc (dry_run=%v, deleted=%d)", body.DryRun, res.DeletedBlobs),
+		ClientIP:      extractIP(req),
+		UserAgent:     req.UserAgent(),
+	})
+
+	writeJSON(w, http.StatusOK, res)
 }
 
 type changePasswordRequest struct {
