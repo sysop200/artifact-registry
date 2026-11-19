@@ -12,7 +12,11 @@ import (
 	"artifact-registry/internal/infrastructure/database"
 	"artifact-registry/internal/infrastructure/storage"
 	"artifact-registry/internal/modules/docker"
+	"artifact-registry/internal/modules/helm"
+	"artifact-registry/internal/modules/maven"
 	"artifact-registry/internal/modules/npm"
+	"artifact-registry/internal/modules/nuget"
+	"artifact-registry/internal/modules/pypi"
 	"artifact-registry/internal/security/audit"
 	"artifact-registry/internal/security/auth"
 	"artifact-registry/internal/security/rbac"
@@ -21,17 +25,21 @@ import (
 
 // Application объединяет сервисы ядра, безопасность, транспорт и инфраструктурные адаптеры.
 type Application struct {
-	Config     *config.Config
-	BlobStore  storage.BlobStore
-	DB         *database.PostgresDB
-	Engine     *domain.RepositoryEngine
-	AuditLog   *audit.Logger
-	OCIHandler *docker.Handler
-	NPMHandler *npm.Handler
-	HTTPServer *http.Server
+	Config       *config.Config
+	BlobStore    storage.BlobStore
+	DB           *database.PostgresDB
+	Engine       *domain.RepositoryEngine
+	AuditLog     *audit.Logger
+	OCIHandler   *docker.Handler
+	NPMHandler   *npm.Handler
+	PyPIHandler  *pypi.Handler
+	NuGetHandler *nuget.Handler
+	HelmHandler  *helm.Handler
+	MavenHandler *maven.Handler
+	HTTPServer   *http.Server
 }
 
-// NewApplication инициализирует все слои приложения.
+// NewApplication инициализирует все слои приложения и подключаемые модули форматов.
 func NewApplication(ctx context.Context, cfg *config.Config) (*Application, error) {
 	var store storage.BlobStore
 	var err error
@@ -96,7 +104,42 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 		log.Println("Модуль формата NPM Registry активирован.")
 	}
 
-	handler := httptransport.NewRouter(db, engine, enforcer, auditLog, ociHTTPHandler, npmHTTPHandler)
+	var pypiHandler *pypi.Handler
+	var pypiHTTPHandler http.Handler
+	if cfg.Modules.PyPI {
+		pypiHandler = pypi.NewHandler(db, store, enforcer, auditLog)
+		pypiHTTPHandler = pypiHandler
+		log.Println("Модуль формата PyPI (Simple API) активирован.")
+	}
+
+	var nugetHandler *nuget.Handler
+	var nugetHTTPHandler http.Handler
+	if cfg.Modules.NuGet {
+		nugetHandler = nuget.NewHandler(db, store, enforcer, auditLog)
+		nugetHTTPHandler = nugetHandler
+		log.Println("Модуль формата NuGet Server API v3 активирован.")
+	}
+
+	var helmHandler *helm.Handler
+	var helmHTTPHandler http.Handler
+	if cfg.Modules.Helm {
+		helmHandler = helm.NewHandler(db, store, enforcer, auditLog)
+		helmHTTPHandler = helmHandler
+		log.Println("Модуль формата Helm Chart Repository активирован.")
+	}
+
+	var mavenHandler *maven.Handler
+	var mavenHTTPHandler http.Handler
+	if cfg.Modules.Maven {
+		mavenHandler = maven.NewHandler(db, store, enforcer, auditLog)
+		mavenHTTPHandler = mavenHandler
+		log.Println("Модуль формата Maven 2/3 Repository активирован.")
+	}
+
+	handler := httptransport.NewRouter(
+		db, engine, enforcer, auditLog,
+		ociHTTPHandler, npmHTTPHandler, pypiHTTPHandler, nugetHTTPHandler, helmHTTPHandler, mavenHTTPHandler,
+	)
 
 	httpSrv := &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
@@ -107,17 +150,22 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 	}
 
 	return &Application{
-		Config:     cfg,
-		BlobStore:  store,
-		DB:         db,
-		Engine:     engine,
-		AuditLog:   auditLog,
-		OCIHandler: ociHandler,
-		NPMHandler: npmHandler,
-		HTTPServer: httpSrv,
+		Config:       cfg,
+		BlobStore:    store,
+		DB:           db,
+		Engine:       engine,
+		AuditLog:     auditLog,
+		OCIHandler:   ociHandler,
+		NPMHandler:   npmHandler,
+		PyPIHandler:  pypiHandler,
+		NuGetHandler: nugetHandler,
+		HelmHandler:  helmHandler,
+		MavenHandler: mavenHandler,
+		HTTPServer:   httpSrv,
 	}, nil
 }
 
+// bootstrapAdminUser идемпотентно создает учетную запись администратора при первом запуске пустой БД.
 func bootstrapAdminUser(ctx context.Context, db *database.PostgresDB, cfg config.BootstrapAdminCfg) error {
 	if !cfg.Enabled {
 		return nil
@@ -136,24 +184,20 @@ func bootstrapAdminUser(ctx context.Context, db *database.PostgresDB, cfg config
 		return fmt.Errorf("hash bootstrap admin password: %w", err)
 	}
 
-	admin := &domain.User{
-		Username:           cfg.Username,
-		PasswordHash:       hash,
-		Email:              cfg.Email,
-		Role:               domain.RoleAdmin,
-		IsActive:           true,
-		MustChangePassword: true,
-	}
-
-	if err := db.CreateUser(ctx, admin); err != nil {
+	_, err = db.Pool.Exec(ctx, `
+		INSERT INTO users (id, username, password_hash, email, role, is_active, must_change_password, created_at, updated_at)
+		VALUES (gen_random_uuid(), $1, $2, $3, $4, TRUE, TRUE, NOW(), NOW())
+		ON CONFLICT (username) DO NOTHING
+	`, cfg.Username, hash, cfg.Email, domain.RoleAdmin)
+	if err != nil {
 		return fmt.Errorf("create bootstrap admin: %w", err)
 	}
 
-	log.Printf("[SECURITY] Создан администратор по умолчанию '%s'. Требуется смена пароля при первом входе.", cfg.Username)
+	log.Printf("[SECURITY] Инициализирован администратор по умолчанию '%s'. Требуется смена пароля при первом входе.", cfg.Username)
 	return nil
 }
 
-// Close корректно останавливает воркеры и закрывает соединения.
+// Close корректно останавливает фоновые воркеры и закрывает пул соединений БД.
 func (a *Application) Close() {
 	if a.OCIHandler != nil {
 		_ = a.OCIHandler.Close()

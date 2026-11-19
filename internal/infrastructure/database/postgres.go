@@ -2,7 +2,6 @@ package database
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
@@ -45,6 +44,61 @@ type NPMPackageVersion struct {
 	BlobSHA256      string
 	MetadataJSON    []byte
 	CreatedAt       time.Time
+}
+
+// PyPIPackageFile описывает файл дистрибутива Python-пакета (.whl / .tar.gz) в БД.
+type PyPIPackageFile struct {
+	ID             uuid.UUID
+	RepositoryID   uuid.UUID
+	NormalizedName string
+	RawName        string
+	Version        string
+	Filename       string
+	RequiresPython string
+	BlobSHA256     string
+	SizeBytes      int64
+	CreatedAt      time.Time
+}
+
+// NuGetPackage описывает опубликованную версию пакета NuGet (.nupkg) в БД.
+type NuGetPackage struct {
+	ID                uuid.UUID
+	RepositoryID      uuid.UUID
+	NormalizedID      string
+	OriginalID        string
+	NormalizedVersion string
+	OriginalVersion   string
+	NuspecXML         string
+	BlobSHA256        string
+	SizeBytes         int64
+	CreatedAt         time.Time
+}
+
+// HelmChart описывает опубликованную версию чарта Kubernetes в БД.
+type HelmChart struct {
+	ID           uuid.UUID
+	RepositoryID uuid.UUID
+	ChartName    string
+	Version      string
+	AppVersion   string
+	Description  string
+	Filename     string
+	DigestSHA256 string
+	SizeBytes    int64
+	CreatedAt    time.Time
+}
+
+// MavenArtifact описывает артефакт или файл метаданных в репозитории Maven 2/3.
+type MavenArtifact struct {
+	ID           uuid.UUID
+	RepositoryID uuid.UUID
+	ArtifactPath string
+	IsSnapshot   bool
+	BlobSHA256   string
+	BlobMD5      string
+	SizeBytes    int64
+	CreatedAt    time.Time
+	UpdatedAt    time.Time
 }
 
 // NewPostgresDB создает пул соединений и инициализирует схему БД.
@@ -171,7 +225,6 @@ func (db *PostgresDB) initSchema(ctx context.Context) error {
 
 	CREATE INDEX IF NOT EXISTS idx_oci_manifests_digest ON oci_manifests(repository_id, image_name, digest);
 
-	-- Таблица версий пакетов NPM Registry
 	CREATE TABLE IF NOT EXISTS npm_packages (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
@@ -187,6 +240,73 @@ func (db *PostgresDB) initSchema(ctx context.Context) error {
 
 	CREATE INDEX IF NOT EXISTS idx_npm_packages_name ON npm_packages(repository_id, package_name);
 	CREATE INDEX IF NOT EXISTS idx_npm_packages_tarball ON npm_packages(repository_id, package_name, tarball_filename);
+
+	CREATE TABLE IF NOT EXISTS pypi_packages (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		normalized_name VARCHAR(255) NOT NULL,
+		raw_name VARCHAR(255) NOT NULL,
+		version VARCHAR(128) NOT NULL,
+		filename TEXT NOT NULL,
+		requires_python TEXT NOT NULL DEFAULT '',
+		blob_sha256 VARCHAR(64) NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		CONSTRAINT uq_pypi_pkg_filename UNIQUE (repository_id, normalized_name, filename)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_pypi_packages_norm_name ON pypi_packages(repository_id, normalized_name);
+
+	-- Таблица пакетов NuGet (v3 flatcontainer и публикация v2/package)
+	CREATE TABLE IF NOT EXISTS nuget_packages (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		normalized_id VARCHAR(255) NOT NULL,
+		original_id VARCHAR(255) NOT NULL,
+		normalized_version VARCHAR(128) NOT NULL,
+		original_version VARCHAR(128) NOT NULL,
+		nuspec_xml TEXT NOT NULL DEFAULT '',
+		blob_sha256 VARCHAR(64) NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		CONSTRAINT uq_nuget_pkg_version UNIQUE (repository_id, normalized_id, normalized_version)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_nuget_packages_id ON nuget_packages(repository_id, normalized_id);
+
+	-- Таблица чартов Helm (index.yaml и архивы .tgz)
+	CREATE TABLE IF NOT EXISTS helm_charts (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		chart_name VARCHAR(128) NOT NULL,
+		version VARCHAR(128) NOT NULL,
+		app_version VARCHAR(128) NOT NULL DEFAULT '',
+		description TEXT NOT NULL DEFAULT '',
+		filename TEXT NOT NULL,
+		digest_sha256 VARCHAR(64) NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		CONSTRAINT uq_helm_chart_version UNIQUE (repository_id, chart_name, version)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_helm_charts_repo ON helm_charts(repository_id, chart_name);
+	CREATE INDEX IF NOT EXISTS idx_helm_charts_filename ON helm_charts(repository_id, filename);
+
+	-- Таблица артефактов Maven 2/3 (.jar, .pom, maven-metadata.xml и контрольные суммы)
+	CREATE TABLE IF NOT EXISTS maven_artifacts (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		repository_id UUID NOT NULL REFERENCES repositories(id) ON DELETE CASCADE,
+		artifact_path TEXT NOT NULL,
+		is_snapshot BOOLEAN NOT NULL DEFAULT FALSE,
+		blob_sha256 VARCHAR(64) NOT NULL,
+		blob_md5 VARCHAR(32) NOT NULL,
+		size_bytes BIGINT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		CONSTRAINT uq_maven_artifact_path UNIQUE (repository_id, artifact_path)
+	);
+
+	CREATE INDEX IF NOT EXISTS idx_maven_artifacts_path ON maven_artifacts(repository_id, artifact_path);
 	`
 	_, err := db.Pool.Exec(ctx, schema)
 	return err
@@ -437,24 +557,331 @@ func (db *PostgresDB) ListNPMPackageVersions(ctx context.Context, repoID uuid.UU
 	return list, rows.Err()
 }
 
-// GetNPMTarball возвращает запись о пакете по имени файла тарбола.
-func (db *PostgresDB) GetNPMTarball(ctx context.Context, repoID uuid.UUID, packageName, tarballFilename string) (*NPMPackageVersion, error) {
-	row := db.Pool.QueryRow(ctx, `
-		SELECT id, repository_id, package_name, version, dist_tag, tarball_filename, blob_sha256, metadata_json, created_at
-		FROM npm_packages
-		WHERE repository_id = $1 AND package_name = $2 AND tarball_filename = $3
-		LIMIT 1
-	`, repoID, packageName, tarballFilename)
+// SavePyPIPackageFile сохраняет метаданные файла дистрибутива PyPI с проверкой immutability.
+func (db *PostgresDB) SavePyPIPackageFile(ctx context.Context, f *PyPIPackageFile, isImmutable bool) error {
+	if f.ID == uuid.Nil {
+		f.ID = uuid.New()
+	}
 
-	var p NPMPackageVersion
-	err := row.Scan(&p.ID, &p.RepositoryID, &p.PackageName, &p.Version, &p.DistTag, &p.TarballFilename, &p.BlobSHA256, &p.MetadataJSON, &p.CreatedAt)
+	if isImmutable {
+		_, err := db.Pool.Exec(ctx, `
+			INSERT INTO pypi_packages (id, repository_id, normalized_name, raw_name, version, filename, requires_python, blob_sha256, size_bytes, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		`, f.ID, f.RepositoryID, f.NormalizedName, f.RawName, f.Version, f.Filename, f.RequiresPython, f.BlobSHA256, f.SizeBytes)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrArtifactAlreadyExists
+			}
+			return fmt.Errorf("insert immutable pypi package file: %w", err)
+		}
+		return nil
+	}
+
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO pypi_packages (id, repository_id, normalized_name, raw_name, version, filename, requires_python, blob_sha256, size_bytes, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		ON CONFLICT (repository_id, normalized_name, filename) DO UPDATE
+		SET version = EXCLUDED.version,
+		    requires_python = EXCLUDED.requires_python,
+		    blob_sha256 = EXCLUDED.blob_sha256,
+		    size_bytes = EXCLUDED.size_bytes,
+		    created_at = NOW()
+	`, f.ID, f.RepositoryID, f.NormalizedName, f.RawName, f.Version, f.Filename, f.RequiresPython, f.BlobSHA256, f.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("upsert pypi package file: %w", err)
+	}
+	return nil
+}
+
+// ListPyPIProjects возвращает список всех нормализованных имен пакетов в репозитории.
+func (db *PostgresDB) ListPyPIProjects(ctx context.Context, repoID uuid.UUID) ([]string, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT DISTINCT normalized_name
+		FROM pypi_packages
+		WHERE repository_id = $1
+		ORDER BY normalized_name ASC
+	`, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("list pypi projects: %w", err)
+	}
+	defer rows.Close()
+
+	var projects []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return nil, fmt.Errorf("scan pypi project name: %w", err)
+		}
+		projects = append(projects, name)
+	}
+	return projects, rows.Err()
+}
+
+// ListPyPIPackageFiles возвращает все файлы дистрибутива для указанного пакета PyPI.
+func (db *PostgresDB) ListPyPIPackageFiles(ctx context.Context, repoID uuid.UUID, normalizedName string) ([]PyPIPackageFile, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, repository_id, normalized_name, raw_name, version, filename, requires_python, blob_sha256, size_bytes, created_at
+		FROM pypi_packages
+		WHERE repository_id = $1 AND normalized_name = $2
+		ORDER BY created_at ASC
+	`, repoID, normalizedName)
+	if err != nil {
+		return nil, fmt.Errorf("list pypi package files: %w", err)
+	}
+	defer rows.Close()
+
+	var files []PyPIPackageFile
+	for rows.Next() {
+		var f PyPIPackageFile
+		if err := rows.Scan(&f.ID, &f.RepositoryID, &f.NormalizedName, &f.RawName, &f.Version, &f.Filename, &f.RequiresPython, &f.BlobSHA256, &f.SizeBytes, &f.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan pypi file row: %w", err)
+		}
+		files = append(files, f)
+	}
+	return files, rows.Err()
+}
+
+// GetPyPIPackageFile возвращает метаданные конкретного файла дистрибутива PyPI.
+func (db *PostgresDB) GetPyPIPackageFile(ctx context.Context, repoID uuid.UUID, normalizedName, filename string) (*PyPIPackageFile, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT id, repository_id, normalized_name, raw_name, version, filename, requires_python, blob_sha256, size_bytes, created_at
+		FROM pypi_packages
+		WHERE repository_id = $1 AND normalized_name = $2 AND filename = $3
+		LIMIT 1
+	`, repoID, normalizedName, filename)
+
+	var f PyPIPackageFile
+	err := row.Scan(&f.ID, &f.RepositoryID, &f.NormalizedName, &f.RawName, &f.Version, &f.Filename, &f.RequiresPython, &f.BlobSHA256, &f.SizeBytes, &f.CreatedAt)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, domain.ErrArtifactNotFound
 		}
-		return nil, fmt.Errorf("get npm tarball: %w", err)
+		return nil, fmt.Errorf("get pypi package file: %w", err)
+	}
+	return &f, nil
+}
+
+// SaveNuGetPackage сохраняет метаданные пакета NuGet с проверкой immutability.
+func (db *PostgresDB) SaveNuGetPackage(ctx context.Context, pkg *NuGetPackage, isImmutable bool) error {
+	if pkg.ID == uuid.Nil {
+		pkg.ID = uuid.New()
+	}
+
+	if isImmutable {
+		_, err := db.Pool.Exec(ctx, `
+			INSERT INTO nuget_packages (id, repository_id, normalized_id, original_id, normalized_version, original_version, nuspec_xml, blob_sha256, size_bytes, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		`, pkg.ID, pkg.RepositoryID, pkg.NormalizedID, pkg.OriginalID, pkg.NormalizedVersion, pkg.OriginalVersion, pkg.NuspecXML, pkg.BlobSHA256, pkg.SizeBytes)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrArtifactAlreadyExists
+			}
+			return fmt.Errorf("insert immutable nuget package: %w", err)
+		}
+		return nil
+	}
+
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO nuget_packages (id, repository_id, normalized_id, original_id, normalized_version, original_version, nuspec_xml, blob_sha256, size_bytes, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		ON CONFLICT (repository_id, normalized_id, normalized_version) DO UPDATE
+		SET original_id = EXCLUDED.original_id,
+		    original_version = EXCLUDED.original_version,
+		    nuspec_xml = EXCLUDED.nuspec_xml,
+		    blob_sha256 = EXCLUDED.blob_sha256,
+		    size_bytes = EXCLUDED.size_bytes,
+		    created_at = NOW()
+	`, pkg.ID, pkg.RepositoryID, pkg.NormalizedID, pkg.OriginalID, pkg.NormalizedVersion, pkg.OriginalVersion, pkg.NuspecXML, pkg.BlobSHA256, pkg.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("upsert nuget package: %w", err)
+	}
+	return nil
+}
+
+// ListNuGetVersions возвращает список всех нормализованных версий пакета NuGet.
+func (db *PostgresDB) ListNuGetVersions(ctx context.Context, repoID uuid.UUID, normalizedID string) ([]string, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT normalized_version
+		FROM nuget_packages
+		WHERE repository_id = $1 AND normalized_id = $2
+		ORDER BY created_at ASC
+	`, repoID, normalizedID)
+	if err != nil {
+		return nil, fmt.Errorf("list nuget versions: %w", err)
+	}
+	defer rows.Close()
+
+	var versions []string
+	for rows.Next() {
+		var v string
+		if err := rows.Scan(&v); err != nil {
+			return nil, fmt.Errorf("scan nuget version: %w", err)
+		}
+		versions = append(versions, v)
+	}
+	return versions, rows.Err()
+}
+
+// GetNuGetPackage возвращает конкретную версию пакета NuGet.
+func (db *PostgresDB) GetNuGetPackage(ctx context.Context, repoID uuid.UUID, normalizedID, normalizedVersion string) (*NuGetPackage, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT id, repository_id, normalized_id, original_id, normalized_version, original_version, nuspec_xml, blob_sha256, size_bytes, created_at
+		FROM nuget_packages
+		WHERE repository_id = $1 AND normalized_id = $2 AND normalized_version = $3
+		LIMIT 1
+	`, repoID, normalizedID, normalizedVersion)
+
+	var p NuGetPackage
+	err := row.Scan(&p.ID, &p.RepositoryID, &p.NormalizedID, &p.OriginalID, &p.NormalizedVersion, &p.OriginalVersion, &p.NuspecXML, &p.BlobSHA256, &p.SizeBytes, &p.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get nuget package: %w", err)
 	}
 	return &p, nil
+}
+
+// SaveHelmChart сохраняет метаданные чарта Helm с проверкой правила immutability.
+func (db *PostgresDB) SaveHelmChart(ctx context.Context, c *HelmChart, isImmutable bool) error {
+	if c.ID == uuid.Nil {
+		c.ID = uuid.New()
+	}
+
+	if isImmutable {
+		_, err := db.Pool.Exec(ctx, `
+			INSERT INTO helm_charts (id, repository_id, chart_name, version, app_version, description, filename, digest_sha256, size_bytes, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		`, c.ID, c.RepositoryID, c.ChartName, c.Version, c.AppVersion, c.Description, c.Filename, c.DigestSHA256, c.SizeBytes)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrArtifactAlreadyExists
+			}
+			return fmt.Errorf("insert immutable helm chart: %w", err)
+		}
+		return nil
+	}
+
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO helm_charts (id, repository_id, chart_name, version, app_version, description, filename, digest_sha256, size_bytes, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())
+		ON CONFLICT (repository_id, chart_name, version) DO UPDATE
+		SET app_version = EXCLUDED.app_version,
+		    description = EXCLUDED.description,
+		    filename = EXCLUDED.filename,
+		    digest_sha256 = EXCLUDED.digest_sha256,
+		    size_bytes = EXCLUDED.size_bytes,
+		    created_at = NOW()
+	`, c.ID, c.RepositoryID, c.ChartName, c.Version, c.AppVersion, c.Description, c.Filename, c.DigestSHA256, c.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("upsert helm chart: %w", err)
+	}
+	return nil
+}
+
+// ListHelmCharts возвращает все чарты репозитория для генерации index.yaml.
+func (db *PostgresDB) ListHelmCharts(ctx context.Context, repoID uuid.UUID) ([]HelmChart, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, repository_id, chart_name, version, app_version, description, filename, digest_sha256, size_bytes, created_at
+		FROM helm_charts
+		WHERE repository_id = $1
+		ORDER BY chart_name ASC, created_at DESC
+	`, repoID)
+	if err != nil {
+		return nil, fmt.Errorf("list helm charts: %w", err)
+	}
+	defer rows.Close()
+
+	var charts []HelmChart
+	for rows.Next() {
+		var c HelmChart
+		if err := rows.Scan(&c.ID, &c.RepositoryID, &c.ChartName, &c.Version, &c.AppVersion, &c.Description, &c.Filename, &c.DigestSHA256, &c.SizeBytes, &c.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan helm chart row: %w", err)
+		}
+		charts = append(charts, c)
+	}
+	return charts, rows.Err()
+}
+
+// GetHelmChartByFilename находит запись чарта по имени .tgz файла.
+func (db *PostgresDB) GetHelmChartByFilename(ctx context.Context, repoID uuid.UUID, filename string) (*HelmChart, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT id, repository_id, chart_name, version, app_version, description, filename, digest_sha256, size_bytes, created_at
+		FROM helm_charts
+		WHERE repository_id = $1 AND filename = $2
+		LIMIT 1
+	`, repoID, filename)
+
+	var c HelmChart
+	err := row.Scan(&c.ID, &c.RepositoryID, &c.ChartName, &c.Version, &c.AppVersion, &c.Description, &c.Filename, &c.DigestSHA256, &c.SizeBytes, &c.CreatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get helm chart by filename: %w", err)
+	}
+	return &c, nil
+}
+
+// SaveMavenArtifact сохраняет метаданные файла Maven с учетом immutability и исключения для SNAPSHOT/метаданных.
+func (db *PostgresDB) SaveMavenArtifact(ctx context.Context, m *MavenArtifact, isImmutable bool) error {
+	if m.ID == uuid.Nil {
+		m.ID = uuid.New()
+	}
+
+	// В immutable-репозитории блокируем перезапись только финальных (не SNAPSHOT) артефактов
+	if isImmutable && !m.IsSnapshot {
+		_, err := db.Pool.Exec(ctx, `
+			INSERT INTO maven_artifacts (id, repository_id, artifact_path, is_snapshot, blob_sha256, blob_md5, size_bytes, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+		`, m.ID, m.RepositoryID, m.ArtifactPath, m.IsSnapshot, m.BlobSHA256, m.BlobMD5, m.SizeBytes)
+		if err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+				return domain.ErrArtifactAlreadyExists
+			}
+			return fmt.Errorf("insert immutable maven artifact: %w", err)
+		}
+		return nil
+	}
+
+	_, err := db.Pool.Exec(ctx, `
+		INSERT INTO maven_artifacts (id, repository_id, artifact_path, is_snapshot, blob_sha256, blob_md5, size_bytes, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+		ON CONFLICT (repository_id, artifact_path) DO UPDATE
+		SET is_snapshot = EXCLUDED.is_snapshot,
+		    blob_sha256 = EXCLUDED.blob_sha256,
+		    blob_md5 = EXCLUDED.blob_md5,
+		    size_bytes = EXCLUDED.size_bytes,
+		    updated_at = NOW()
+	`, m.ID, m.RepositoryID, m.ArtifactPath, m.IsSnapshot, m.BlobSHA256, m.BlobMD5, m.SizeBytes)
+	if err != nil {
+		return fmt.Errorf("upsert maven artifact: %w", err)
+	}
+	return nil
+}
+
+// GetMavenArtifact находит файл Maven по полному относительному пути в репозитории.
+func (db *PostgresDB) GetMavenArtifact(ctx context.Context, repoID uuid.UUID, artifactPath string) (*MavenArtifact, error) {
+	row := db.Pool.QueryRow(ctx, `
+		SELECT id, repository_id, artifact_path, is_snapshot, blob_sha256, blob_md5, size_bytes, created_at, updated_at
+		FROM maven_artifacts
+		WHERE repository_id = $1 AND artifact_path = $2
+		LIMIT 1
+	`, repoID, artifactPath)
+
+	var m MavenArtifact
+	err := row.Scan(&m.ID, &m.RepositoryID, &m.ArtifactPath, &m.IsSnapshot, &m.BlobSHA256, &m.BlobMD5, &m.SizeBytes, &m.CreatedAt, &m.UpdatedAt)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, domain.ErrArtifactNotFound
+		}
+		return nil, fmt.Errorf("get maven artifact: %w", err)
+	}
+	return &m, nil
 }
 
 // CountUsers возвращает количество пользователей в системе.
@@ -578,5 +1005,3 @@ func (db *PostgresDB) InsertAuditEvent(ctx context.Context, ev *domain.AuditEven
 	`, ev.ID, ev.Timestamp, ev.ActorID, ev.ActorUsername, ev.Action, ev.RepositoryKey, ev.ArtifactSHA256, ev.Path, ev.ClientIP, ev.UserAgent)
 	return err
 }
-
-var _ = json.Marshal

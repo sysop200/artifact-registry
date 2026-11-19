@@ -21,16 +21,20 @@ import (
 
 // Router связывает HTTP-маршруты с движком и подсистемами безопасности.
 type Router struct {
-	mux        *http.ServeMux
-	db         *database.PostgresDB
-	engine     *domain.RepositoryEngine
-	enforcer   *rbac.Enforcer
-	auditLog   *audit.Logger
-	ociHandler http.Handler
-	npmHandler http.Handler
+	mux          *http.ServeMux
+	db           *database.PostgresDB
+	engine       *domain.RepositoryEngine
+	enforcer     *rbac.Enforcer
+	auditLog     *audit.Logger
+	ociHandler   http.Handler
+	npmHandler   http.Handler
+	pypiHandler  http.Handler
+	nugetHandler http.Handler
+	helmHandler  http.Handler
+	mavenHandler http.Handler
 }
 
-// NewRouter создает и настраивает HTTP-маршрутизатор.
+// NewRouter создает и настраивает HTTP-маршрутизатор со всеми подключенными модулями форматов.
 func NewRouter(
 	db *database.PostgresDB,
 	engine *domain.RepositoryEngine,
@@ -38,21 +42,30 @@ func NewRouter(
 	auditLog *audit.Logger,
 	ociHandler http.Handler,
 	npmHandler http.Handler,
+	pypiHandler http.Handler,
+	nugetHandler http.Handler,
+	helmHandler http.Handler,
+	mavenHandler http.Handler,
 ) http.Handler {
 	r := &Router{
-		mux:        http.NewServeMux(),
-		db:         db,
-		engine:     engine,
-		enforcer:   enforcer,
-		auditLog:   auditLog,
-		ociHandler: ociHandler,
-		npmHandler: npmHandler,
+		mux:          http.NewServeMux(),
+		db:           db,
+		engine:       engine,
+		enforcer:     enforcer,
+		auditLog:     auditLog,
+		ociHandler:   ociHandler,
+		npmHandler:   npmHandler,
+		pypiHandler:  pypiHandler,
+		nugetHandler: nugetHandler,
+		helmHandler:  helmHandler,
+		mavenHandler: mavenHandler,
 	}
 
 	r.registerRoutes()
 	return middleware.AuthMiddleware(db)(r.mux)
 }
 
+// registerRoutes привязывает системные API, модули форматов и универсальный транспорт к ServeMux.
 func (r *Router) registerRoutes() {
 	// Системные эндпоинты и безопасность
 	r.mux.HandleFunc("GET /api/v1/health", r.handleHealth)
@@ -75,15 +88,37 @@ func (r *Router) registerRoutes() {
 		r.mux.Handle("/npm/", r.npmHandler)
 	}
 
+	// Подключаемый модуль PyPI (Simple Repository API)
+	if r.pypiHandler != nil {
+		r.mux.Handle("/pypi/", r.pypiHandler)
+	}
+
+	// Подключаемый модуль NuGet Server API v3
+	if r.nugetHandler != nil {
+		r.mux.Handle("/nuget/", r.nugetHandler)
+	}
+
+	// Подключаемый модуль Helm Chart Repository
+	if r.helmHandler != nil {
+		r.mux.Handle("/helm/", r.helmHandler)
+	}
+
+	// Подключаемый модуль Maven 2/3 Repository
+	if r.mavenHandler != nil {
+		r.mux.Handle("/maven/", r.mavenHandler)
+	}
+
 	// Базовый унифицированный транспорт для артефактов (Raw / проверка RBAC и Immutability)
 	r.mux.HandleFunc("GET /repository/{repoKey}/{path...}", r.handleDownloadArtifact)
 	r.mux.HandleFunc("PUT /repository/{repoKey}/{path...}", r.handleUploadArtifact)
 }
 
+// handleHealth возвращает статус работоспособности сервиса.
 func (r *Router) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
+// handleMe возвращает профиль текущего аутентифицированного пользователя.
 func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 	actor := middleware.GetActor(req.Context())
 	if actor.IsAnonymous {
@@ -97,6 +132,7 @@ type changePasswordRequest struct {
 	NewPassword string `json:"new_password"`
 }
 
+// handleChangePassword обновляет пароль пользователя и снимает флаг принудительной смены пароля.
 func (r *Router) handleChangePassword(w http.ResponseWriter, req *http.Request) {
 	actor := middleware.GetActor(req.Context())
 	if actor.IsAnonymous || actor.UserID == nil {
@@ -138,6 +174,7 @@ type createTokenRequest struct {
 	Role domain.Role `json:"role"`
 }
 
+// handleCreateToken выпускает новый Personal Access Token (PAT) для CI/CD и пакетных менеджеров.
 func (r *Router) handleCreateToken(w http.ResponseWriter, req *http.Request) {
 	actor := middleware.GetActor(req.Context())
 	if err := r.enforcer.Authorize(actor, rbac.PermWrite, nil); err != nil {
@@ -187,6 +224,7 @@ func (r *Router) handleCreateToken(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
+// handleListRepositories возвращает список всех репозиториев в реестре.
 func (r *Router) handleListRepositories(w http.ResponseWriter, req *http.Request) {
 	actor := middleware.GetActor(req.Context())
 	if err := r.enforcer.Authorize(actor, rbac.PermRead, nil); err != nil {
@@ -206,6 +244,7 @@ func (r *Router) handleListRepositories(w http.ResponseWriter, req *http.Request
 	writeJSON(w, http.StatusOK, repos)
 }
 
+// handleCreateRepository создает новый репозиторий (hosted, proxy или group).
 func (r *Router) handleCreateRepository(w http.ResponseWriter, req *http.Request) {
 	actor := middleware.GetActor(req.Context())
 	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
@@ -230,6 +269,7 @@ func (r *Router) handleCreateRepository(w http.ResponseWriter, req *http.Request
 	writeJSON(w, http.StatusCreated, repo)
 }
 
+// handleUploadArtifact загружает произвольный артефакт через универсальный Raw-эндпоинт.
 func (r *Router) handleUploadArtifact(w http.ResponseWriter, req *http.Request) {
 	repoKey := req.PathValue("repoKey")
 	artPath := req.PathValue("path")
@@ -275,6 +315,7 @@ func (r *Router) handleUploadArtifact(w http.ResponseWriter, req *http.Request) 
 	writeJSON(w, http.StatusCreated, art)
 }
 
+// handleDownloadArtifact отдает артефакт через универсальный Raw-эндпоинт.
 func (r *Router) handleDownloadArtifact(w http.ResponseWriter, req *http.Request) {
 	repoKey := req.PathValue("repoKey")
 	artPath := req.PathValue("path")

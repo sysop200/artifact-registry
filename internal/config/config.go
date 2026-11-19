@@ -66,12 +66,14 @@ type BootstrapAdminCfg struct {
 	Password string `yaml:"password"`
 }
 
+// ModulesConfig управляет динамическим включением подключаемых форматов репозиториев.
 type ModulesConfig struct {
 	Docker bool `yaml:"docker"`
 	NPM    bool `yaml:"npm"`
 	PyPI   bool `yaml:"pypi"`
 	NuGet  bool `yaml:"nuget"`
 	Helm   bool `yaml:"helm"`
+	Maven  bool `yaml:"maven"`
 	APT    bool `yaml:"apt"`
 	RPM    bool `yaml:"rpm"`
 }
