@@ -82,6 +82,10 @@ func NewHandler(
 		gpgSigner: gpgSigner,
 		httpClient: &http.Client{
 			Timeout: 5 * time.Minute,
+			Transport: &http.Transport{
+				MaxIdleConnsPerHost: 16,
+				IdleConnTimeout:     30 * time.Second,
+			},
 		},
 		sfGroup: singleflight.NewGroup[string](),
 	}

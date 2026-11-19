@@ -1497,3 +1497,22 @@ func (db *PostgresDB) DeleteOrphanArtifactRecords(ctx context.Context, sha256Lis
 	}
 	return tag.RowsAffected(), nil
 }
+
+// UpdateRepositoryGroupMembers обновляет упорядоченный список участников виртуального репозитория (group).
+func (db *PostgresDB) UpdateRepositoryGroupMembers(ctx context.Context, key string, memberKeys []string) error {
+	if memberKeys == nil {
+		memberKeys = []string{}
+	}
+	tag, err := db.Pool.Exec(ctx, `
+		UPDATE repositories
+		SET group_member_keys = $1, updated_at = NOW()
+		WHERE key = $2 AND type = 'group'
+	`, memberKeys, key)
+	if err != nil {
+		return fmt.Errorf("update repository group members: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrRepositoryNotFound
+	}
+	return nil
+}

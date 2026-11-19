@@ -1,13 +1,16 @@
 package httptransport
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"artifact-registry/internal/domain"
@@ -72,7 +75,7 @@ func NewRouter(
 	}
 
 	r.registerRoutes()
-	return middleware.AuthMiddleware(db)(r.mux)
+	return middleware.AuthMiddleware(db)(r.groupDispatcherMiddleware(r.mux))
 }
 
 func (r *Router) registerRoutes() {
@@ -86,9 +89,10 @@ func (r *Router) registerRoutes() {
 	r.mux.HandleFunc("GET /api/v1/system/gc", r.handleGetGCStatus)
 	r.mux.HandleFunc("POST /api/v1/system/gc", r.handleRunGC)
 
-	// Управление репозиториями
+	// Управление репозиториями и виртуальными группами
 	r.mux.HandleFunc("GET /api/v1/repositories", r.handleListRepositories)
 	r.mux.HandleFunc("POST /api/v1/repositories", r.handleCreateRepository)
+	r.mux.HandleFunc("PUT /api/v1/repositories/{repoKey}/members", r.handleUpdateGroupMembers)
 
 	// Подключаемые модули форматов
 	if r.ociHandler != nil {
@@ -333,12 +337,99 @@ func (r *Router) handleCreateRepository(w http.ResponseWriter, req *http.Request
 		repo.Type = domain.RepoTypeHosted
 	}
 
+	if repo.Type == domain.RepoTypeGroup {
+		if err := r.validateGroupMembers(req.Context(), repo.Key, repo.Format, repo.GroupMemberKeys); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
 	if err := r.db.CreateRepository(req.Context(), &repo); err != nil {
 		http.Error(w, fmt.Sprintf("ошибка создания репозитория: %v", err), http.StatusConflict)
 		return
 	}
 
 	writeJSON(w, http.StatusCreated, repo)
+}
+
+type updateGroupMembersRequest struct {
+	GroupMemberKeys []string `json:"group_member_keys"`
+}
+
+func (r *Router) handleUpdateGroupMembers(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	repoKey := req.PathValue("repoKey")
+	repo, err := r.db.GetRepositoryByKey(req.Context(), repoKey)
+	if err != nil {
+		if errors.Is(err, domain.ErrRepositoryNotFound) {
+			http.Error(w, "репозиторий не найден", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "ошибка поиска репозитория", http.StatusInternalServerError)
+		return
+	}
+
+	if repo.Type != domain.RepoTypeGroup {
+		http.Error(w, "обновление участников применимо только к репозиториям типа group", http.StatusBadRequest)
+		return
+	}
+
+	var body updateGroupMembersRequest
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+		http.Error(w, "некорректное тело запроса", http.StatusBadRequest)
+		return
+	}
+
+	if err := r.validateGroupMembers(req.Context(), repo.Key, repo.Format, body.GroupMemberKeys); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	if err := r.db.UpdateRepositoryGroupMembers(req.Context(), repo.Key, body.GroupMemberKeys); err != nil {
+		http.Error(w, fmt.Sprintf("ошибка обновления состава группы: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	repo.GroupMemberKeys = body.GroupMemberKeys
+	writeJSON(w, http.StatusOK, repo)
+}
+
+// validateGroupMembers проверяет существование участников, совпадение форматов и отсутствие циклических ссылок.
+func (r *Router) validateGroupMembers(ctx context.Context, groupKey, groupFormat string, memberKeys []string) error {
+	visited := map[string]bool{groupKey: true}
+
+	var check func(keys []string) error
+	check = func(keys []string) error {
+		for _, mk := range keys {
+			if mk == groupKey {
+				return fmt.Errorf("обнаружена циклическая зависимость в группе %s", groupKey)
+			}
+			mRepo, err := r.db.GetRepositoryByKey(ctx, mk)
+			if err != nil {
+				return fmt.Errorf("участник группы '%s' не найден", mk)
+			}
+			if mRepo.Format != groupFormat {
+				return fmt.Errorf("формат участника '%s' (%s) не совпадает с форматом группы (%s)", mk, mRepo.Format, groupFormat)
+			}
+			if mRepo.Type == domain.RepoTypeGroup {
+				if visited[mk] {
+					return fmt.Errorf("обнаружен цикл через вложенную группу '%s'", mk)
+				}
+				visited[mk] = true
+				if err := check(mRepo.GroupMemberKeys); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}
+
+	return check(memberKeys)
 }
 
 func (r *Router) handleUploadArtifact(w http.ResponseWriter, req *http.Request) {
@@ -407,6 +498,51 @@ func (r *Router) handleDownloadArtifact(w http.ResponseWriter, req *http.Request
 	}
 
 	stream, art, err := r.engine.DownloadArtifact(req.Context(), repoKey, artPath)
+	if err != nil && errors.Is(err, domain.ErrArtifactNotFound) && repo.Type == domain.RepoTypeProxy && repo.UpstreamURL != "" {
+		// Если артефакта еще нет в кэше proxy-репозитория, скачиваем из UpstreamURL и кэшируем
+		baseURL, parseErr := url.Parse(strings.TrimRight(repo.UpstreamURL, "/"))
+		if parseErr != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") {
+			http.Error(w, "некорректный upstream URL", http.StatusBadGateway)
+			return
+		}
+		joinedPath, joinErr := url.JoinPath(baseURL.Path, strings.Split(artPath, "/")...)
+		if joinErr != nil {
+			http.Error(w, "некорректный путь артефакта", http.StatusBadRequest)
+			return
+		}
+		baseURL.Path = joinedPath
+
+		upReq, reqErr := http.NewRequestWithContext(req.Context(), http.MethodGet, baseURL.String(), nil) // #nosec G107 G704 -- Базовый URL задан администратором, путь прошел нормализацию
+		if reqErr != nil {
+			http.Error(w, "ошибка формирования upstream-запроса", http.StatusInternalServerError)
+			return
+		}
+
+		upClient := &http.Client{Timeout: 5 * time.Minute}
+		upResp, doErr := upClient.Do(upReq) // #nosec G107 G704 -- Сквозное кэширование артефакта из upstream-репозитория
+		if doErr != nil {
+			http.Error(w, "upstream-репозиторий недоступен", http.StatusBadGateway)
+			return
+		}
+		defer func() { _ = upResp.Body.Close() }()
+
+		if upResp.StatusCode == http.StatusNotFound {
+			http.Error(w, "артефакт не найден", http.StatusNotFound)
+			return
+		}
+		if upResp.StatusCode != http.StatusOK {
+			http.Error(w, fmt.Sprintf("upstream вернул статус %d", upResp.StatusCode), http.StatusBadGateway)
+			return
+		}
+
+		if _, upErr := r.engine.UploadArtifact(req.Context(), repoKey, artPath, upResp.Body, ""); upErr != nil {
+			http.Error(w, "ошибка кэширования артефакта из upstream", http.StatusInternalServerError)
+			return
+		}
+
+		stream, art, err = r.engine.DownloadArtifact(req.Context(), repoKey, artPath)
+	}
+
 	if err != nil {
 		if errors.Is(err, domain.ErrArtifactNotFound) {
 			http.Error(w, "артефакт не найден", http.StatusNotFound)

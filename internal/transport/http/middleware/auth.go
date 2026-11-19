@@ -109,3 +109,8 @@ func GetActor(ctx context.Context) *domain.Actor {
 		IsAnonymous: true,
 	}
 }
+
+// WithActor помещает информацию об аутентифицированном субъекте в контекст запроса.
+func WithActor(ctx context.Context, actor *domain.Actor) context.Context {
+	return context.WithValue(ctx, actorContextKey, actor)
+}
