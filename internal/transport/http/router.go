@@ -17,6 +17,7 @@ import (
 	"artifact-registry/internal/infrastructure/database"
 	"artifact-registry/internal/security/audit"
 	"artifact-registry/internal/security/auth"
+	"artifact-registry/internal/security/gpg"
 	"artifact-registry/internal/security/rbac"
 	"artifact-registry/internal/transport/http/middleware"
 
@@ -29,8 +30,10 @@ type Router struct {
 	db           *database.PostgresDB
 	engine       *domain.RepositoryEngine
 	gc           *domain.GarbageCollector
+	gpgSigner    *gpg.Signer
 	enforcer     *rbac.Enforcer
 	auditLog     *audit.Logger
+	webUIHandler http.Handler
 	ociHandler   http.Handler
 	npmHandler   http.Handler
 	pypiHandler  http.Handler
@@ -41,13 +44,15 @@ type Router struct {
 	rpmHandler   http.Handler
 }
 
-// NewRouter создает и настраивает HTTP-маршрутизатор со всеми подключенными модулями форматов.
+// NewRouter создает и настраивает HTTP-маршрутизатор со всеми подключенными модулями форматов и Web UI.
 func NewRouter(
 	db *database.PostgresDB,
 	engine *domain.RepositoryEngine,
 	gc *domain.GarbageCollector,
+	gpgSigner *gpg.Signer,
 	enforcer *rbac.Enforcer,
 	auditLog *audit.Logger,
+	webUIHandler http.Handler,
 	ociHandler http.Handler,
 	npmHandler http.Handler,
 	pypiHandler http.Handler,
@@ -62,8 +67,10 @@ func NewRouter(
 		db:           db,
 		engine:       engine,
 		gc:           gc,
+		gpgSigner:    gpgSigner,
 		enforcer:     enforcer,
 		auditLog:     auditLog,
+		webUIHandler: webUIHandler,
 		ociHandler:   ociHandler,
 		npmHandler:   npmHandler,
 		pypiHandler:  pypiHandler,
@@ -79,19 +86,32 @@ func NewRouter(
 }
 
 func (r *Router) registerRoutes() {
+	// Встроенный Web UI
+	if r.webUIHandler != nil {
+		r.mux.Handle("GET /{$}", r.webUIHandler)
+		r.mux.Handle("GET /ui/", r.webUIHandler)
+	}
+
 	// Системные эндпоинты и безопасность
 	r.mux.HandleFunc("GET /api/v1/health", r.handleHealth)
 	r.mux.HandleFunc("GET /api/v1/auth/me", r.handleMe)
 	r.mux.HandleFunc("POST /api/v1/auth/change-password", r.handleChangePassword)
 	r.mux.HandleFunc("POST /api/v1/auth/tokens", r.handleCreateToken)
 
-	// Управление сборщиком мусора (Garbage Collection)
+	// Управление пользователями и просмотр аудита
+	r.mux.HandleFunc("GET /api/v1/users", r.handleListUsers)
+	r.mux.HandleFunc("POST /api/v1/users", r.handleCreateUser)
+	r.mux.HandleFunc("GET /api/v1/audit", r.handleListAudit)
+
+	// Управление сборщиком мусора и GPG-ключом
 	r.mux.HandleFunc("GET /api/v1/system/gc", r.handleGetGCStatus)
 	r.mux.HandleFunc("POST /api/v1/system/gc", r.handleRunGC)
+	r.mux.HandleFunc("GET /api/v1/system/gpg-key", r.handleGetSystemGPGKey)
 
-	// Управление репозиториями и виртуальными группами
+	// Управление репозиториями, артефактами и виртуальными группами
 	r.mux.HandleFunc("GET /api/v1/repositories", r.handleListRepositories)
 	r.mux.HandleFunc("POST /api/v1/repositories", r.handleCreateRepository)
+	r.mux.HandleFunc("GET /api/v1/repositories/{repoKey}/artifacts", r.handleListRepositoryArtifacts)
 	r.mux.HandleFunc("PUT /api/v1/repositories/{repoKey}/members", r.handleUpdateGroupMembers)
 
 	// Подключаемые модули форматов
@@ -137,6 +157,132 @@ func (r *Router) handleMe(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, actor)
+}
+
+func (r *Router) handleGetSystemGPGKey(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermRead, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+	if r.gpgSigner == nil {
+		http.Error(w, "GPG-подписант не инициализирован", http.StatusServiceUnavailable)
+		return
+	}
+	pubKey := r.gpgSigner.PublicKeyArmored()
+	w.Header().Set("Content-Type", "application/pgp-keys; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(pubKey))
+}
+
+func (r *Router) handleListUsers(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+	users, err := r.db.ListUsers(req.Context())
+	if err != nil {
+		http.Error(w, "ошибка получения списка пользователей", http.StatusInternalServerError)
+		return
+	}
+	if users == nil {
+		users = []domain.User{}
+	}
+	writeJSON(w, http.StatusOK, users)
+}
+
+type createUserRequest struct {
+	Username string      `json:"username"`
+	Email    string      `json:"email"`
+	Password string      `json:"password"`
+	Role     domain.Role `json:"role"`
+}
+
+func (r *Router) handleCreateUser(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	var body createUserRequest
+	if err := json.NewDecoder(req.Body).Decode(&body); err != nil || body.Username == "" || len(body.Password) < 10 {
+		http.Error(w, "укажите логин и пароль длиной не менее 10 символов", http.StatusBadRequest)
+		return
+	}
+	if body.Role == "" {
+		body.Role = domain.RoleReader
+	}
+
+	hash, err := auth.HashPassword(body.Password)
+	if err != nil {
+		http.Error(w, "ошибка хэширования пароля", http.StatusInternalServerError)
+		return
+	}
+
+	user := &domain.User{
+		Username:           body.Username,
+		PasswordHash:       hash,
+		Email:              body.Email,
+		Role:               body.Role,
+		IsActive:           true,
+		MustChangePassword: false,
+	}
+	if err := r.db.CreateUser(req.Context(), user); err != nil {
+		http.Error(w, fmt.Sprintf("ошибка создания пользователя: %v", err), http.StatusConflict)
+		return
+	}
+	user.PasswordHash = ""
+	writeJSON(w, http.StatusCreated, user)
+}
+
+func (r *Router) handleListAudit(w http.ResponseWriter, req *http.Request) {
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermAdmin, nil); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+	repoFilter := req.URL.Query().Get("repo")
+	actorFilter := req.URL.Query().Get("actor")
+	events, err := r.db.ListAuditLogs(req.Context(), repoFilter, actorFilter, 100)
+	if err != nil {
+		http.Error(w, "ошибка чтения журнала аудита", http.StatusInternalServerError)
+		return
+	}
+	if events == nil {
+		events = []domain.AuditEvent{}
+	}
+	writeJSON(w, http.StatusOK, events)
+}
+
+func (r *Router) handleListRepositoryArtifacts(w http.ResponseWriter, req *http.Request) {
+	repoKey := req.PathValue("repoKey")
+	repo, err := r.db.GetRepositoryByKey(req.Context(), repoKey)
+	if err != nil {
+		if errors.Is(err, domain.ErrRepositoryNotFound) {
+			http.Error(w, "репозиторий не найден", http.StatusNotFound)
+			return
+		}
+		http.Error(w, "ошибка поиска репозитория", http.StatusInternalServerError)
+		return
+	}
+
+	actor := middleware.GetActor(req.Context())
+	if err := r.enforcer.Authorize(actor, rbac.PermRead, repo); err != nil {
+		handleSecurityError(w, err)
+		return
+	}
+
+	items, err := r.db.ListRepositoryArtifacts(req.Context(), repo.ID, 200)
+	if err != nil {
+		http.Error(w, "ошибка получения списка артефактов", http.StatusInternalServerError)
+		return
+	}
+	if items == nil {
+		items = []database.RepositoryArtifactItem{}
+	}
+	writeJSON(w, http.StatusOK, items)
 }
 
 type runGCRequest struct {
@@ -399,7 +545,6 @@ func (r *Router) handleUpdateGroupMembers(w http.ResponseWriter, req *http.Reque
 	writeJSON(w, http.StatusOK, repo)
 }
 
-// validateGroupMembers проверяет существование участников, совпадение форматов и отсутствие циклических ссылок.
 func (r *Router) validateGroupMembers(ctx context.Context, groupKey, groupFormat string, memberKeys []string) error {
 	visited := map[string]bool{groupKey: true}
 
@@ -499,7 +644,6 @@ func (r *Router) handleDownloadArtifact(w http.ResponseWriter, req *http.Request
 
 	stream, art, err := r.engine.DownloadArtifact(req.Context(), repoKey, artPath)
 	if err != nil && errors.Is(err, domain.ErrArtifactNotFound) && repo.Type == domain.RepoTypeProxy && repo.UpstreamURL != "" {
-		// Если артефакта еще нет в кэше proxy-репозитория, скачиваем из UpstreamURL и кэшируем
 		baseURL, parseErr := url.Parse(strings.TrimRight(repo.UpstreamURL, "/"))
 		if parseErr != nil || (baseURL.Scheme != "http" && baseURL.Scheme != "https") {
 			http.Error(w, "некорректный upstream URL", http.StatusBadGateway)

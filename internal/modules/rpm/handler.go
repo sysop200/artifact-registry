@@ -51,7 +51,7 @@ const (
 var (
 	validRPMTokenRegex    = regexp.MustCompile(`^[a-zA-Z0-9.+_-]+$`)
 	validRPMFilenameRegex = regexp.MustCompile(`^[a-zA-Z0-9.+_-]+\.rpm$`)
-	validRepodataFile     = regexp.MustCompile(`^[a-zA-Z0-9._-]+\.(xml|xml\.gz|asc)$`)
+	validRepodataFile     = regexp.MustCompile(`^[a-zA-Z0-9._-]+\.(xml|xml\.gz|xml\.zst|xml\.zck|xml\.xz|xml\.bz2|asc|sqlite\.xz|sqlite\.bz2|sqlite\.zst)$`)
 )
 
 // Handler реализует протокол RPM / YUM / DNF Repository (Hosted и Proxy режимы).
@@ -155,18 +155,23 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 4. Скачивание пакета: GET /rpm/{repoKey}/packages/{filename}.rpm
-	if strings.HasPrefix(rest, "packages/") {
+	// 4. Скачивание пакета: GET /rpm/{repoKey}/packages/{filename}.rpm или /rpm/{repoKey}/Packages/.../{filename}.rpm
+	if strings.HasPrefix(rest, "packages/") || strings.HasPrefix(rest, "Packages/") {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			http.Error(w, "метод не поддерживается", http.StatusMethodNotAllowed)
 			return
 		}
-		filename := strings.TrimPrefix(rest, "packages/")
+		lastSlash := strings.LastIndexByte(rest, '/')
+		if lastSlash < 0 {
+			http.Error(w, "некорректный путь пакета .rpm", http.StatusBadRequest)
+			return
+		}
+		filename := rest[lastSlash+1:]
 		if !validRPMFilenameRegex.MatchString(filename) {
 			http.Error(w, "некорректное имя файла .rpm", http.StatusBadRequest)
 			return
 		}
-		h.handleDownloadRPM(w, r, repo, filename)
+		h.handleDownloadRPM(w, r, repo, rest, filename)
 		return
 	}
 
@@ -552,7 +557,7 @@ func (h *Handler) handleRepodata(w http.ResponseWriter, r *http.Request, repo *d
 	}
 }
 
-func (h *Handler) handleDownloadRPM(w http.ResponseWriter, r *http.Request, repo *domain.Repository, filename string) {
+func (h *Handler) handleDownloadRPM(w http.ResponseWriter, r *http.Request, repo *domain.Repository, relPath, filename string) {
 	actor := middleware.GetActor(r.Context())
 	if err := h.enforcer.Authorize(actor, rbac.PermRead, repo); err != nil {
 		w.Header().Set("WWW-Authenticate", `Basic realm="Artifact Registry RPM"`)
@@ -561,7 +566,7 @@ func (h *Handler) handleDownloadRPM(w http.ResponseWriter, r *http.Request, repo
 	}
 
 	if repo.Type == domain.RepoTypeProxy {
-		h.proxyAndCacheRPM(w, r, repo, actor, filename)
+		h.proxyAndCacheRPM(w, r, repo, actor, relPath, filename)
 		return
 	}
 
@@ -595,7 +600,7 @@ func (h *Handler) handleDownloadRPM(w http.ResponseWriter, r *http.Request, repo
 			Action:         domain.AuditActionDownload,
 			RepositoryKey:  repo.Key,
 			ArtifactSHA256: pkg.BlobSHA256,
-			Path:           fmt.Sprintf("packages/%s", filename),
+			Path:           relPath,
 			ClientIP:       extractClientIP(r),
 			UserAgent:      r.UserAgent(),
 		})
@@ -643,17 +648,18 @@ func (h *Handler) proxyUpstreamRepodata(w http.ResponseWriter, r *http.Request, 
 	}
 }
 
-func (h *Handler) proxyAndCacheRPM(w http.ResponseWriter, r *http.Request, repo *domain.Repository, actor *domain.Actor, filename string) {
-	logicalPath := fmt.Sprintf("packages/%s", filename)
+func (h *Handler) proxyAndCacheRPM(w http.ResponseWriter, r *http.Request, repo *domain.Repository, actor *domain.Actor, relPath, filename string) {
+	logicalPath := relPath
 	art, err := h.db.GetArtifactByPath(r.Context(), repo.ID, logicalPath)
 	if err != nil {
-		sfKey := fmt.Sprintf("rpm-pkg:%s:%s", repo.Key, filename)
+		sfKey := fmt.Sprintf("rpm-pkg:%s:%s", repo.Key, relPath)
 		_, sfErr := h.sfGroup.Do(sfKey, func() (string, error) {
-			if existing, _ := h.db.GetArtifactByPath(r.Context(), repo.ID, logicalPath); existing != nil {
+			if existing, _ := h.db.GetArtifactByPath(r.Context(), repo.ID, relPath); existing != nil {
 				return existing.SHA256, nil
 			}
 
-			targetURL, uErr := buildSafeRPMURL(repo.UpstreamURL, "packages", filename)
+			segments := strings.Split(strings.TrimPrefix(relPath, "/"), "/")
+			targetURL, uErr := buildSafeRPMURL(repo.UpstreamURL, segments...)
 			if uErr != nil {
 				return "", uErr
 			}

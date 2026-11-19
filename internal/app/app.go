@@ -24,6 +24,7 @@ import (
 	"artifact-registry/internal/security/gpg"
 	"artifact-registry/internal/security/rbac"
 	httptransport "artifact-registry/internal/transport/http"
+	"artifact-registry/internal/webui"
 )
 
 // Application объединяет сервисы ядра, безопасность, транспорт и инфраструктурные адаптеры.
@@ -46,7 +47,7 @@ type Application struct {
 	HTTPServer       *http.Server
 }
 
-// NewApplication инициализирует все слои приложения, сборщик мусора, GPG-подписант и модули форматов.
+// NewApplication инициализирует все слои приложения, сборщик мусора, GPG-подписант, Web UI и модули форматов.
 func NewApplication(ctx context.Context, cfg *config.Config) (*Application, error) {
 	var store storage.BlobStore
 	var err error
@@ -102,6 +103,11 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 
 	enforcer := rbac.NewEnforcer(cfg.Security.AllowAnonymousRead)
 	auditLog := audit.NewLogger(db, 1024)
+
+	webUIHandler, err := webui.NewHandler()
+	if err != nil {
+		return nil, fmt.Errorf("initialize embedded web ui: %w", err)
+	}
 
 	var ociHandler *docker.Handler
 	var ociHTTPHandler http.Handler
@@ -172,7 +178,7 @@ func NewApplication(ctx context.Context, cfg *config.Config) (*Application, erro
 	}
 
 	handler := httptransport.NewRouter(
-		db, engine, gc, enforcer, auditLog,
+		db, engine, gc, gpgSigner, enforcer, auditLog, webUIHandler,
 		ociHTTPHandler, npmHTTPHandler, pypiHTTPHandler, nugetHTTPHandler,
 		helmHTTPHandler, mavenHTTPHandler, aptHTTPHandler, rpmHTTPHandler,
 	)

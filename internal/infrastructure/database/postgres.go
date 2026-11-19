@@ -160,6 +160,108 @@ type RPMRepoMetadata struct {
 	UpdatedAt     time.Time
 }
 
+// RepositoryArtifactItem описывает элемент списка артефактов репозитория для Web UI.
+type RepositoryArtifactItem struct {
+	Path      string    `json:"path"`
+	SHA256    string    `json:"sha256"`
+	MD5       string    `json:"md5"`
+	SizeBytes int64     `json:"size_bytes"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// ListRepositoryArtifacts возвращает список артефактов репозитория (объединяя общую таблицу привязок и OCI-манифесты).
+func (db *PostgresDB) ListRepositoryArtifacts(ctx context.Context, repoID uuid.UUID, limit int) ([]RepositoryArtifactItem, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+
+	rows, err := db.Pool.Query(ctx, `
+		SELECT path, sha256, md5, size_bytes, created_at FROM (
+			SELECT ra.path AS path, a.storage_path AS sha256, a.md5_hash AS md5, a.size_bytes AS size_bytes, ra.created_at AS created_at
+			FROM repository_artifacts ra
+			JOIN artifacts a ON a.id = ra.artifact_id
+			WHERE ra.repository_id = $1
+			UNION ALL
+			SELECT (image_name || ':' || reference) AS path, blob_sha256 AS sha256, '' AS md5, size_bytes, created_at
+			FROM oci_manifests
+			WHERE repository_id = $1
+		) AS items
+		ORDER BY created_at DESC
+		LIMIT $2
+	`, repoID, limit)
+	if err != nil {
+		return nil, fmt.Errorf("list repository artifacts: %w", err)
+	}
+	defer rows.Close()
+
+	var items []RepositoryArtifactItem
+	for rows.Next() {
+		var it RepositoryArtifactItem
+		if err := rows.Scan(&it.Path, &it.SHA256, &it.MD5, &it.SizeBytes, &it.CreatedAt); err != nil {
+			return nil, fmt.Errorf("scan repository artifact item: %w", err)
+		}
+		items = append(items, it)
+	}
+	return items, rows.Err()
+}
+
+// ListUsers возвращает список всех учетных записей (без хэшей паролей) для панели администрирования.
+func (db *PostgresDB) ListUsers(ctx context.Context) ([]domain.User, error) {
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, username, email, role, is_active, must_change_password, created_at, updated_at
+		FROM users
+		ORDER BY username ASC
+	`)
+	if err != nil {
+		return nil, fmt.Errorf("list users: %w", err)
+	}
+	defer rows.Close()
+
+	var users []domain.User
+	for rows.Next() {
+		var u domain.User
+		if err := rows.Scan(&u.ID, &u.Username, &u.Email, &u.Role, &u.IsActive, &u.MustChangePassword, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("scan user row: %w", err)
+		}
+		users = append(users, u)
+	}
+	return users, rows.Err()
+}
+
+// ListAuditLogs возвращает последние события журнала аудита с опциональной фильтрацией по репозиторию и пользователю.
+func (db *PostgresDB) ListAuditLogs(ctx context.Context, repoKey, actorUsername string, limit int) ([]domain.AuditEvent, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+
+	rows, err := db.Pool.Query(ctx, `
+		SELECT id, timestamp, actor_id, actor_username, action, repository_key, artifact_sha256, path, client_ip, user_agent
+		FROM audit_logs
+		WHERE ($1 = '' OR repository_key = $1)
+		  AND ($2 = '' OR actor_username = $2)
+		ORDER BY timestamp DESC
+		LIMIT $3
+	`, strings.TrimSpace(repoKey), strings.TrimSpace(actorUsername), limit)
+	if err != nil {
+		return nil, fmt.Errorf("list audit logs: %w", err)
+	}
+	defer rows.Close()
+
+	var events []domain.AuditEvent
+	for rows.Next() {
+		var ev domain.AuditEvent
+		if err := rows.Scan(
+			&ev.ID, &ev.Timestamp, &ev.ActorID, &ev.ActorUsername,
+			&ev.Action, &ev.RepositoryKey, &ev.ArtifactSHA256, &ev.Path,
+			&ev.ClientIP, &ev.UserAgent,
+		); err != nil {
+			return nil, fmt.Errorf("scan audit log row: %w", err)
+		}
+		events = append(events, ev)
+	}
+	return events, rows.Err()
+}
+
 // NewPostgresDB создает пул соединений и инициализирует схему БД.
 func NewPostgresDB(ctx context.Context, cfg config.DatabaseConfig) (*PostgresDB, error) {
 	connStr := fmt.Sprintf(
