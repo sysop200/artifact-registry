@@ -1,1 +1,0 @@
-{"root":["./src/App.tsx","./src/main.tsx","./src/api/client.ts","./src/components/Layout.tsx","./src/features/admin/BlobStoresPage.tsx","./src/features/admin/SecurityPages.tsx","./src/features/auth/AuthPages.tsx","./src/features/user/UserPages.tsx","./src/features/welcome/WelcomePage.tsx","./src/i18n/index.ts"],"version":"5.9.3"}
