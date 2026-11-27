@@ -1,0 +1,77 @@
+package security_test
+
+import (
+	"bytes"
+	"testing"
+
+	"artifact-registry/internal/security"
+)
+
+func TestPasswordHashingArgon2id(t *testing.T) {
+	hash, err := security.HashPassword("SuperSecret!2026")
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+	ok, err := security.VerifyPassword("SuperSecret!2026", hash)
+	if err != nil || !ok {
+		t.Fatalf("verify valid password failed: ok=%v err=%v", ok, err)
+	}
+	ok, err = security.VerifyPassword("WrongPassword", hash)
+	if err != nil || ok {
+		t.Fatalf("verify wrong password should fail: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestSecretBoxAES256GCM(t *testing.T) {
+	box, err := security.LoadOrCreateMasterKey("", t.TempDir())
+	if err != nil {
+		t.Fatalf("load/create master key: %v", err)
+	}
+	secret := []byte("my-upstream-registry-token-123")
+	ct, nonce, err := box.Encrypt(secret)
+	if err != nil {
+		t.Fatalf("encrypt: %v", err)
+	}
+	plain, err := box.Decrypt(ct, nonce, box.KeyID())
+	if err != nil {
+		t.Fatalf("decrypt: %v", err)
+	}
+	if !bytes.Equal(plain, secret) {
+		t.Fatalf("plaintext mismatch: got %q", plain)
+	}
+	if _, err := box.Decrypt(ct, nonce, "wrong-key-id"); err == nil {
+		t.Fatalf("expected error on tampered AAD key_id")
+	}
+}
+
+func TestRBACPermissionsAndCycleDetection(t *testing.T) {
+	cases := []struct {
+		granted  string
+		required string
+		want     bool
+	}{
+		{"ar:*", "ar:blobstores:create", true},
+		{"ar:repository-view:apt:*:browse,read", "ar:repository-view:apt:kali-proxy:read", true},
+		{"ar:repository-view:apt:*:browse,read", "ar:repository-view:apt:kali-proxy:add", false},
+		{"ar:repository-view:apt:kali-hosted:*", "ar:repository-view:apt:kali-hosted:delete", true},
+		{"ar:repository-view:rpm:*:read", "ar:repository-view:apt:kali:read", false},
+		{"ar:users:read", "ar:users:delete", false},
+	}
+	for _, tc := range cases {
+		if got := security.MatchPermission(tc.granted, tc.required); got != tc.want {
+			t.Errorf("MatchPermission(%q, %q) = %v, want %v", tc.granted, tc.required, got, tc.want)
+		}
+	}
+
+	graph := map[string][]string{
+		"roleA": {"roleB"},
+		"roleB": {"roleC"},
+		"roleC": {},
+	}
+	if err := security.DetectRoleCycle("roleC", []string{"roleA"}, graph); err == nil {
+		t.Fatalf("expected cycle detection error for roleC -> roleA -> roleB -> roleC")
+	}
+	if err := security.DetectRoleCycle("roleD", []string{"roleA"}, graph); err != nil {
+		t.Fatalf("unexpected cycle error for valid roleD -> roleA: %v", err)
+	}
+}

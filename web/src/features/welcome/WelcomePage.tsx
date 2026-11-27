@@ -1,0 +1,155 @@
+import React from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { Link } from 'react-router-dom';
+import { Database, HardDrive, Package, ShieldCheck, Activity } from 'lucide-react';
+import { api, hasPermission, type MeResponse } from '../../api/client';
+
+function formatBytes(b = 0): string {
+  if (b < 1024) return `${b} Б`;
+  const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
+  let val = b / 1024;
+  let idx = 0;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx++;
+  }
+  return `${val.toFixed(1)} ${units[idx]}`;
+}
+
+export function WelcomePage({ me }: { me: MeResponse }) {
+  const canReadBlobs = hasPermission(me.user, 'ar:blobstores:read');
+  const { data: stores } = useQuery({
+    queryKey: ['blobstores'],
+    queryFn: api.listBlobStores,
+    enabled: canReadBlobs,
+  });
+
+  const totalBlobs = stores?.reduce((acc, s) => acc + (s.metrics?.blob_count ?? 0), 0) ?? 0;
+  const totalSize = stores?.reduce((acc, s) => acc + (s.metrics?.total_size_bytes ?? 0), 0) ?? 0;
+
+  const v1Formats = [
+    { key: 'raw', label: 'Raw (Произвольные файлы)', phase: 'Фаза 2' },
+    { key: 'apt', label: 'APT / DEB (Debian, Ubuntu, Kali)', phase: 'Фаза 2' },
+    { key: 'rpm', label: 'RPM / YUM / DNF', phase: 'Фаза 2' },
+    { key: 'pypi', label: 'PyPI (pip / twine)', phase: 'Фаза 3' },
+    { key: 'npm', label: 'npm (JavaScript / TS)', phase: 'Фаза 3' },
+    { key: 'oci', label: 'Docker / OCI (образы и Helm OCI)', phase: 'Фаза 3' },
+  ];
+
+  return (
+    <div className="max-w-6xl space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Добро пожаловать в Artifact Registry</h1>
+          <p className="text-sm text-[var(--ar-text-muted)] mt-1">
+            Универсальный менеджер пакетов и бинарных артефактов на Go 1.27 + PostgreSQL
+          </p>
+        </div>
+        <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--ar-surface)] border border-[var(--ar-border)]">
+          <Activity className="w-3.5 h-3.5 text-[var(--ar-success)]" />
+          <span>Состояние: Активен (Фаза 1 — Фундамент)</span>
+        </span>
+      </div>
+
+      {/* Сводные карточки */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+            <span>Файловых BlobStore</span>
+            <HardDrive className="w-4 h-4 text-[var(--ar-primary)]" />
+          </div>
+          <div className="text-2xl font-bold mt-2">{stores ? stores.length : '—'}</div>
+          <div className="text-xs text-[var(--ar-text-muted)] mt-1">Тип v1: Local FileBlobStore</div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+            <span>Объектов в хранилище</span>
+            <Package className="w-4 h-4 text-[var(--ar-primary)]" />
+          </div>
+          <div className="text-2xl font-bold mt-2">{totalBlobs}</div>
+          <div className="text-xs text-[var(--ar-text-muted)] mt-1">Занято: {formatBytes(totalSize)}</div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+            <span>База данных</span>
+            <Database className="w-4 h-4 text-[var(--ar-primary)]" />
+          </div>
+          <div className="text-2xl font-bold mt-2">PostgreSQL</div>
+          <div className="text-xs text-[var(--ar-text-muted)] mt-1">pgx/v5 + goose миграции</div>
+        </div>
+
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+            <span>Текущий пользователь</span>
+            <ShieldCheck className="w-4 h-4 text-[var(--ar-success)]" />
+          </div>
+          <div className="text-2xl font-bold mt-2">{me.user?.username ?? 'Гость'}</div>
+          <div className="text-xs text-[var(--ar-text-muted)] mt-1">
+            Роли: {me.user?.roles.join(', ') || 'нет'}
+          </div>
+        </div>
+      </div>
+
+      {/* Форматы v1 и быстрые действия */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-2 p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3">
+          <h2 className="text-base font-semibold">Целевые форматы версии v1 (Hosted / Proxy)</h2>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {v1Formats.map((f) => (
+              <div
+                key={f.key}
+                className="p-3 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] flex items-center justify-between"
+              >
+                <div>
+                  <div className="text-sm font-semibold">{f.label}</div>
+                  <div className="text-xs font-mono text-[var(--ar-text-muted)]">{f.key}</div>
+                </div>
+                <span className="text-xs px-2 py-0.5 rounded-md bg-[var(--ar-surface)] border border-[var(--ar-border)] text-[var(--ar-primary)] font-medium">
+                  {f.phase}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3">
+          <h2 className="text-base font-semibold">Быстрые переходы</h2>
+          <div className="flex flex-col gap-2 text-sm">
+            {canReadBlobs && (
+              <Link
+                to="/admin/blobstores"
+                className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+              >
+                Управление файловыми BlobStore →
+              </Link>
+            )}
+            {hasPermission(me.user, 'ar:users:read') && (
+              <Link
+                to="/admin/security/users"
+                className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+              >
+                Пользователи, роли и привилегии →
+              </Link>
+            )}
+            <Link
+              to="/user/tokens"
+              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+            >
+              Выпустить Personal Access Token →
+            </Link>
+            <a
+              href="/api/docs"
+              target="_blank"
+              rel="noreferrer"
+              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-primary)] no-underline"
+            >
+              Открыть интерактивную OpenAPI 3.1 документацию ↗
+            </a>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

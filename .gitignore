@@ -1,24 +1,44 @@
-# Скомпилированные бинарные файлы и директория сборки
+# Binaries & build artifacts
 /bin/
+/dist/
+/artifact-registry
 *.exe
 *.dll
 *.so
 *.dylib
-
-# Локальные данные хранилища блобов
-/data/
-
-# Тестовые артефакты и профили покрытия
 *.test
 *.out
-coverage.txt
+coverage.html
 
-# Конфигурация локальной IDE
-/.vscode/
-/.idea/
+# Runtime data, blobs, logs & secrets (NEVER commit!)
+/data/
+/blobs/
+/logs/
+/.pgdata-dev/
+*.key
+*.pem
+*.asc
+*.gpg
+admin.password
+config.yaml
+config.local.yaml
+.env
+.env.*
+
+# Frontend / Node.js
+web/node_modules/
+web/dist/*
+!web/dist/.gitkeep
+web/.vite/
+web/coverage/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDEs & OS
+.idea/
+.vscode/
 *.swp
 *.swo
-
-# Временные файлы ОС
 .DS_Store
 Thumbs.db

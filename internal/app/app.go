@@ -3,265 +3,228 @@ package app
 import (
 	"context"
 	"fmt"
-	"log"
-	"net/http"
+	"io/fs"
+	"log/slog"
+	"os"
 	"path/filepath"
+	"strings"
+	"time"
 
+	"artifact-registry/internal/api"
+	"artifact-registry/internal/blobstore"
+	filebs "artifact-registry/internal/blobstore/file"
 	"artifact-registry/internal/config"
-	"artifact-registry/internal/domain"
-	"artifact-registry/internal/infrastructure/database"
-	"artifact-registry/internal/infrastructure/storage"
-	"artifact-registry/internal/modules/apt"
-	"artifact-registry/internal/modules/docker"
-	"artifact-registry/internal/modules/helm"
-	"artifact-registry/internal/modules/maven"
-	"artifact-registry/internal/modules/npm"
-	"artifact-registry/internal/modules/nuget"
-	"artifact-registry/internal/modules/pypi"
-	"artifact-registry/internal/modules/rpm"
-	"artifact-registry/internal/security/audit"
-	"artifact-registry/internal/security/auth"
-	"artifact-registry/internal/security/gpg"
-	"artifact-registry/internal/security/rbac"
-	httptransport "artifact-registry/internal/transport/http"
-	"artifact-registry/internal/webui"
+	"artifact-registry/internal/database"
+	"artifact-registry/internal/events"
+	"artifact-registry/internal/security"
+
+	"github.com/google/uuid"
 )
 
-// Application объединяет сервисы ядра, безопасность, транспорт и инфраструктурные адаптеры.
+// Application — корневой контейнер зависимостей и жизненного цикла Artifact Registry.
 type Application struct {
-	Config           *config.Config
-	BlobStore        storage.BlobStore
-	DB               *database.PostgresDB
-	Engine           *domain.RepositoryEngine
-	GarbageCollector *domain.GarbageCollector
-	AuditLog         *audit.Logger
-	GPGSigner        *gpg.Signer
-	OCIHandler       *docker.Handler
-	NPMHandler       *npm.Handler
-	PyPIHandler      *pypi.Handler
-	NuGetHandler     *nuget.Handler
-	HelmHandler      *helm.Handler
-	MavenHandler     *maven.Handler
-	APTHandler       *apt.Handler
-	RPMHandler       *rpm.Handler
-	HTTPServer       *http.Server
+	Config    *config.Config
+	Logger    *slog.Logger
+	Lifecycle *LifecycleManager
+	DB        *database.DB
+	SecretBox *security.SecretBox
+	BlobMgr   *blobstore.Manager
+	Bus       *events.Bus
+	Security  *security.Service
+	Server    *api.Server
+
+	metricsCancel context.CancelFunc
 }
 
-// NewApplication инициализирует все слои приложения, сборщик мусора, GPG-подписант, Web UI и модули форматов.
-func NewApplication(ctx context.Context, cfg *config.Config) (*Application, error) {
-	var store storage.BlobStore
-	var err error
-
-	switch cfg.Storage.Driver {
-	case "filesystem":
-		store, err = storage.NewFilesystemStore(cfg.Storage.Filesystem.BasePath)
-		if err != nil {
-			return nil, fmt.Errorf("initialize filesystem store: %w", err)
-		}
-		log.Printf("Инициализировано локальное хранилище блобов: %s", cfg.Storage.Filesystem.BasePath)
-
-	case "s3":
-		store, err = storage.NewS3Store(
-			ctx,
-			cfg.Storage.S3.Endpoint,
-			cfg.Storage.S3.AccessKey,
-			cfg.Storage.S3.SecretKey,
-			cfg.Storage.S3.Bucket,
-			cfg.Storage.S3.UseSSL,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("initialize s3 store: %w", err)
-		}
-		log.Printf("Инициализировано S3 хранилище блобов на %s (bucket: %s)", cfg.Storage.S3.Endpoint, cfg.Storage.S3.Bucket)
-
+func NewLogger(cfg config.LoggingConfig) *slog.Logger {
+	var level slog.Level
+	switch strings.ToLower(cfg.Level) {
+	case "debug":
+		level = slog.LevelDebug
+	case "warn":
+		level = slog.LevelWarn
+	case "error":
+		level = slog.LevelError
 	default:
-		return nil, fmt.Errorf("unsupported storage driver: %s", cfg.Storage.Driver)
+		level = slog.LevelInfo
 	}
 
-	db, err := database.NewPostgresDB(ctx, cfg.Database)
-	if err != nil {
-		return nil, fmt.Errorf("initialize postgres database: %w", err)
-	}
-	log.Printf("Подключение к PostgreSQL успешно установлено (%s:%d/%s)", cfg.Database.Host, cfg.Database.Port, cfg.Database.DBName)
-
-	if err := bootstrapAdminUser(ctx, db, cfg.Security.BootstrapAdmin); err != nil {
-		return nil, fmt.Errorf("bootstrap admin user: %w", err)
-	}
-
-	keyPath := cfg.Security.GPGKeyPath
-	if keyPath == "" {
-		keyPath = filepath.Join(cfg.Storage.Filesystem.BasePath, "keys", "repository-signing.asc")
-	}
-	gpgSigner, err := gpg.NewOrLoadSigner(keyPath, "Artifact Registry Signing Key", "Repository Metadata Signer", "registry@corp.local")
-	if err != nil {
-		return nil, fmt.Errorf("initialize gpg signer: %w", err)
-	}
-
-	engine := domain.NewRepositoryEngine(db, store)
-	gc := domain.NewGarbageCollector(db, store, cfg.Storage.GCGracePeriod)
-	gc.StartScheduler(cfg.Storage.GCInterval)
-
-	enforcer := rbac.NewEnforcer(cfg.Security.AllowAnonymousRead)
-	auditLog := audit.NewLogger(db, 1024)
-
-	webUIHandler, err := webui.NewHandler()
-	if err != nil {
-		return nil, fmt.Errorf("initialize embedded web ui: %w", err)
-	}
-
-	var ociHandler *docker.Handler
-	var ociHTTPHandler http.Handler
-	if cfg.Modules.Docker {
-		uploadDir := filepath.Join(cfg.Storage.Filesystem.BasePath, "oci-uploads")
-		ociHandler, err = docker.NewHandler(db, store, engine, enforcer, auditLog, uploadDir)
-		if err != nil {
-			return nil, fmt.Errorf("initialize docker/oci module: %w", err)
+	out := os.Stdout
+	if cfg.File != "" {
+		_ = os.MkdirAll(filepath.Dir(cfg.File), 0o750)
+		if f, err := os.OpenFile(cfg.File, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
+			out = f
 		}
-		ociHTTPHandler = ociHandler
-		log.Println("Модуль формата OCI / Docker Registry V2 активирован.")
 	}
 
-	var npmHandler *npm.Handler
-	var npmHTTPHandler http.Handler
-	if cfg.Modules.NPM {
-		npmHandler = npm.NewHandler(db, store, enforcer, auditLog)
-		npmHTTPHandler = npmHandler
-		log.Println("Модуль формата NPM Registry активирован.")
+	opts := &slog.HandlerOptions{Level: level}
+	if strings.EqualFold(cfg.Format, "json") {
+		return slog.New(slog.NewJSONHandler(out, opts))
 	}
-
-	var pypiHandler *pypi.Handler
-	var pypiHTTPHandler http.Handler
-	if cfg.Modules.PyPI {
-		pypiHandler = pypi.NewHandler(db, store, enforcer, auditLog)
-		pypiHTTPHandler = pypiHandler
-		log.Println("Модуль формата PyPI (Simple API) активирован.")
-	}
-
-	var nugetHandler *nuget.Handler
-	var nugetHTTPHandler http.Handler
-	if cfg.Modules.NuGet {
-		nugetHandler = nuget.NewHandler(db, store, enforcer, auditLog)
-		nugetHTTPHandler = nugetHandler
-		log.Println("Модуль формата NuGet Server API v3 активирован.")
-	}
-
-	var helmHandler *helm.Handler
-	var helmHTTPHandler http.Handler
-	if cfg.Modules.Helm {
-		helmHandler = helm.NewHandler(db, store, enforcer, auditLog)
-		helmHTTPHandler = helmHandler
-		log.Println("Модуль формата Helm Chart Repository активирован.")
-	}
-
-	var mavenHandler *maven.Handler
-	var mavenHTTPHandler http.Handler
-	if cfg.Modules.Maven {
-		mavenHandler = maven.NewHandler(db, store, enforcer, auditLog)
-		mavenHTTPHandler = mavenHandler
-		log.Println("Модуль формата Maven 2/3 Repository активирован.")
-	}
-
-	var aptHandler *apt.Handler
-	var aptHTTPHandler http.Handler
-	if cfg.Modules.APT {
-		aptHandler = apt.NewHandler(db, store, enforcer, auditLog, gpgSigner)
-		aptHTTPHandler = aptHandler
-		log.Println("Модуль формата APT / DEB Repository активирован.")
-	}
-
-	var rpmHandler *rpm.Handler
-	var rpmHTTPHandler http.Handler
-	if cfg.Modules.RPM {
-		rpmHandler = rpm.NewHandler(db, store, enforcer, auditLog, gpgSigner)
-		rpmHTTPHandler = rpmHandler
-		log.Println("Модуль формата RPM / YUM / DNF Repository активирован.")
-	}
-
-	handler := httptransport.NewRouter(
-		db, engine, gc, gpgSigner, enforcer, auditLog, webUIHandler,
-		ociHTTPHandler, npmHTTPHandler, pypiHTTPHandler, nugetHTTPHandler,
-		helmHTTPHandler, mavenHTTPHandler, aptHTTPHandler, rpmHTTPHandler,
-	)
-
-	httpSrv := &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
-		Handler:           handler,
-		ReadHeaderTimeout: cfg.Server.ReadTimeout,
-		ReadTimeout:       cfg.Server.ReadTimeout,
-		WriteTimeout:      cfg.Server.WriteTimeout,
-	}
-
-	return &Application{
-		Config:           cfg,
-		BlobStore:        store,
-		DB:               db,
-		Engine:           engine,
-		GarbageCollector: gc,
-		AuditLog:         auditLog,
-		GPGSigner:        gpgSigner,
-		OCIHandler:       ociHandler,
-		NPMHandler:       npmHandler,
-		PyPIHandler:      pypiHandler,
-		NuGetHandler:     nugetHandler,
-		HelmHandler:      helmHandler,
-		MavenHandler:     mavenHandler,
-		APTHandler:       aptHandler,
-		RPMHandler:       rpmHandler,
-		HTTPServer:       httpSrv,
-	}, nil
+	return slog.New(slog.NewTextHandler(out, opts))
 }
 
-func bootstrapAdminUser(ctx context.Context, db *database.PostgresDB, cfg config.BootstrapAdminCfg) error {
-	if !cfg.Enabled {
-		return nil
+func New(cfg *config.Config, spaFS fs.FS) *Application {
+	logger := NewLogger(cfg.Logging)
+	lm := NewLifecycleManager(logger)
+	a := &Application{
+		Config:    cfg,
+		Logger:    logger,
+		Lifecycle: lm,
 	}
 
-	count, err := db.CountUsers(ctx)
-	if err != nil {
-		return fmt.Errorf("count users: %w", err)
-	}
-	if count > 0 {
-		return nil
-	}
+	// Фаза 1: Config & Directories
+	lm.Register(Component{
+		Name:  "directories",
+		Phase: PhaseConfig,
+		Start: func(_ context.Context) error {
+			for _, dir := range []string{
+				cfg.Storage.DataDir,
+				filepath.Join(cfg.Storage.DataDir, "blobs"),
+				filepath.Join(cfg.Storage.DataDir, "logs"),
+			} {
+				if err := os.MkdirAll(dir, 0o750); err != nil {
+					return fmt.Errorf("create dir %s: %w", dir, err)
+				}
+			}
+			return nil
+		},
+	})
 
-	hash, err := auth.HashPassword(cfg.Password)
-	if err != nil {
-		return fmt.Errorf("hash bootstrap admin password: %w", err)
-	}
+	// Фаза 2: Database & Goose Migrations
+	lm.Register(Component{
+		Name:  "postgresql",
+		Phase: PhaseDatabase,
+		Start: func(ctx context.Context) error {
+			db, err := database.Connect(ctx, cfg.Database, logger)
+			if err != nil {
+				return err
+			}
+			if err := db.Migrate(ctx); err != nil {
+				db.Close()
+				return err
+			}
+			a.DB = db
+			return nil
+		},
+		Stop: func(_ context.Context) error {
+			if a.DB != nil {
+				a.DB.Close()
+			}
+			return nil
+		},
+	})
 
-	_, err = db.Pool.Exec(ctx, `
-		INSERT INTO users (id, username, password_hash, email, role, is_active, must_change_password, created_at, updated_at)
-		VALUES (gen_random_uuid(), $1, $2, $3, $4, TRUE, TRUE, NOW(), NOW())
-		ON CONFLICT (username) DO NOTHING
-	`, cfg.Username, hash, cfg.Email, domain.RoleAdmin)
-	if err != nil {
-		return fmt.Errorf("create bootstrap admin: %w", err)
-	}
+	// Фаза 3: Crypto & Master Key
+	lm.Register(Component{
+		Name:  "crypto",
+		Phase: PhaseCrypto,
+		Start: func(_ context.Context) error {
+			box, err := security.LoadOrCreateMasterKey(cfg.Security.MasterKey, cfg.Storage.DataDir)
+			if err != nil {
+				return err
+			}
+			a.SecretBox = box
+			logger.Info("secrets master key initialized", "key_id", box.KeyID())
+			return nil
+		},
+	})
 
-	log.Printf("[SECURITY] Инициализирован администратор по умолчанию '%s'. Требуется смена пароля при первом входе.", cfg.Username)
-	return nil
-}
+	// Фаза 4: FileBlobStore Manager
+	lm.Register(Component{
+		Name:  "blobstores",
+		Phase: PhaseBlobStores,
+		Start: func(ctx context.Context) error {
+			factory := func(id uuid.UUID, name, rootPath string, quota blobstore.SoftQuotaConfig, idx blobstore.SoftDeleteIndex, initCount, initSize int64) (blobstore.BlobStore, error) {
+				return filebs.New(filebs.Options{
+					ID:          id,
+					Name:        name,
+					RootPath:    rootPath,
+					FsyncWrites: cfg.Storage.FsyncWrites,
+					SoftQuota:   quota,
+					DeleteIndex: idx,
+					InitCount:   initCount,
+					InitSize:    initSize,
+				})
+			}
+			mgr := blobstore.NewManager(a.DB, logger, cfg.Storage.DataDir, factory)
+			if err := mgr.LoadAll(ctx, cfg.Storage.DefaultBlobStoreName, cfg.Storage.DefaultBlobStorePath); err != nil {
+				return err
+			}
+			a.BlobMgr = mgr
 
-// Close корректно останавливает планировщик GC, воркеры индексации и закрывает соединения.
-func (a *Application) Close() {
-	if a.GarbageCollector != nil {
-		a.GarbageCollector.Stop()
-	}
-	if a.RPMHandler != nil {
-		a.RPMHandler.Close()
-	}
-	if a.APTHandler != nil {
-		a.APTHandler.Close()
-	}
-	if a.OCIHandler != nil {
-		_ = a.OCIHandler.Close()
-	}
-	if a.AuditLog != nil {
-		a.AuditLog.Close()
-		log.Println("Очередь журнала аудита сброшена и остановлена.")
-	}
-	if a.DB != nil && a.DB.Pool != nil {
-		a.DB.Pool.Close()
-		log.Println("Пул соединений PostgreSQL закрыт.")
-	}
+			mCtx, cancel := context.WithCancel(context.Background())
+			a.metricsCancel = cancel
+			go func() {
+				ticker := time.NewTicker(30 * time.Second)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-mCtx.Done():
+						return
+					case <-ticker.C:
+						mgr.FlushMetrics(context.Background())
+					}
+				}
+			}()
+			return nil
+		},
+		Stop: func(ctx context.Context) error {
+			if a.metricsCancel != nil {
+				a.metricsCancel()
+			}
+			if a.BlobMgr != nil {
+				a.BlobMgr.FlushMetrics(ctx)
+			}
+			return nil
+		},
+	})
+
+	// Фаза 5: EventBus & SSE Hub
+	lm.Register(Component{
+		Name:  "eventbus",
+		Phase: PhaseEventBus,
+		Start: func(_ context.Context) error {
+			a.Bus = events.NewBus()
+			return nil
+		},
+		Stop: func(_ context.Context) error {
+			if a.Bus != nil {
+				a.Bus.Close()
+			}
+			return nil
+		},
+	})
+
+	// Фаза 6: Security & RBAC Bootstrap
+	lm.Register(Component{
+		Name:  "security",
+		Phase: PhaseSecurity,
+		Start: func(ctx context.Context) error {
+			svc := security.NewService(a.DB, cfg.Security, cfg.Storage.DataDir, a.SecretBox, logger)
+			if err := svc.Bootstrap(ctx); err != nil {
+				return err
+			}
+			a.Security = svc
+			return nil
+		},
+	})
+
+	// Фаза 9: HTTP/TLS Server + OpenAPI 3.1 + Embedded SPA
+	lm.Register(Component{
+		Name:  "http-server",
+		Phase: PhaseHTTP,
+		Start: func(_ context.Context) error {
+			a.Server = api.NewServer(cfg, a.DB, a.BlobMgr, a.Security, a.Bus, lm, spaFS, logger)
+			return a.Server.Start()
+		},
+		Stop: func(ctx context.Context) error {
+			if a.Server != nil {
+				return a.Server.Shutdown(ctx)
+			}
+			return nil
+		},
+	})
+
+	return a
 }

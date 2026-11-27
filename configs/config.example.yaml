@@ -1,0 +1,49 @@
+# Конфигурация Artifact Registry (все значения можно переопределить через переменные окружения AR_*)
+server:
+  host: "0.0.0.0"
+  port: 8081
+  base_url: "http://localhost:8081"
+  read_header_timeout: "15s"
+  idle_timeout: "120s"
+  shutdown_timeout: "30s"
+  tls:
+    enabled: false
+    cert_file: ""
+    key_file: ""
+  cors:
+    enabled: true
+    allowed_origins:
+      - "http://localhost:5173"
+      - "http://localhost:8081"
+    allowed_methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    allowed_headers: ["Accept", "Authorization", "Content-Type", "X-CSRF-Token", "X-NuGet-ApiKey"]
+    allow_credentials: true
+
+database:
+  dsn: "postgres://registry:registry_dev_password@127.0.0.1:5432/artifact_registry?sslmode=disable"
+  max_conns: 25
+  min_conns: 2
+  max_conn_lifetime: "30m"
+  max_conn_idle_time: "5m"
+
+storage:
+  data_dir: "./data"
+  default_blobstore_name: "default"
+  default_blobstore_path: "./data/blobs/default"
+  fsync_writes: false
+
+security:
+  # 32-байтный ключ в hex (64 символа) или base64. Если пусто — генерируется и сохраняется в data/master.key (права 0600)
+  master_key: ""
+  jwt_secret: ""
+  session_ttl: "30m"
+  cookie_name: "AR_SESSION"
+  cookie_secure: false
+  csrf_enabled: true
+  allow_anonymous_by_default: false
+  password_min_length: 8
+
+logging:
+  level: "info"   # debug | info | warn | error
+  format: "text"  # text | json
+  file: ""        # опционально путь к файлу лога, например ./data/logs/registry.log

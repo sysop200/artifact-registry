@@ -1,0 +1,22 @@
+[Unit]
+Description=Artifact Registry — Universal Package & Artifact Manager
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artifact-registry
+Group=artifact-registry
+WorkingDirectory=/var/lib/artifact-registry
+ExecStart=/usr/local/bin/artifact-registry serve -c /etc/artifact-registry/config.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/artifact-registry /var/log/artifact-registry
+
+[Install]
+WantedBy=multi-user.target

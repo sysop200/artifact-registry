@@ -1,0 +1,42 @@
+{
+  "app": {
+    "title": "Artifact Registry",
+    "subtitle": "Менеджер артефактов и репозиториев",
+    "readOnlyBanner": "Система работает в режиме «только чтение» (Read-Only Freeze). Изменение данных временно заблокировано."
+  },
+  "nav": {
+    "welcome": "Главная",
+    "search": "Поиск",
+    "browse": "Обзор",
+    "upload": "Загрузка",
+    "admin": "Администрирование",
+    "repoGroup": "Репозитории",
+    "repositories": "Репозитории",
+    "blobstores": "Хранилища (BlobStore)",
+    "securityGroup": "Безопасность",
+    "users": "Пользователи",
+    "roles": "Роли",
+    "privileges": "Привилегии",
+    "anonymous": "Анонимный доступ",
+    "systemGroup": "Система",
+    "apiDocs": "REST API (OpenAPI)",
+    "readOnly": "Режим Read-Only",
+    "profile": "Мой профиль",
+    "tokens": "API-токены (PAT)",
+    "logout": "Выйти",
+    "login": "Войти"
+  },
+  "common": {
+    "save": "Сохранить",
+    "create": "Создать",
+    "delete": "Удалить",
+    "cancel": "Отмена",
+    "loading": "Загрузка...",
+    "actions": "Действия",
+    "status": "Статус",
+    "name": "Название",
+    "description": "Описание",
+    "system": "Системная",
+    "comingSoonPhase2": "Этот раздел будет активирован на Фазе 2 (движок репозиториев и форматы raw, apt, rpm)."
+  }
+}

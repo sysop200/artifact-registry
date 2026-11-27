@@ -1,0 +1,64 @@
+@import "tailwindcss";
+
+/* Фирменная сине-бежевая палитра Artifact Registry (ТЗ §4.9.1) */
+:root {
+  --ar-bg: #F7F3EC;
+  --ar-surface: #FFFFFF;
+  --ar-surface-alt: #EFE8DC;
+  --ar-border: #DDD4C4;
+  --ar-hover: #EAE1D2;
+
+  --ar-sidebar-bg: #1B365D;
+  --ar-sidebar-hover: #25477A;
+  --ar-sidebar-active: #2563EB;
+  --ar-sidebar-text: #F2EAE0;
+  --ar-sidebar-muted: #B8C7DC;
+
+  --ar-primary: #1D4ED8;
+  --ar-primary-hover: #1E40AF;
+  --ar-primary-soft: #DBEAFE;
+
+  --ar-text: #14213D;
+  --ar-text-muted: #5C564C;
+
+  --ar-success: #15803D;
+  --ar-warning: #B45309;
+  --ar-danger: #B91C1C;
+}
+
+.dark {
+  --ar-bg: #0E1A2B;
+  --ar-surface: #15253D;
+  --ar-surface-alt: #1C3150;
+  --ar-border: #274066;
+  --ar-hover: #203759;
+
+  --ar-sidebar-bg: #0A1320;
+  --ar-sidebar-hover: #16263E;
+  --ar-sidebar-active: #3B82F6;
+  --ar-sidebar-text: #F2EAE0;
+  --ar-sidebar-muted: #9DB2CE;
+
+  --ar-primary: #3B82F6;
+  --ar-primary-hover: #60A5FA;
+  --ar-primary-soft: rgba(59, 130, 246, 0.2);
+
+  --ar-text: #F2EAE0;
+  --ar-text-muted: #C5B9A5;
+
+  --ar-success: #4ADE80;
+  --ar-warning: #FBBF24;
+  --ar-danger: #F87171;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  background-color: var(--ar-bg);
+  color: var(--ar-text);
+  -webkit-font-smoothing: antialiased;
+}

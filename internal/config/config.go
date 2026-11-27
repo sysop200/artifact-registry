@@ -4,127 +4,191 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
-	"gopkg.in/yaml.v3"
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/env"
+	"github.com/knadh/koanf/providers/file"
+	"github.com/knadh/koanf/v2"
 )
 
-// Config описывает корневую конфигурацию сервиса Artifact Registry.
+// Config — корневая конфигурация приложения Artifact Registry.
 type Config struct {
-	Server   ServerConfig   `yaml:"server"`
-	Database DatabaseConfig `yaml:"database"`
-	Storage  StorageConfig  `yaml:"storage"`
-	Security SecurityConfig `yaml:"security"`
-	Modules  ModulesConfig  `yaml:"modules"`
+	Server   ServerConfig   `koanf:"server"`
+	Database DatabaseConfig `koanf:"database"`
+	Storage  StorageConfig  `koanf:"storage"`
+	Security SecurityConfig `koanf:"security"`
+	Logging  LoggingConfig  `koanf:"logging"`
 }
 
-// ServerConfig содержит параметры встроенного HTTP-сервера.
 type ServerConfig struct {
-	Host         string        `yaml:"host"`
-	Port         int           `yaml:"port"`
-	ReadTimeout  time.Duration `yaml:"read_timeout"`
-	WriteTimeout time.Duration `yaml:"write_timeout"`
+	Host              string        `koanf:"host"`
+	Port              int           `koanf:"port"`
+	BaseURL           string        `koanf:"base_url"`
+	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
+	IdleTimeout       time.Duration `koanf:"idle_timeout"`
+	ShutdownTimeout   time.Duration `koanf:"shutdown_timeout"`
+	TLS               TLSConfig     `koanf:"tls"`
+	CORS              CORSConfig    `koanf:"cors"`
 }
 
-// DatabaseConfig содержит параметры подключения к PostgreSQL.
+type TLSConfig struct {
+	Enabled  bool   `koanf:"enabled"`
+	CertFile string `koanf:"cert_file"`
+	KeyFile  string `koanf:"key_file"`
+}
+
+type CORSConfig struct {
+	Enabled          bool     `koanf:"enabled"`
+	AllowedOrigins   []string `koanf:"allowed_origins"`
+	AllowedMethods   []string `koanf:"allowed_methods"`
+	AllowedHeaders   []string `koanf:"allowed_headers"`
+	AllowCredentials bool     `koanf:"allow_credentials"`
+}
+
 type DatabaseConfig struct {
-	Host         string `yaml:"host"`
-	Port         int    `yaml:"port"`
-	User         string `yaml:"user"`
-	Password     string `yaml:"password"`
-	DBName       string `yaml:"dbname"`
-	SSLMode      string `yaml:"sslmode"`
-	MaxOpenConns int    `yaml:"max_open_conns"`
-	MaxIdleConns int    `yaml:"max_idle_conns"`
+	DSN             string        `koanf:"dsn"`
+	MaxConns        int32         `koanf:"max_conns"`
+	MinConns        int32         `koanf:"min_conns"`
+	MaxConnLifetime time.Duration `koanf:"max_conn_lifetime"`
+	MaxConnIdleTime time.Duration `koanf:"max_conn_idle_time"`
 }
 
 type StorageConfig struct {
-	Driver        string               `yaml:"driver"`
-	GCInterval    time.Duration        `yaml:"gc_interval"`
-	GCGracePeriod time.Duration        `yaml:"gc_grace_period"`
-	Filesystem    FilesystemStorageCfg `yaml:"filesystem"`
-	S3            S3StorageCfg         `yaml:"s3"`
+	DataDir              string `koanf:"data_dir"`
+	DefaultBlobStoreName string `koanf:"default_blobstore_name"`
+	DefaultBlobStorePath string `koanf:"default_blobstore_path"`
+	FsyncWrites          bool   `koanf:"fsync_writes"`
 }
 
-// FilesystemStorageCfg содержит настройки локального POSIX-хранилища.
-type FilesystemStorageCfg struct {
-	BasePath string `yaml:"base_path"`
-}
-
-// S3StorageCfg содержит настройки подключения к S3-совместимому хранилищу.
-type S3StorageCfg struct {
-	Endpoint  string `yaml:"endpoint"`
-	AccessKey string `yaml:"access_key"`
-	SecretKey string `yaml:"secret_key"`
-	Bucket    string `yaml:"bucket"`
-	UseSSL    bool   `yaml:"use_ssl"`
-}
-
-// SecurityConfig управляет политиками доступа, GPG-подписанием и первичной инициализацией администратора.
 type SecurityConfig struct {
-	AllowAnonymousRead bool              `yaml:"allow_anonymous_read"`
-	GPGKeyPath         string            `yaml:"gpg_key_path"`
-	BootstrapAdmin     BootstrapAdminCfg `yaml:"bootstrap_admin"`
+	MasterKey               string        `koanf:"master_key"`
+	JWTSecret               string        `koanf:"jwt_secret"`
+	SessionTTL              time.Duration `koanf:"session_ttl"`
+	CookieName              string        `koanf:"cookie_name"`
+	CookieSecure            bool          `koanf:"cookie_secure"`
+	CSRFEnabled             bool          `koanf:"csrf_enabled"`
+	AllowAnonymousByDefault bool          `koanf:"allow_anonymous_by_default"`
+	PasswordMinLength       int           `koanf:"password_min_length"`
 }
 
-// BootstrapAdminCfg задает учетные данные администратора по умолчанию при первом запуске.
-type BootstrapAdminCfg struct {
-	Enabled  bool   `yaml:"enabled"`
-	Username string `yaml:"username"`
-	Password string `yaml:"password"`
-	Email    string `yaml:"email"`
+type LoggingConfig struct {
+	Level  string `koanf:"level"`
+	Format string `koanf:"format"`
+	File   string `koanf:"file"`
 }
 
-// ModulesConfig управляет динамическим включением подключаемых форматов репозиториев.
-type ModulesConfig struct {
-	Docker bool `yaml:"docker"`
-	NPM    bool `yaml:"npm"`
-	PyPI   bool `yaml:"pypi"`
-	NuGet  bool `yaml:"nuget"`
-	Helm   bool `yaml:"helm"`
-	Maven  bool `yaml:"maven"`
-	APT    bool `yaml:"apt"`
-	RPM    bool `yaml:"rpm"`
+// Default возвращает конфигурацию по умолчанию.
+func Default() *Config {
+	return &Config{
+		Server: ServerConfig{
+			Host:              "0.0.0.0",
+			Port:              8081,
+			BaseURL:           "http://localhost:8081",
+			ReadHeaderTimeout: 15 * time.Second,
+			IdleTimeout:       120 * time.Second,
+			ShutdownTimeout:   30 * time.Second,
+			CORS: CORSConfig{
+				Enabled:          true,
+				AllowedOrigins:   []string{"http://localhost:5173", "http://localhost:8081"},
+				AllowedMethods:   []string{"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"},
+				AllowedHeaders:   []string{"Accept", "Authorization", "Content-Type", "X-CSRF-Token", "X-NuGet-ApiKey"},
+				AllowCredentials: true,
+			},
+		},
+		Database: DatabaseConfig{
+			DSN:             "postgres://registry:registry_dev_password@127.0.0.1:5432/artifact_registry?sslmode=disable",
+			MaxConns:        25,
+			MinConns:        2,
+			MaxConnLifetime: 30 * time.Minute,
+			MaxConnIdleTime: 5 * time.Minute,
+		},
+		Storage: StorageConfig{
+			DataDir:              "./data",
+			DefaultBlobStoreName: "default",
+			DefaultBlobStorePath: "./data/blobs/default",
+			FsyncWrites:          false,
+		},
+		Security: SecurityConfig{
+			SessionTTL:              30 * time.Minute,
+			CookieName:              "AR_SESSION",
+			CookieSecure:            false,
+			CSRFEnabled:             true,
+			AllowAnonymousByDefault: false,
+			PasswordMinLength:       8,
+		},
+		Logging: LoggingConfig{
+			Level:  "info",
+			Format: "text",
+		},
+	}
 }
 
-// Load читает YAML-файл конфигурации и заполняет отсутствующие параметры значениями по умолчанию.
-func Load(path string) (*Config, error) {
-	data, err := os.ReadFile(path) // #nosec G304 -- Путь к файлу конфигурации передается администратором при запуске сервиса
-	if err != nil {
-		return nil, fmt.Errorf("read config file: %w", err)
+// Load загружает конфигурацию по приоритету: Defaults -> YAML -> ENV (AR_*).
+// Для вложенных ключей в ENV используется двойное подчёркивание, например AR_DATABASE__DSN или AR_SERVER__PORT.
+func Load(configPath string) (*Config, error) {
+	cfg := Default()
+	k := koanf.New(".")
+
+	if configPath != "" {
+		if _, err := os.Stat(configPath); err != nil {
+			return nil, fmt.Errorf("config file %q not accessible: %w", configPath, err)
+		}
+		if err := k.Load(file.Provider(configPath), yaml.Parser()); err != nil {
+			return nil, fmt.Errorf("load yaml config %q: %w", configPath, err)
+		}
 	}
 
-	var cfg Config
-	if err := yaml.Unmarshal(data, &cfg); err != nil {
-		return nil, fmt.Errorf("parse yaml config: %w", err)
-	}
-	if cfg.Storage.GCInterval == 0 {
-		cfg.Storage.GCInterval = 12 * time.Hour
-	}
-	if cfg.Storage.GCGracePeriod == 0 {
-		cfg.Storage.GCGracePeriod = 24 * time.Hour
-	}
-	if cfg.Server.Host == "" {
-		cfg.Server.Host = "127.0.0.1"
-	}
-	if cfg.Server.Port == 0 {
-		cfg.Server.Port = 8080
-	}
-	if cfg.Server.ReadTimeout == 0 {
-		cfg.Server.ReadTimeout = 30 * time.Second
-	}
-	if cfg.Server.WriteTimeout == 0 {
-		cfg.Server.WriteTimeout = 5 * time.Minute
-	}
-	if cfg.Storage.Driver == "" {
-		cfg.Storage.Driver = "filesystem"
-	}
-	if cfg.Storage.Filesystem.BasePath == "" {
-		cfg.Storage.Filesystem.BasePath = "/var/lib/artifact-registry/blobs"
-	}
-	if cfg.Security.GPGKeyPath == "" {
-		cfg.Security.GPGKeyPath = filepath.Join(cfg.Storage.Filesystem.BasePath, "keys", "repository-signing.asc")
+	// Переопределения из переменных окружения с префиксом AR_
+	if err := k.Load(env.Provider("AR_", ".", func(s string) string {
+		trimmed := strings.TrimPrefix(s, "AR_")
+		return strings.ToLower(strings.ReplaceAll(trimmed, "__", "."))
+	}), nil); err != nil {
+		return nil, fmt.Errorf("load env config: %w", err)
 	}
 
-	return &cfg, nil
+	if err := k.Unmarshal("", cfg); err != nil {
+		return nil, fmt.Errorf("unmarshal config: %w", err)
+	}
+
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+
+	return cfg, nil
+}
+
+// Validate проверяет корректность обязательных полей конфигурации.
+func (c *Config) Validate() error {
+	if c.Server.Port < 1 || c.Server.Port > 65535 {
+		return fmt.Errorf("invalid server.port: %d", c.Server.Port)
+	}
+	if c.Server.TLS.Enabled && (c.Server.TLS.CertFile == "" || c.Server.TLS.KeyFile == "") {
+		return fmt.Errorf("server.tls.cert_file and server.tls.key_file are required when TLS is enabled")
+	}
+	if strings.TrimSpace(c.Database.DSN) == "" {
+		return fmt.Errorf("database.dsn is required")
+	}
+	if strings.TrimSpace(c.Storage.DataDir) == "" {
+		return fmt.Errorf("storage.data_dir is required")
+	}
+	if c.Storage.DefaultBlobStoreName == "" {
+		c.Storage.DefaultBlobStoreName = "default"
+	}
+	if c.Storage.DefaultBlobStorePath == "" {
+		c.Storage.DefaultBlobStorePath = filepath.Join(c.Storage.DataDir, "blobs", c.Storage.DefaultBlobStoreName)
+	}
+	if c.Security.SessionTTL <= 0 {
+		c.Security.SessionTTL = 30 * time.Minute
+	}
+	if c.Security.PasswordMinLength < 6 {
+		c.Security.PasswordMinLength = 6
+	}
+	return nil
+}
+
+// Addr возвращает адрес прослушивания вида host:port.
+func (c *Config) Addr() string {
+	return fmt.Sprintf("%s:%d", c.Server.Host, c.Server.Port)
 }

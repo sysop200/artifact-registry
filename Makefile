@@ -1,38 +1,63 @@
-.PHONY: all build run test lint vuln clean compose-up compose-down
+.PHONY: all build build-backend web-install web-build web-dev test test-race lint dev-up dev-down dev-pg-start dev-pg-stop migrate run clean
 
-APP_NAME = artifact-registry
-BIN_DIR = bin
+BINARY_NAME := artifact-registry
+BIN_DIR := bin
+CMD_PATH := ./cmd/artifact-registry
+PG_BIN := /usr/lib/postgresql/18/bin
+PG_DATA := .pgdata-dev
+PG_PORT := 5432
 
-all: lint test build
+all: build
 
-build:
-	@echo "Сборка бинарного файла..."
+web-install:
+	cd web && npm ci || npm install
+
+web-build:
+	cd web && npm run build
+
+web-dev:
+	cd web && npm run dev
+
+build-backend:
 	@mkdir -p $(BIN_DIR)
-	CGO_ENABLED=0 go build -ldflags="-w -s" -o $(BIN_DIR)/$(APP_NAME) ./cmd/registry
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BIN_DIR)/$(BINARY_NAME) $(CMD_PATH)
 
-run: build
-	@echo "Запуск сервиса..."
-	./$(BIN_DIR)/$(APP_NAME) -config ./configs/config.yaml
+build: web-build build-backend
+
+run:
+	go run $(CMD_PATH) serve -c configs/config.example.yaml
+
+migrate:
+	go run $(CMD_PATH) migrate -c configs/config.example.yaml
 
 test:
-	@echo "Запуск unit-тестов..."
-	go test -race -v -cover ./...
+	go test -v ./...
 
-lint:
-	@echo "Запуск линтеров..."
-	golangci-lint run ./...
+test-race:
+	go test -race -count=1 ./...
 
-vuln:
-	@echo "Проверка уязвимостей (govulncheck)..."
-	govulncheck ./...
+# Docker Compose (PostgreSQL 16 + MinIO) для локальной разработки
+dev-up:
+	docker compose -f deploy/dev/docker-compose.yml up -d
 
-compose-up:
-	@echo "Запуск инфраструктуры в Docker..."
-	docker compose -f deployments/docker-compose.yaml up -d
+dev-down:
+	docker compose -f deploy/dev/docker-compose.yml down
 
-compose-down:
-	@echo "Остановка инфраструктуры в Docker..."
-	docker compose -f deployments/docker-compose.yaml down
+# Локальный user-space PostgreSQL (без Docker и без sudo, удобно на Kali Linux)
+dev-pg-start:
+	@if [ ! -d "$(PG_DATA)" ]; then \
+		$(PG_BIN)/initdb -D $(PG_DATA) -U registry --auth=trust -E UTF8 --locale=C.UTF-8; \
+	fi
+	@if ! $(PG_BIN)/pg_ctl -D $(PG_DATA) status >/dev/null 2>&1; then \
+		$(PG_BIN)/pg_ctl -D $(PG_DATA) -l $(PG_DATA)/postgres.log -o "-p $(PG_PORT) -k /tmp" start; \
+	fi
+	@psql -h 127.0.0.1 -p $(PG_PORT) -U registry -d postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'artifact_registry'" | grep -q 1 || \
+		psql -h 127.0.0.1 -p $(PG_PORT) -U registry -d postgres -c "CREATE DATABASE artifact_registry;"
+
+dev-pg-stop:
+	@if [ -d "$(PG_DATA)" ] && $(PG_BIN)/pg_ctl -D $(PG_DATA) status >/dev/null 2>&1; then \
+		$(PG_BIN)/pg_ctl -D $(PG_DATA) stop; \
+	fi
 
 clean:
-	@rm -rf $(BIN_DIR)
+	rm -rf $(BIN_DIR) web/dist

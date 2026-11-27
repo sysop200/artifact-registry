@@ -1,0 +1,203 @@
+package security
+
+import (
+	"fmt"
+	"strings"
+)
+
+// Типы привилегий (ТЗ §4.6).
+const (
+	PrivilegeTypeWildcard                = "wildcard"
+	PrivilegeTypeApplication             = "application"
+	PrivilegeTypeRepositoryView          = "repository-view"
+	PrivilegeTypeRepositoryAdmin         = "repository-admin"
+	PrivilegeTypeRepositoryContentSelect = "repository-content-selector"
+)
+
+// Privilege описывает единичную привилегию в RBAC.
+type Privilege struct {
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Type        string            `json:"type"`
+	Properties  map[string]string `json:"properties"`
+	ReadOnly    bool              `json:"read_only"`
+}
+
+// Role описывает роль RBAC (поддерживает иерархию вложенных ролей и набор привилегий).
+type Role struct {
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Description string   `json:"description"`
+	Source      string   `json:"source"`
+	ReadOnly    bool     `json:"read_only"`
+	Privileges  []string `json:"privileges"` // имена привилегий
+	Roles       []string `json:"roles"`      // имена вложенных ролей
+}
+
+// ToPermissionPatterns преобразует привилегию в один или несколько строковых паттернов формата ar:...
+func (p Privilege) ToPermissionPatterns() []string {
+	switch p.Type {
+	case PrivilegeTypeWildcard:
+		pat := strings.TrimSpace(p.Properties["pattern"])
+		if pat == "" {
+			return nil
+		}
+		return []string{pat}
+
+	case PrivilegeTypeApplication:
+		domain := defaultStar(p.Properties["domain"])
+		actions := splitActions(p.Properties["actions"])
+		out := make([]string, 0, len(actions))
+		for _, a := range actions {
+			out = append(out, fmt.Sprintf("ar:%s:%s", domain, a))
+		}
+		return out
+
+	case PrivilegeTypeRepositoryView:
+		format := defaultStar(p.Properties["format"])
+		repo := defaultStar(p.Properties["repository"])
+		actions := splitActions(p.Properties["actions"])
+		out := make([]string, 0, len(actions))
+		for _, a := range actions {
+			out = append(out, fmt.Sprintf("ar:repository-view:%s:%s:%s", format, repo, a))
+		}
+		return out
+
+	case PrivilegeTypeRepositoryAdmin:
+		format := defaultStar(p.Properties["format"])
+		repo := defaultStar(p.Properties["repository"])
+		actions := splitActions(p.Properties["actions"])
+		out := make([]string, 0, len(actions))
+		for _, a := range actions {
+			out = append(out, fmt.Sprintf("ar:repository-admin:%s:%s:%s", format, repo, a))
+		}
+		return out
+
+	case PrivilegeTypeRepositoryContentSelect:
+		sel := defaultStar(p.Properties["contentSelector"])
+		format := defaultStar(p.Properties["format"])
+		repo := defaultStar(p.Properties["repository"])
+		actions := splitActions(p.Properties["actions"])
+		out := make([]string, 0, len(actions))
+		for _, a := range actions {
+			out = append(out, fmt.Sprintf("ar:repository-content-selector:%s:%s:%s:%s", sel, format, repo, a))
+		}
+		return out
+
+	default:
+		return nil
+	}
+}
+
+func defaultStar(v string) string {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "*"
+	}
+	return v
+}
+
+func splitActions(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return []string{"*"}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"*"}
+	}
+	return out
+}
+
+// MatchPermission проверяет, покрывает ли выданное право granted требуемое право required (в стиле Apache Shiro WildcardPermission).
+// Пример: "ar:*" покрывает "ar:blobstores:create"; "ar:repository-view:apt:*:read" покрывает "ar:repository-view:apt:kali-proxy:read".
+func MatchPermission(granted, required string) bool {
+	if granted == "*" || granted == "ar:*" {
+		return true
+	}
+	gParts := strings.Split(granted, ":")
+	rParts := strings.Split(required, ":")
+
+	for i := 0; i < len(rParts); i++ {
+		if i >= len(gParts) {
+			// Если granted короче required и заканчивается на "*", оно покрывает всё далее
+			return len(gParts) > 0 && gParts[len(gParts)-1] == "*"
+		}
+		gSeg := gParts[i]
+		rSeg := rParts[i]
+		if gSeg == "*" {
+			continue
+		}
+		if !segmentMatches(gSeg, rSeg) {
+			return false
+		}
+	}
+
+	// Если в granted остались сегменты сверх длины required, все они должны быть "*"
+	for i := len(rParts); i < len(gParts); i++ {
+		if gParts[i] != "*" {
+			return false
+		}
+	}
+	return true
+}
+
+func segmentMatches(gSeg, rSeg string) bool {
+	if gSeg == rSeg {
+		return true
+	}
+	// Поддержка списков через запятую в сегменте (например "browse,read")
+	if strings.Contains(gSeg, ",") {
+		for _, sub := range strings.Split(gSeg, ",") {
+			if strings.TrimSpace(sub) == rSeg || strings.TrimSpace(sub) == "*" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasPermission проверяет наличие required хотя бы в одном паттерне из permissions.
+func HasPermission(permissions []string, required string) bool {
+	for _, p := range permissions {
+		if MatchPermission(p, required) {
+			return true
+		}
+	}
+	return false
+}
+
+// DetectRoleCycle проверяет, создаст ли добавление childNames в роль roleName цикл в графе ролей.
+func DetectRoleCycle(roleName string, newChildren []string, graph map[string][]string) error {
+	visited := make(map[string]bool)
+	var walk func(curr string) error
+	walk = func(curr string) error {
+		if curr == roleName {
+			return fmt.Errorf("обнаружена циклическая зависимость ролей с участием %q", roleName)
+		}
+		if visited[curr] {
+			return nil
+		}
+		visited[curr] = true
+		for _, next := range graph[curr] {
+			if err := walk(next); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	for _, ch := range newChildren {
+		if err := walk(ch); err != nil {
+			return err
+		}
+	}
+	return nil
+}
