@@ -1,26 +1,142 @@
 # Срез состояния разработки (Session Handoff) — Artifact Registry
 
 > **Дата среза:** 2026-11-27  
-> **Проект:** `/home/nmv/Project/artifact-registry` (модуль `artifact-registry`, Go `1.27.4`, лицензия MIT)  
-> **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git` (локальные коммиты, без push)  
-> **Текущая точка:** **Релиз v1.0.0 (Фазы 0–4) полностью завершён и проверен! Все требования версии v1 из ТЗ выполнены.**
+> **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия MIT)  
+> **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git`  
+> **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя).  
+> **Текущая точка:** **Релиз `v1.0.0` (Фазы 0–4) + эксплуатационная документация, план препрод-тестирования и скрипт автоустановки/очистки полностью готовы и зафиксированы.**  
+> **Следующая задача (завтра):** старт **Фазы 5 — Расширения версии `v2.0`** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`).
 
 ---
 
-## 1. Итог версии v1.0.0
+## 1. Полная история проекта (от начала до текущего момента)
 
-Собран единый статический нативный бинарник `bin/artifact-registry` (`21 МБ`, `CGO_ENABLED=0`) со встроенным React 19 SPA (`//go:embed`, русский язык, сине-бежевая светлая + ночная тёмная темы):
-- **Хранение и БД:** PostgreSQL 16+ (`pgx/v5` + 4 миграции `goose`), `FileBlobStore` (атомарная запись, chunked upload, soft-delete, compaction, квоты, метрики).
-- **Репозитории (`hosted` / `proxy`):** 6 приоритетных форматов v1 — **`raw`**, **`apt`** (GPG `InRelease`/`Release.gpg`), **`rpm`** (`repodata` + GPG `repomd.xml.asc`), **`pypi`** (PEP 503/691 + `twine`), **`npm`** (`@scope/pkg`, packument, `dist-tags`, `npm login`/`publish`), единый **`docker / oci`** (Path-routing + опциональные выделенные порты, chunked upload, cross-repo mount, `/v2/token` Bearer JWT, OCI 1.1 `referrers`, Docker Hub/GHCR proxy).
-- **Поиск и навигация:** асинхронное дерево `BrowseNode` и полнотекстовый поиск PostgreSQL (`TSVECTOR` + `pg_trgm`) с RBAC-фильтрацией в SQL.
-- **Безопасность:** `Argon2id`, `AES-256-GCM` `SecretBox`, PAT, RBAC (5 типов привилегий + иерархия ролей), JWT Cookie + `revoked_jwts`, CSRF, CORS, Onboarding, `audit_logs`, Anti-SSRF на уровне `DialContext`, Custom SSL TrustStore.
-- **Политики и эксплуатация:** Content Selectors (CSEL → SQL + Preview), Routing Rules (`ALLOW`/`BLOCK` + тестер), Cleanup Policies (+ Preview и CSV Dry-Run), планировщик задач (`robfig/cron/v3` + PG advisory locks + 10 встроенных задач v1 + live-логи), Read-Only Freeze, Outbound HTTP Proxy, SMTP, Webhooks (HMAC-SHA256), динамический `slog`, Log Viewer, Support ZIP, OpenAPI 3.1 (`/api/docs`) и Prometheus (`/metrics`).
+### Архитектурные решения и жёсткие ограничения (действуют на весь проект)
+1. **Единый статический бинарник** (`CGO_ENABLED=0`, `bin/artifact-registry`, ~21 МБ) со встроенным React 19 SPA (`//go:embed web/dist`).
+2. **БД:** только **PostgreSQL 16+** (`pgx/v5` + встроенные SQL-миграции `goose/v3` в `internal/database/migrations/`).
+3. **Типы репозиториев:** строго **`hosted`** и **`proxy`** (групповые репозитории `group` **не реализуются** по согласованному ТЗ).
+4. **Безопасность:** `Argon2id` для паролей, `AES-256-GCM` (`SecretBox`, ключ `master.key`) для всех секретов (GPG-ключи, пароли proxy/SMTP/LDAP/S3), JWT Cookie + `revoked_jwts`, CSRF, PAT/User Tokens, RBAC с маской `ar:<domain>:<format>:<repo>:<action>`, Anti-SSRF на уровне `DialContext` (`169.254.169.254` заблокирован всегда).
+5. **REST API:** `chi/v5` + `huma/v2` (OpenAPI 3.1 на `/api/docs` и `/api/openapi.json`, ошибки RFC 7807), пробы `/healthz`, `/readyz`, метрики `/metrics` (Prometheus), события реального времени SSE `/api/v1/events/stream`.
+6. **Frontend SPA:** React 19 + TypeScript + Vite 6 + Tailwind v4, **русский язык** по умолчанию (`web/src/i18n/ru.json`), **сине-бежевая светлая + ночная тёмная темы**.
+7. **Главный справочник требований:** [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md) (Редакция v2.0) и [docs/ROADMAP.md](ROADMAP.md).
 
 ---
 
-## 2. Следующие шаги (Бэклог Фазы 5 — v2.0)
+### Хронология выполненных фаз и коммитов в `main`
 
-Подробности см. в [docs/ROADMAP.md](ROADMAP.md) и [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md):
-1. **OpenLDAP / LDAPv3 Realm** (подключение, StartTLS/LDAPS, маппинг групп на роли, тест в UI).
-2. **`S3BlobStore`** (`internal/blobstore/s3`: AWS S3 / MinIO / Ceph / Yandex OS) + кластерный HA (`LISTEN/NOTIFY`).
-3. **Форматы v2:** `maven2`, `helm` (classic `index.yaml`), `nuget`.
+| Коммит | Фаза | Что сделано и проверено |
+|---|---|---|
+| *(подготовка)* | **Фаза 0** | Полный аудит и очистка старого прототипа (история `.git` сохранена, предыдущий `origin/main` = `2fd7229`), перенесено согласованное ТЗ `docs/TECHNICAL_SPEC_GO.md`, созданы `docs/ROADMAP.md`, `LICENSE` (MIT), `.gitignore`. |
+| `1f14529`, `6b50cdd` | **Фаза 1** | **Фундамент (`v0.1`):** `cmd/artifact-registry/main.go` (`serve`, `migrate`, `reset-password`, `version`), `internal/config` (`koanf/v2`, YAML + `AR_*` ENV), 9-фазный `internal/app/lifecycle.go` (`PhaseConfig → PhaseHTTP`), `internal/database` + 4 миграции SQL (`00001_core_storage` … `00004_operations`), `internal/blobstore/file` (`FileBlobStore` с атомарной записью, chunked uploads, soft-delete, compaction, квотами), `internal/security` (RBAC, Argon2id, SecretBox, JWT, PAT, CSRF, Onboarding, `audit_logs`), `internal/events/bus.go` (SSE), `internal/api/server.go`, базовый React 19 SPA (`Auth`, `Welcome`, `BlobStores`, `Security`, `User`). |
+| `c71ed84` | **Фаза 2** | **Движок `hosted`/`proxy`, `raw`/`apt`/`rpm`, `BrowseNode` и Search:** `internal/repository/{types,plugin,manager,content,proxy,browse,bridge}.go`, `ProxyEngine` (`singleflight`, TTL/ETag `304`, `otter` Negative Cache, Auto-Block + stale fallback), `internal/httpclient` (Anti-SSRF `DialContext`), `internal/gpg` (`gopenpgp/v3`), `internal/mime`, форматы `internal/formats/{raw,apt,rpm}` (GPG-подпись `InRelease`/`Release.gpg` и `repomd.xml.asc`), `internal/search` (PostgreSQL `TSVECTOR` + `pg_trgm` + RBAC в SQL), SPA экраны `RepositoriesPage`, `BrowsePage`, `SearchPage`, `UploadPage`. Проверено unit `-race` + live E2E (`curl`, `dpkg-deb`, `rpmbuild`, `gpg --verify`). |
+| `372f4fe` | **Фаза 3** | **Форматы `pypi`, `npm` и единый `docker / oci`:** `internal/formats/pypi` (PEP 503 HTML, PEP 691 JSON, `twine upload`, `.whl`/`.tar.gz` парсер, proxy с перезаписью ссылок), `internal/formats/npm` (обычные и `@scope/pkg`, packument, `dist-tags`, `npm login`/`publish`/`unpublish`, search, proxy), `internal/formats/oci` (единый Docker Registry v2 + OCI Distribution v1.1: Path-routing на основном порту + динамические выделенные порты `OCIListenerManager`, `/v2/token` Bearer JWT, chunked upload, cross-repo mount, OCI 1.1 `referrers`, Helm OCI, Docker Hub/GHCR proxy). Обновлён SPA UI. Проверено unit `-race` + live E2E (`twine`, `npm`, `docker`/OCI v2, порт `:18500`). |
+| `16360bc` | **Фаза 4 (`v1.0.0`)** | **Политики, Планировщик и Эксплуатация — Релиз `v1.0.0`:** Content Selectors CSEL→SQL + Preview (`internal/selector`), Routing Rules `ALLOW`/`BLOCK` RE2 + 403 в `HTTPBridge` (`internal/repository/routing`), Cleanup Policies + Preview + CSV Dry-Run (`internal/cleanup`), Cron Scheduler `robfig/cron/v3` + `pg_try_advisory_lock` + 10 встроенных задач v1 + live-логи (`internal/scheduler`), Custom SSL TrustStore с hot-reload `RootCAs` (`internal/ssl`), Outbound HTTP Proxy (`internal/httpclient`), SMTP (`internal/email`), Webhooks HMAC-SHA256 (`internal/webhook`), `LogHub` + динамический `slog.LevelVar` + Support ZIP с маскированием `***REDACTED***` (`internal/support`), Audit Log API/UI, SPA экраны `PoliciesPages.tsx` и `OperationsPages.tsx`. Проверено: `go test -race` (все 13 пакетов PASS), `tsc + vite build`, `make build-backend` (`21 МБ`, `v1.0.0`), live PostgreSQL E2E по всем подсистемам Фазы 4. |
+| *(текущий коммит)* | **Документация и DevOps** | Созданы: [docs/INSTALLATION.md](INSTALLATION.md) (полная инструкция по установке, systemd, Nginx TLS/OCI/SSE, бэкапы), [docs/PREPROD_TESTING_PLAN.md](PREPROD_TESTING_PLAN.md) (план приёмочного тестирования всех 6 форматов на реальных upstream-репозиториях и эксплуатации), [docs/install-artifact-registry.sh](install-artifact-registry.sh) (автоустановка, `upgrade`, полная очистка `clean --drop-db`, `reinstall`, `status`), а также обновлён текущий `SESSION_HANDOFF.md`. |
+
+---
+
+## 2. Карта текущей кодовой базы
+
+```text
+cmd/artifact-registry/main.go          — CLI (serve, migrate, reset-password, version)
+configs/config.example.yaml            — Пример конфигурации YAML
+deploy/dev/docker-compose.yml          — PostgreSQL 16 + MinIO (уже готов для тестов S3BlobStore в Фазе 5!)
+deploy/systemd/artifact-registry.service — systemd unit
+docs/
+  TECHNICAL_SPEC_GO.md                 — Полное ТЗ (v2.0)
+  ROADMAP.md                           — Дорожная карта (Фазы 0–4 ✅, Фаза 5 🟡)
+  SESSION_HANDOFF.md                   — Этот файл
+  INSTALLATION.md                      — Инструкция по инсталляции
+  PREPROD_TESTING_PLAN.md              — План тестирования в препрод-среде
+  install-artifact-registry.sh         — Скрипт автоустановки/обновления/полной очистки
+internal/
+  api/                                 — server.go (AppVersion="1.0.0"), middleware.go, repositories.go, operations.go
+  app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)
+  blobstore/                           — blobstore.go (интерфейс BlobStore), manager.go, file/ (FileBlobStore)
+  cleanup/                             — Cleanup Policies, Preview, CSV Dry-Run
+  config/                              — config.go (koanf/v2)
+  database/                            — database.go + migrations/00001..00004.sql
+  email/                               — SMTP сервис
+  events/                              — EventBus (in-memory + SSE) -> в Фазе 5 расширить PG LISTEN/NOTIFY
+  formats/                             — plugin.go, registry.go + raw/, apt/, rpm/, pypi/, npm/, oci/
+  gpg/                                 — OpenPGP ключи и подписи (gopenpgp/v3)
+  httpclient/                          — Outbound HTTP-клиент (Anti-SSRF, TrustStore, HTTP Proxy)
+  mime/                                — Определение MIME по расширению
+  repository/                          — types, plugin, manager, content, proxy, browse, bridge + routing/
+  scheduler/                           — Cron Scheduler (robfig/cron/v3 + PG advisory lock) + tasks_v1.go
+  search/                              — PostgreSQL FTS + pg_trgm + RBAC
+  security/                            — crypto, rbac, secrets, service (Local Realm + Audit + PAT + JWT)
+  selector/                            — CSEL парсер -> параметризованный SQL
+  ssl/                                 — Custom SSL TrustStore
+  support/                             — LogHub (SSE + slog.LevelVar) + Support ZIP
+  webhook/                             — Асинхронные Webhooks (HMAC-SHA256)
+web/src/                               — React 19 SPA (api/client.ts, components/Layout.tsx, features/*, i18n/ru.json)
+```
+
+---
+
+## 3. Среда разработки, инструменты и важные технические нюансы
+
+1. **Установленные инструменты на машине:**
+   - **Go `1.27.4`:** `/home/nmv/.local/bin/go`
+   - **Node.js `v22.23.5` / `npm` / `npx`:** `/home/nmv/.local/node/bin` (для запуска сборки фронта может потребоваться `BypassSandbox: true`, т.к. каталог `/home/nmv/.local/node/bin` вне стандартного sandbox).
+   - **PostgreSQL 18:** `/usr/lib/postgresql/18/bin/{initdb,pg_ctl,psql}` (изолированные E2E-инстансы можно поднимать в `/tmp/ar-...` без `sudo` и без Docker).
+   - **Docker Engine `28.5.2+dfsg4` + Docker Compose `v2.40.3-3`:** доступны без `sudo` (для работы с `/var/run/docker.sock` и скачивания Go/npm пакетов нужен `BypassSandbox: true`).
+2. **Неприкосновенные локальные данные пользователя:**
+   - **НИКОГДА не трогать** `.pgdata-dev` и `./data/` (локальный dev-инстанс пользователя с паролем `admin`: `12345678`). Все E2E-тесты всегда запускать на временных директориях `/tmp/ar-e2e-*` с очисткой по `trap EXIT`.
+3. **Особенности, на которые уже натыкались (учесть в Фазе 5):**
+   - **Vite очищает `web/dist/`:** после `npm run build` удаляется `web/dist/.gitkeep`. Перед `git commit` всегда выполнять `touch web/dist/.gitkeep`.
+   - **`huma/v2` OpenAPI 3.1:**
+     - Поля Go-структур без `omitempty` считаются `required` в JSON Schema (иначе клиент получает `422 Unprocessable Entity`).
+     - Имена типов в OpenAPI глобально уникальны — разные пакеты не должны экспортировать одноимённые response-типы (например `PreviewResult` переименовывали в `SelectorPreviewResult` и `CleanupPreviewResult`).
+   - **`.git/` в sandbox:** запись в `.git/` (команда `git commit`) требует `BypassSandbox: true`.
+   - **Анти-SSRF при E2E-тестах локальных серверов (MinIO, mock upstream):** в тестовых конфигах включать `outbound.allow_loopback: true`.
+
+---
+
+## 4. Детальный план на завтра: Фаза 5 — Версия `v2.0.0`
+
+Рекомендуемый порядок реализации Фазы 5 (сверяться с [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md)):
+
+### Этап 5.1 — Миграция БД `00005_v2_extensions.sql` и базовые структуры
+- Добавить таблицы/колонки для `ldap_connections` (хост, порт, протокол `ldap`/`ldaps`/`starttls`, bind DN, зашифрованный bind password через `SecretBox`, `base_dn`, фильтры пользователей/групп, маппинг групп → роли, приоритет, включённость) и при необходимости настройки S3/HA.
+- Обновить `AppVersion` на `"2.0.0"` на финальном шаге сборки Фазы 5.
+
+### Этап 5.2 — OpenLDAP / LDAPv3 Realm (`internal/security/ldap/`)
+- Зависимость: `github.com/go-ldap/ldap/v3`.
+- Поддержка протоколов: Plain `ldap://`, `StartTLS`, `ldaps://` (с использованием нашего Custom SSL TrustStore из `internal/ssl`!).
+- Поиск пользователя по фильтру, аутентификация через Bind, извлечение групп (`memberOf` / `posixGroup`), маппинг LDAP-групп на локальные роли RBAC, кэширование профиля/ролей (с TTL).
+- Интеграция в цепочку аутентификации `internal/security/service.go` (Local Realm → LDAP Realm).
+- REST API (`/api/v1/security/ldap` CRUD + `/test-connection` + `/test-login`) + экран в SPA (`SecurityPages.tsx`).
+- Live E2E: поднять OpenLDAP в Docker, проверить `test-connection`, `test-login`, вход в систему с маппингом LDAP-группы на роль.
+
+### Этап 5.3 — `S3BlobStore` + Кластерный HA (`LISTEN/NOTIFY`)
+- **S3BlobStore (`internal/blobstore/s3/`):**
+  - Зависимость: `github.com/aws/aws-sdk-go-v2` (`config`, `credentials`, `service/s3`, `feature/s3/manager`).
+  - Реализация существующего интерфейса `blobstore.BlobStore` (`Create`, `Get`, `Delete`, `Compact`, `Metrics`, `ChunkedUpload` через S3 Multipart Upload, `SSE-S3` / `SSE-KMS`, `ForcePathStyle` для MinIO/Ceph/Yandex OS, шифрование `SecretAccessKey` через `SecretBox`).
+  - Регистрация типа `"s3"` в `internal/blobstore/manager.go` + поддержка создания/редактирования S3 BlobStore в UI (`BlobStoresPage.tsx`).
+  - Live E2E: протестировать на реальном **MinIO** из `deploy/dev/docker-compose.yml` (`make dev-up` или отдельный контейнер).
+- **Кластерный HA (`internal/events/bus.go` + `internal/repository/manager.go`):**
+  - Механизм PostgreSQL `LISTEN/NOTIFY` (канал `ar_cluster_events`) для синхронизации кэша репозиториев, SSL TrustStore, Routing Rules, HTTP Proxy и Read-Only Freeze между несколькими инстансами Artifact Registry за балансировщиком.
+  - Проверить совместную работу с уже существующими `pg_try_advisory_lock` в `internal/scheduler`.
+
+### Этап 5.4 — Форматы v2 (`maven2`, `helm` classic, `nuget`)
+1. **`maven2` (`internal/formats/maven2/`):**
+   - Поддержка `hosted` и `proxy` (например, `https://repo1.maven.org/maven2`).
+   - Парсинг координат GAV (`groupId`, `artifactId`, `version`, `classifier`, `extension`), `RELEASE` / `SNAPSHOT` (`version_policy`), парсинг `pom.xml`.
+   - Автоматическая генерация и обновление `maven-metadata.xml` (+ `.md5`, `.sha1`, `.sha256`, `.sha512`) на уровне `artifactId` и `SNAPSHOT`-версии.
+   - Встроенная задача планировщика `maven.remove-snapshots` (очистка старых timestamped snapshots с удержанием последних N и удалением после релиза).
+2. **`helm` classic (`internal/formats/helm/`):**
+   - Классический Helm Chart Repository (`index.yaml` + `.tgz` архивы, парсинг `Chart.yaml` внутри `.tgz`, расчёт `digest` SHA-256).
+   - Поддержка `hosted` (`PUT /<chart>-<ver>.tgz` и `POST /api/charts` в стиле ChartMuseum) и `proxy` (парсинг upstream `index.yaml` с перезаписью `urls` на наш proxy).
+   - *(Напоминание: Helm OCI уже полностью работает в `internal/formats/oci`.)*
+3. **`nuget` (`internal/formats/nuget/`):**
+   - NuGet v3 API: Service Index (`/v3/index.json`), `PackageBaseAddress/3.0.0` (скачивание `.nupkg` и `index.json` версий), `RegistrationsBaseUrl`, `SearchQueryService`, `PackagePublish/2.0.0` (`PUT` с поддержкой заголовка `X-NuGet-ApiKey` → маппинг на PAT/User Token в `authMiddleware`), `DELETE` (unlist/delete).
+   - Парсер `.nuspec` из ZIP-архива `.nupkg` (id, version, authors, description, dependencies).
+   - Поддержка `hosted` и `proxy` (`https://api.nuget.org/v3/index.json`).
+
+### Этап 5.5 — UI v2, тестирование и релиз `v2.0.0`
+- Обновить SPA (`RepositoriesPage`, `UploadPage`, `BlobStoresPage`, `SecurityPages`, `TasksPage`, `WelcomePage`, `client.ts`) для `maven2`, `helm`, `nuget`, `S3BlobStore` и `LDAP`.
+- Запустить `go vet ./... && go test -race -count=1 ./...`, `npx tsc --noEmit && npm run build`, `make build-backend`.
+- Провести live E2E-тестирование (OpenLDAP + MinIO S3 + HA 2 ноды + `maven2`/`helm`/`nuget`).
+- Обновить `docs/ROADMAP.md`, `docs/INSTALLATION.md`, `docs/PREPROD_TESTING_PLAN.md`, `docs/SESSION_HANDOFF.md` и сделать локальный `git commit`.
