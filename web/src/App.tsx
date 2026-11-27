@@ -1,12 +1,15 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useTranslation } from 'react-i18next';
 import { api } from './api/client';
 import { Layout } from './components/Layout';
 import { LoginPage, OnboardingPage } from './features/auth/AuthPages';
 import { WelcomePage } from './features/welcome/WelcomePage';
 import { BlobStoresPage } from './features/admin/BlobStoresPage';
+import { RepositoriesPage } from './features/admin/RepositoriesPage';
+import { BrowsePage } from './features/browse/BrowsePage';
+import { SearchPage } from './features/search/SearchPage';
+import { UploadPage } from './features/upload/UploadPage';
 import {
   AnonymousPage,
   ApiDocsPage,
@@ -17,16 +20,6 @@ import {
 } from './features/admin/SecurityPages';
 import { ProfilePage, TokensPage } from './features/user/UserPages';
 
-function PhasePlaceholder({ title }: { title: string }) {
-  const { t } = useTranslation();
-  return (
-    <div className="max-w-3xl p-6 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-2">
-      <h1 className="text-xl font-bold">{title}</h1>
-      <p className="text-sm text-[var(--ar-text-muted)]">{t('common.comingSoonPhase2')}</p>
-    </div>
-  );
-}
-
 export function App() {
   const qc = useQueryClient();
   const { data: me, isLoading } = useQuery({
@@ -35,12 +28,13 @@ export function App() {
     retry: false,
   });
 
-  // Подписка на SSE для мгновенного обновления статуса Read-Only и BlobStore
+  // Подписка на SSE для мгновенного обновления статуса Read-Only, BlobStore и Repositories
   useEffect(() => {
     const es = new EventSource('/api/v1/events/stream');
     es.addEventListener('system', () => {
       qc.invalidateQueries({ queryKey: ['me'] });
       qc.invalidateQueries({ queryKey: ['blobstores'] });
+      qc.invalidateQueries({ queryKey: ['repositories'] });
       qc.invalidateQueries({ queryKey: ['read-only'] });
     });
     return () => es.close();
@@ -78,11 +72,12 @@ export function App() {
         >
           <Route index element={<Navigate to="/welcome" replace />} />
           <Route path="/welcome" element={<WelcomePage me={me} />} />
-          <Route path="/search" element={<PhasePlaceholder title="Поиск компонентов и ассетов" />} />
-          <Route path="/browse" element={<PhasePlaceholder title="Обзор дерева репозиториев" />} />
-          <Route path="/upload" element={<PhasePlaceholder title="Загрузка артефактов" />} />
+          <Route path="/search" element={<SearchPage />} />
+          <Route path="/browse" element={<BrowsePage me={me} />} />
+          <Route path="/browse/:repo" element={<BrowsePage me={me} />} />
+          <Route path="/upload" element={<UploadPage me={me} />} />
 
-          <Route path="/admin/repositories" element={<PhasePlaceholder title="Управление репозиториями (Hosted / Proxy)" />} />
+          <Route path="/admin/repositories" element={<RepositoriesPage />} />
           <Route path="/admin/blobstores" element={<BlobStoresPage />} />
           <Route path="/admin/security/users" element={<UsersPage />} />
           <Route path="/admin/security/roles" element={<RolesPage />} />

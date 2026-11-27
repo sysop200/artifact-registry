@@ -16,6 +16,10 @@ import (
 	"artifact-registry/internal/config"
 	"artifact-registry/internal/database"
 	"artifact-registry/internal/events"
+	"artifact-registry/internal/formats"
+	"artifact-registry/internal/httpclient"
+	"artifact-registry/internal/repository"
+	"artifact-registry/internal/search"
 	"artifact-registry/internal/security"
 
 	"github.com/google/uuid"
@@ -31,6 +35,8 @@ type Application struct {
 	BlobMgr   *blobstore.Manager
 	Bus       *events.Bus
 	Security  *security.Service
+	RepoRT    *repository.PluginRuntime
+	SearchSvc *search.Service
 	Server    *api.Server
 
 	metricsCancel context.CancelFunc
@@ -210,12 +216,78 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 		},
 	})
 
+	// Фаза 7: Repositories, Format Plugins (raw, apt, rpm), ProxyEngine, BrowseNode, Search
+	lm.Register(Component{
+		Name:  "repositories",
+		Phase: PhaseRepositories,
+		Start: func(ctx context.Context) error {
+			httpClient, err := httpclient.New(httpclient.Options{
+				Timeout:           cfg.Outbound.Timeout,
+				DialTimeout:       cfg.Outbound.DialTimeout,
+				UserAgent:         cfg.Outbound.UserAgent,
+				AllowPrivateCIDRs: cfg.Outbound.AllowPrivateCIDRs,
+				AllowLoopback:     cfg.Outbound.AllowLoopback,
+			})
+			if err != nil {
+				return fmt.Errorf("init outbound http client: %w", err)
+			}
+			reg := formats.NewDefaultRegistry()
+			repoMgr := repository.NewManager(a.DB, a.BlobMgr, a.Security, a.Bus, reg, cfg.Server.BaseURL, logger)
+			contentSvc := repository.NewContentService(a.DB, a.BlobMgr, a.Bus, cfg.Server.BaseURL, logger)
+			proxyEng, err := repository.NewProxyEngine(repoMgr, contentSvc, httpClient, logger)
+			if err != nil {
+				contentSvc.Close()
+				return err
+			}
+			browseSvc := repository.NewBrowseService(a.DB, a.Bus, logger)
+			searchSvc := search.NewService(a.DB, repoMgr, a.Bus, cfg.Server.BaseURL, logger)
+
+			if err := repoMgr.LoadAll(ctx); err != nil {
+				browseSvc.Close()
+				searchSvc.Close()
+				proxyEng.Close()
+				contentSvc.Close()
+				return err
+			}
+
+			a.RepoRT = &repository.PluginRuntime{
+				Manager: repoMgr,
+				Content: contentSvc,
+				Proxy:   proxyEng,
+				Browse:  browseSvc,
+				Sec:     a.Security,
+				Bus:     a.Bus,
+				Logger:  logger,
+				BaseURL: cfg.Server.BaseURL,
+			}
+			a.SearchSvc = searchSvc
+			return nil
+		},
+		Stop: func(_ context.Context) error {
+			if a.SearchSvc != nil {
+				a.SearchSvc.Close()
+			}
+			if a.RepoRT != nil {
+				if a.RepoRT.Browse != nil {
+					a.RepoRT.Browse.Close()
+				}
+				if a.RepoRT.Proxy != nil {
+					a.RepoRT.Proxy.Close()
+				}
+				if a.RepoRT.Content != nil {
+					a.RepoRT.Content.Close()
+				}
+			}
+			return nil
+		},
+	})
+
 	// Фаза 9: HTTP/TLS Server + OpenAPI 3.1 + Embedded SPA
 	lm.Register(Component{
 		Name:  "http-server",
 		Phase: PhaseHTTP,
 		Start: func(_ context.Context) error {
-			a.Server = api.NewServer(cfg, a.DB, a.BlobMgr, a.Security, a.Bus, lm, spaFS, logger)
+			a.Server = api.NewServer(cfg, a.DB, a.BlobMgr, a.Security, a.Bus, a.RepoRT, a.SearchSvc, lm, spaFS, logger)
 			return a.Server.Start()
 		},
 		Stop: func(ctx context.Context) error {

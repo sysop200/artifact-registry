@@ -16,6 +16,8 @@ import (
 	"artifact-registry/internal/config"
 	"artifact-registry/internal/database"
 	"artifact-registry/internal/events"
+	"artifact-registry/internal/repository"
+	"artifact-registry/internal/search"
 	"artifact-registry/internal/security"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -25,7 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-const AppVersion = "0.1.0-phase1"
+const AppVersion = "0.2.0-phase2"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -39,6 +41,8 @@ type Server struct {
 	blobMgr    *blobstore.Manager
 	sec        *security.Service
 	bus        *events.Bus
+	repoRT     *repository.PluginRuntime
+	searchSvc  *search.Service
 	readiness  ReadinessChecker
 	spaFS      fs.FS
 	logger     *slog.Logger
@@ -53,6 +57,8 @@ func NewServer(
 	blobMgr *blobstore.Manager,
 	sec *security.Service,
 	bus *events.Bus,
+	repoRT *repository.PluginRuntime,
+	searchSvc *search.Service,
 	readiness ReadinessChecker,
 	spaFS fs.FS,
 	logger *slog.Logger,
@@ -63,6 +69,8 @@ func NewServer(
 		blobMgr:   blobMgr,
 		sec:       sec,
 		bus:       bus,
+		repoRT:    repoRT,
+		searchSvc: searchSvc,
 		readiness: readiness,
 		spaFS:     spaFS,
 		logger:    logger,
@@ -142,6 +150,7 @@ func (s *Server) buildRouter() {
 
 	s.registerAuthRoutes(api)
 	s.registerBlobStoreRoutes(api)
+	s.registerRepositoryRoutes(api, r)
 	s.registerSecurityRoutes(api)
 	s.registerSystemRoutes(api)
 
@@ -250,16 +259,27 @@ func mapDomainErr(err error) error {
 		errors.Is(err, security.ErrPrivilegeNotFound),
 		errors.Is(err, security.ErrTokenNotFound),
 		errors.Is(err, blobstore.ErrStoreNotFound),
-		errors.Is(err, blobstore.ErrNotFound):
+		errors.Is(err, blobstore.ErrNotFound),
+		errors.Is(err, repository.ErrRepositoryNotFound),
+		errors.Is(err, repository.ErrAssetNotFound),
+		errors.Is(err, repository.ErrComponentNotFound),
+		errors.Is(err, repository.ErrGPGKeyNotConfigured):
 		return huma.Error404NotFound(err.Error())
 	case errors.Is(err, security.ErrUserExists),
 		errors.Is(err, security.ErrRoleExists),
 		errors.Is(err, security.ErrPrivilegeExists),
 		errors.Is(err, blobstore.ErrStoreExists),
-		errors.Is(err, blobstore.ErrStoreInUse):
+		errors.Is(err, blobstore.ErrStoreInUse),
+		errors.Is(err, repository.ErrRepositoryExists),
+		errors.Is(err, repository.ErrAssetAlreadyExists):
 		return huma.Error409Conflict(err.Error())
-	case errors.Is(err, security.ErrReadOnlyEntity):
+	case errors.Is(err, security.ErrReadOnlyEntity),
+		errors.Is(err, repository.ErrWriteDenied):
 		return huma.Error403Forbidden(err.Error())
+	case errors.Is(err, repository.ErrRepositoryOffline):
+		return huma.Error503ServiceUnavailable(err.Error())
+	case errors.Is(err, repository.ErrUpstreamUnavailable):
+		return huma.Error502BadGateway(err.Error())
 	case errors.Is(err, security.ErrWeakPassword):
 		return huma.Error400BadRequest(err.Error())
 	default:

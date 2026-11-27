@@ -1,0 +1,213 @@
+package httpclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"time"
+)
+
+var (
+	ErrSSRFBlocked    = errors.New("outbound request blocked by Anti-SSRF policy")
+	ErrMetadataAccess = errors.New("access to cloud metadata endpoints is strictly prohibited")
+)
+
+// безусловно запрещённые адреса облачных метаданных (AWS/GCP/Azure/OpenStack/Yandex Cloud)
+var alwaysBlockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("169.254.169.254/32"),
+	netip.MustParsePrefix("169.254.170.2/32"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+}
+
+// CGNAT 100.64.0.0/10
+var cgnatPrefix = netip.MustParsePrefix("100.64.0.0/10")
+
+// Options задаёт параметры централизованного исходящего HTTP-клиента.
+type Options struct {
+	Timeout           time.Duration
+	DialTimeout       time.Duration
+	UserAgent         string
+	AllowPrivateCIDRs []string
+	AllowLoopback     bool
+}
+
+// Client оборачивает http.Client с защитой от SSRF (на уровне DialContext) и единым User-Agent.
+type Client struct {
+	httpClient *http.Client
+	userAgent  string
+	allowed    []netip.Prefix
+	allowLoop  bool
+}
+
+// New создаёт централизованный outbound HTTP-клиент с Anti-SSRF.
+func New(opts Options) (*Client, error) {
+	if opts.Timeout <= 0 {
+		opts.Timeout = 60 * time.Second
+	}
+	if opts.DialTimeout <= 0 {
+		opts.DialTimeout = 15 * time.Second
+	}
+	if opts.UserAgent == "" {
+		opts.UserAgent = "Artifact-Registry/0.2"
+	}
+
+	var allowed []netip.Prefix
+	for _, raw := range opts.AllowPrivateCIDRs {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if strings.Contains(raw, "/") {
+			p, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid allow_private_cidrs entry %q: %w", raw, err)
+			}
+			allowed = append(allowed, p)
+		} else {
+			addr, err := netip.ParseAddr(raw)
+			if err != nil {
+				return nil, fmt.Errorf("invalid allow_private_cidrs IP %q: %w", raw, err)
+			}
+			allowed = append(allowed, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+
+	c := &Client{
+		userAgent: opts.UserAgent,
+		allowed:   allowed,
+		allowLoop: opts.AllowLoopback,
+	}
+
+	dialer := &net.Dialer{
+		Timeout:   opts.DialTimeout,
+		KeepAlive: 30 * time.Second,
+	}
+
+	transport := &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           c.safeDialContext(dialer),
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   20,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ExpectContinueTimeout: 2 * time.Second,
+	}
+
+	c.httpClient = &http.Client{
+		Timeout:   opts.Timeout,
+		Transport: transport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			// Не передаём Authorization на чужой хост при редиректе
+			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+				req.Header.Del("Authorization")
+			}
+			return nil
+		},
+	}
+
+	return c, nil
+}
+
+// Do выполняет исходящий HTTP-запрос с установкой User-Agent.
+func (c *Client) Do(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	return c.httpClient.Do(req)
+}
+
+// ValidateIP проверяет, разрешено ли соединение с данным IP по политике Anti-SSRF.
+func (c *Client) ValidateIP(ip net.IP) error {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return fmt.Errorf("%w: invalid IP %v", ErrSSRFBlocked, ip)
+	}
+	addr = addr.Unmap()
+
+	// 1. Облачные метаданные запрещены БЕЗУСЛОВНО (даже при наличии whitelist)
+	for _, blocked := range alwaysBlockedPrefixes {
+		if blocked.Contains(addr) {
+			return fmt.Errorf("%w: %s", ErrMetadataAccess, addr)
+		}
+	}
+
+	// 2. Проверяем явный whitelist
+	for _, allow := range c.allowed {
+		if allow.Contains(addr) {
+			return nil
+		}
+	}
+
+	// 3. Loopback разрешён только если явно включён allowLoopback (для dev/E2E)
+	if addr.IsLoopback() {
+		if c.allowLoop {
+			return nil
+		}
+		return fmt.Errorf("%w: loopback address %s", ErrSSRFBlocked, addr)
+	}
+
+	// 4. Запрещаем приватные, link-local, CGNAT, multicast и unspecified диапазоны
+	if addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		cgnatPrefix.Contains(addr) {
+		return fmt.Errorf("%w: restricted IP %s", ErrSSRFBlocked, addr)
+	}
+
+	return nil
+}
+
+func (c *Client) safeDialContext(dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
+	return func(ctx context.Context, network, address string) (net.Conn, error) {
+		host, port, err := net.SplitHostPort(address)
+		if err != nil {
+			return nil, fmt.Errorf("invalid target address %q: %w", address, err)
+		}
+
+		// Если host уже IP-литерал — проверяем и подключаемся напрямую
+		if parsed := net.ParseIP(host); parsed != nil {
+			if err := c.ValidateIP(parsed); err != nil {
+				return nil, err
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(parsed.String(), port))
+		}
+
+		// Резолвим DNS и проверяем каждый IP до установки соединения (защита от DNS rebinding)
+		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil {
+			return nil, fmt.Errorf("resolve host %q: %w", host, err)
+		}
+		if len(ips) == 0 {
+			return nil, fmt.Errorf("host %q resolved to no addresses", host)
+		}
+
+		var validIPs []net.IP
+		for _, ipAddr := range ips {
+			if err := c.ValidateIP(ipAddr.IP); err != nil {
+				return nil, err
+			}
+			validIPs = append(validIPs, ipAddr.IP)
+		}
+
+		var lastErr error
+		for _, ip := range validIPs {
+			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
+			if dialErr == nil {
+				return conn, nil
+			}
+			lastErr = dialErr
+		}
+		return nil, lastErr
+	}
+}

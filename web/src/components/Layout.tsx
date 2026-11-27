@@ -58,6 +58,7 @@ export function Layout({ me }: LayoutProps) {
 
   const isAdminArea = location.pathname.startsWith('/admin');
   const canAdmin =
+    hasPermission(me.user, 'ar:repository-admin:*:*:read') ||
     hasPermission(me.user, 'ar:blobstores:read') ||
     hasPermission(me.user, 'ar:users:read') ||
     hasPermission(me.user, 'ar:roles:read') ||
@@ -199,7 +200,7 @@ export function Layout({ me }: LayoutProps) {
               <>
                 <div className="my-3 border-t border-white/15" />
                 <NavLink
-                  to="/admin/blobstores"
+                  to="/admin/repositories"
                   className={() =>
                     `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
                       isAdminArea

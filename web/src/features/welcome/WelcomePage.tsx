@@ -23,17 +23,21 @@ export function WelcomePage({ me }: { me: MeResponse }) {
     queryFn: api.listBlobStores,
     enabled: canReadBlobs,
   });
+  const { data: repos = [] } = useQuery({
+    queryKey: ['repositories'],
+    queryFn: api.listRepositories,
+  });
 
   const totalBlobs = stores?.reduce((acc, s) => acc + (s.metrics?.blob_count ?? 0), 0) ?? 0;
   const totalSize = stores?.reduce((acc, s) => acc + (s.metrics?.total_size_bytes ?? 0), 0) ?? 0;
 
   const v1Formats = [
-    { key: 'raw', label: 'Raw (Произвольные файлы)', phase: 'Фаза 2' },
-    { key: 'apt', label: 'APT / DEB (Debian, Ubuntu, Kali)', phase: 'Фаза 2' },
-    { key: 'rpm', label: 'RPM / YUM / DNF', phase: 'Фаза 2' },
-    { key: 'pypi', label: 'PyPI (pip / twine)', phase: 'Фаза 3' },
-    { key: 'npm', label: 'npm (JavaScript / TS)', phase: 'Фаза 3' },
-    { key: 'oci', label: 'Docker / OCI (образы и Helm OCI)', phase: 'Фаза 3' },
+    { key: 'raw', label: 'Raw (Произвольные файлы)', phase: 'Активен', ready: true },
+    { key: 'apt', label: 'APT / DEB (Debian, Ubuntu, Kali)', phase: 'Активен', ready: true },
+    { key: 'rpm', label: 'RPM / YUM / DNF', phase: 'Активен', ready: true },
+    { key: 'pypi', label: 'PyPI (pip / twine)', phase: 'Фаза 3', ready: false },
+    { key: 'npm', label: 'npm (JavaScript / TS)', phase: 'Фаза 3', ready: false },
+    { key: 'oci', label: 'Docker / OCI (образы и Helm OCI)', phase: 'Фаза 3', ready: false },
   ];
 
   return (
@@ -47,12 +51,24 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         </div>
         <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--ar-surface)] border border-[var(--ar-border)]">
           <Activity className="w-3.5 h-3.5 text-[var(--ar-success)]" />
-          <span>Состояние: Активен (Фаза 1 — Фундамент)</span>
+          <span>Состояние: Активен (Фаза 2 — Raw / APT / RPM)</span>
         </span>
       </div>
 
       {/* Сводные карточки */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+            <span>Репозитории</span>
+            <Database className="w-4 h-4 text-[var(--ar-primary)]" />
+          </div>
+          <div className="text-2xl font-bold mt-2">{repos.length}</div>
+          <div className="text-xs text-[var(--ar-text-muted)] mt-1">
+            Hosted: {repos.filter((r) => r.type === 'hosted').length} · Proxy:{' '}
+            {repos.filter((r) => r.type === 'proxy').length}
+          </div>
+        </div>
+
         <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
           <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
             <span>Файловых BlobStore</span>
@@ -69,15 +85,6 @@ export function WelcomePage({ me }: { me: MeResponse }) {
           </div>
           <div className="text-2xl font-bold mt-2">{totalBlobs}</div>
           <div className="text-xs text-[var(--ar-text-muted)] mt-1">Занято: {formatBytes(totalSize)}</div>
-        </div>
-
-        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
-          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
-            <span>База данных</span>
-            <Database className="w-4 h-4 text-[var(--ar-primary)]" />
-          </div>
-          <div className="text-2xl font-bold mt-2">PostgreSQL</div>
-          <div className="text-xs text-[var(--ar-text-muted)] mt-1">pgx/v5 + goose миграции</div>
         </div>
 
         <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
@@ -106,7 +113,13 @@ export function WelcomePage({ me }: { me: MeResponse }) {
                   <div className="text-sm font-semibold">{f.label}</div>
                   <div className="text-xs font-mono text-[var(--ar-text-muted)]">{f.key}</div>
                 </div>
-                <span className="text-xs px-2 py-0.5 rounded-md bg-[var(--ar-surface)] border border-[var(--ar-border)] text-[var(--ar-primary)] font-medium">
+                <span
+                  className={`text-xs px-2 py-0.5 rounded-md border font-medium ${
+                    f.ready
+                      ? 'bg-[var(--ar-surface)] border-[var(--ar-success)] text-[var(--ar-success)]'
+                      : 'bg-[var(--ar-surface)] border-[var(--ar-border)] text-[var(--ar-primary)]'
+                  }`}
+                >
                   {f.phase}
                 </span>
               </div>

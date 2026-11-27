@@ -1,0 +1,751 @@
+package repository
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"strings"
+	"sync"
+
+	"artifact-registry/internal/blobstore"
+	"artifact-registry/internal/database"
+	"artifact-registry/internal/events"
+	"artifact-registry/internal/gpg"
+	"artifact-registry/internal/security"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// Manager управляет конфигурацией и жизненным циклом hosted/proxy репозиториев и таблицей format_kv.
+type Manager struct {
+	db       *database.DB
+	blobMgr  *blobstore.Manager
+	sec      *security.Service
+	bus      *events.Bus
+	registry *PluginRegistry
+	baseURL  string
+	logger   *slog.Logger
+
+	proxyStatusProvider func(repoID uuid.UUID) *ProxyStatus
+	onCacheInvalidate   func(repoID uuid.UUID)
+
+	mu     sync.RWMutex
+	byName map[string]*Repository
+	byID   map[uuid.UUID]*Repository
+}
+
+func NewManager(
+	db *database.DB,
+	blobMgr *blobstore.Manager,
+	sec *security.Service,
+	bus *events.Bus,
+	registry *PluginRegistry,
+	baseURL string,
+	logger *slog.Logger,
+) *Manager {
+	return &Manager{
+		db:       db,
+		blobMgr:  blobMgr,
+		sec:      sec,
+		bus:      bus,
+		registry: registry,
+		baseURL:  strings.TrimRight(baseURL, "/"),
+		logger:   logger,
+		byName:   make(map[string]*Repository),
+		byID:     make(map[uuid.UUID]*Repository),
+	}
+}
+
+func (m *Manager) SetProxyHooks(statusFn func(uuid.UUID) *ProxyStatus, invalidateFn func(uuid.UUID)) {
+	m.proxyStatusProvider = statusFn
+	m.onCacheInvalidate = invalidateFn
+}
+
+func (m *Manager) Registry() *PluginRegistry { return m.registry }
+func (m *Manager) BaseURL() string           { return m.baseURL }
+
+func (m *Manager) repoURL(name string) string {
+	return fmt.Sprintf("%s/repository/%s/", m.baseURL, name)
+}
+
+func randomCacheToken() string {
+	b := make([]byte, 12)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// LoadAll загружает все репозитории из PostgreSQL в кэш памяти.
+func (m *Manager) LoadAll(ctx context.Context) error {
+	rows, err := m.db.Pool.Query(ctx, `
+		SELECT r.id, r.name, r.format, r.type, r.online, r.blob_store_id, bs.name,
+		       r.routing_rule_id, r.config, r.cache_token, r.created_at, r.updated_at
+		FROM repositories r
+		JOIN blob_stores bs ON bs.id = r.blob_store_id
+		ORDER BY r.name ASC
+	`)
+	if err != nil {
+		return fmt.Errorf("query repositories: %w", err)
+	}
+	defer rows.Close()
+
+	byName := make(map[string]*Repository)
+	byID := make(map[uuid.UUID]*Repository)
+
+	for rows.Next() {
+		repo, err := m.scanRepo(rows)
+		if err != nil {
+			return err
+		}
+		byName[repo.Name] = repo
+		byID[repo.ID] = repo
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	m.mu.Lock()
+	m.byName = byName
+	m.byID = byID
+	m.mu.Unlock()
+	m.logger.Info("repositories loaded", "count", len(byName))
+	return nil
+}
+
+type rowScanner interface {
+	Scan(dest ...any) error
+}
+
+func (m *Manager) scanRepo(s rowScanner) (*Repository, error) {
+	var (
+		r      Repository
+		cfgRaw []byte
+	)
+	if err := s.Scan(
+		&r.ID, &r.Name, &r.Format, &r.Type, &r.Online,
+		&r.BlobStoreID, &r.BlobStoreName, &r.RoutingRuleID,
+		&cfgRaw, &r.CacheToken, &r.CreatedAt, &r.UpdatedAt,
+	); err != nil {
+		return nil, err
+	}
+	_ = json.Unmarshal(cfgRaw, &r.Config)
+	if r.Config.Proxy != nil && r.Config.Proxy.PasswordSecretID != "" {
+		r.Config.Proxy.HasPassword = true
+	}
+	r.URL = m.repoURL(r.Name)
+	return &r, nil
+}
+
+func (m *Manager) cloneWithStatus(r *Repository) *Repository {
+	if r == nil {
+		return nil
+	}
+	cp := *r
+	if cp.Type == TypeProxy && m.proxyStatusProvider != nil {
+		cp.ProxyStatus = m.proxyStatusProvider(cp.ID)
+	}
+	return &cp
+}
+
+func (m *Manager) Get(name string) (*Repository, error) {
+	m.mu.RLock()
+	r, ok := m.byName[name]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, ErrRepositoryNotFound
+	}
+	return m.cloneWithStatus(r), nil
+}
+
+func (m *Manager) GetByID(id uuid.UUID) (*Repository, error) {
+	m.mu.RLock()
+	r, ok := m.byID[id]
+	m.mu.RUnlock()
+	if !ok {
+		return nil, ErrRepositoryNotFound
+	}
+	return m.cloneWithStatus(r), nil
+}
+
+func (m *Manager) List() []Repository {
+	m.mu.RLock()
+	out := make([]Repository, 0, len(m.byName))
+	for _, r := range m.byName {
+		out = append(out, *m.cloneWithStatus(r))
+	}
+	m.mu.RUnlock()
+	// Детерминированная сортировка по имени
+	for i := 0; i < len(out); i++ {
+		for j := i + 1; j < len(out); j++ {
+			if out[j].Name < out[i].Name {
+				out[i], out[j] = out[j], out[i]
+			}
+		}
+	}
+	return out
+}
+
+func validateRepoName(format, name string) error {
+	if format == "oci" {
+		if !ociRepoNameRe.MatchString(name) {
+			return fmt.Errorf("%w: для формата oci допускаются только строчные буквы, цифры, точка, дефис и подчёркивание", ErrInvalidRepoName)
+		}
+		return nil
+	}
+	if !repoNameRe.MatchString(name) {
+		return fmt.Errorf("%w: имя %q должно соответствовать ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,199}$", ErrInvalidRepoName, name)
+	}
+	return nil
+}
+
+func normalizeBaseConfig(repoType string, cfg *RepositoryConfig) error {
+	switch repoType {
+	case TypeHosted:
+		if cfg.WritePolicy == "" {
+			cfg.WritePolicy = WritePolicyAllow
+		}
+		switch cfg.WritePolicy {
+		case WritePolicyAllow, WritePolicyAllowOnce, WritePolicyDeny, WritePolicyReadOnly:
+		default:
+			return fmt.Errorf("%w: неизвестная политика записи %q", ErrInvalidConfiguration, cfg.WritePolicy)
+		}
+		cfg.Proxy = nil
+	case TypeProxy:
+		if cfg.Proxy == nil || strings.TrimSpace(cfg.Proxy.RemoteURL) == "" {
+			return fmt.Errorf("%w: для proxy-репозитория обязателен remote_url", ErrInvalidConfiguration)
+		}
+		u, err := url.Parse(strings.TrimSpace(cfg.Proxy.RemoteURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("%w: некорректный remote_url %q (ожидается http:// или https://)", ErrInvalidConfiguration, cfg.Proxy.RemoteURL)
+		}
+		cfg.Proxy.RemoteURL = strings.TrimRight(strings.TrimSpace(cfg.Proxy.RemoteURL), "/")
+		if cfg.Proxy.ContentMaxAgeMinutes == 0 {
+			cfg.Proxy.ContentMaxAgeMinutes = 1440
+		}
+		if cfg.Proxy.MetadataMaxAgeMinutes == 0 {
+			cfg.Proxy.MetadataMaxAgeMinutes = 1440
+		}
+		if cfg.Proxy.NegativeCacheTTLMinutes <= 0 {
+			cfg.Proxy.NegativeCacheTTLMinutes = 1440
+		}
+	default:
+		return ErrUnsupportedRepoType
+	}
+	return nil
+}
+
+// Create создаёт новый hosted или proxy репозиторий, при необходимости генерируя/шифруя GPG-ключ и секреты upstream.
+func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Repository, error) {
+	if err := m.db.Freeze.CheckWritable(); err != nil {
+		return nil, err
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Format = strings.ToLower(strings.TrimSpace(req.Format))
+	req.Type = strings.ToLower(strings.TrimSpace(req.Type))
+	if req.BlobStoreName == "" {
+		req.BlobStoreName = "default"
+	}
+
+	if req.Type != TypeHosted && req.Type != TypeProxy {
+		return nil, ErrUnsupportedRepoType
+	}
+	if err := validateRepoName(req.Format, req.Name); err != nil {
+		return nil, err
+	}
+	plugin, ok := m.registry.Get(req.Format)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, req.Format)
+	}
+	bs, err := m.blobMgr.Get(req.BlobStoreName)
+	if err != nil {
+		return nil, err
+	}
+
+	cfg := req.Config
+	if err := normalizeBaseConfig(req.Type, &cfg); err != nil {
+		return nil, err
+	}
+	if err := plugin.ValidateConfig(req.Type, &cfg); err != nil {
+		return nil, err
+	}
+
+	// Шифруем пароль proxy-upstream (если передан)
+	if req.Type == TypeProxy && req.ProxyPassword != "" {
+		secID, err := m.sec.StoreSecret(ctx, "proxy-password:"+req.Name, []byte(req.ProxyPassword))
+		if err != nil {
+			return nil, fmt.Errorf("store proxy password: %w", err)
+		}
+		cfg.Proxy.PasswordSecretID = secID.String()
+		cfg.Proxy.HasPassword = true
+	}
+
+	// Настройка / автогенерация GPG-ключа для hosted APT и RPM
+	if err := m.provisionGPGKey(ctx, req.Name, req.Format, req.Type, &cfg, req.GPGPrivateKey, req.GPGPassphrase); err != nil {
+		return nil, err
+	}
+
+	online := true
+	if req.Online != nil {
+		online = *req.Online
+	}
+	cacheToken := randomCacheToken()
+	cfgJSON, _ := json.Marshal(cfg)
+
+	var repo Repository
+	var outCfg []byte
+	err = m.db.Pool.QueryRow(ctx, `
+		INSERT INTO repositories (name, format, type, online, blob_store_id, config, cache_token, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+		RETURNING id, name, format, type, online, blob_store_id, routing_rule_id, config, cache_token, created_at, updated_at
+	`, req.Name, req.Format, req.Type, online, bs.ID(), cfgJSON, cacheToken).Scan(
+		&repo.ID, &repo.Name, &repo.Format, &repo.Type, &repo.Online,
+		&repo.BlobStoreID, &repo.RoutingRuleID, &outCfg, &repo.CacheToken, &repo.CreatedAt, &repo.UpdatedAt,
+	)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, ErrRepositoryExists
+		}
+		return nil, fmt.Errorf("insert repository: %w", err)
+	}
+	repo.BlobStoreName = bs.Name()
+	_ = json.Unmarshal(outCfg, &repo.Config)
+	if repo.Config.Proxy != nil && repo.Config.Proxy.PasswordSecretID != "" {
+		repo.Config.Proxy.HasPassword = true
+	}
+	repo.URL = m.repoURL(repo.Name)
+
+	m.mu.Lock()
+	m.byName[repo.Name] = &repo
+	m.byID[repo.ID] = &repo
+	m.mu.Unlock()
+
+	if m.bus != nil {
+		m.bus.Publish("repository.created", map[string]any{"name": repo.Name, "format": repo.Format, "type": repo.Type})
+	}
+	return m.cloneWithStatus(&repo), nil
+}
+
+func (m *Manager) provisionGPGKey(ctx context.Context, repoName, format, repoType string, cfg *RepositoryConfig, customPriv, passphrase string) error {
+	if repoType != TypeHosted {
+		return nil
+	}
+	switch format {
+	case "apt":
+		if cfg.APT == nil {
+			cfg.APT = &APTConfig{Distribution: "stable", Component: "main"}
+		}
+		if cfg.APT.GPGKeySecretID != "" && customPriv == "" {
+			return nil
+		}
+		var (
+			kp  *gpg.KeyPair
+			err error
+		)
+		if strings.TrimSpace(customPriv) != "" {
+			kp, err = gpg.ParsePrivateKey(customPriv, passphrase)
+		} else {
+			kp, err = gpg.GenerateKey(fmt.Sprintf("Artifact Registry APT - %s", repoName), fmt.Sprintf("apt-%s@localhost", repoName))
+		}
+		if err != nil {
+			return fmt.Errorf("configure APT GPG key: %w", err)
+		}
+		secID, err := m.sec.StoreSecret(ctx, "apt-gpg:"+repoName, []byte(kp.PrivateArmored))
+		if err != nil {
+			return fmt.Errorf("store APT GPG key: %w", err)
+		}
+		cfg.APT.GPGKeySecretID = secID.String()
+		cfg.APT.GPGPublicKey = kp.PublicArmored
+		cfg.APT.GPGKeyFingerprint = kp.Fingerprint
+
+	case "rpm":
+		if cfg.RPM == nil {
+			cfg.RPM = &RPMConfig{GPGSign: true}
+		}
+		if !cfg.RPM.GPGSign && strings.TrimSpace(customPriv) == "" {
+			return nil
+		}
+		if cfg.RPM.GPGKeySecretID != "" && strings.TrimSpace(customPriv) == "" {
+			return nil
+		}
+		var (
+			kp  *gpg.KeyPair
+			err error
+		)
+		if strings.TrimSpace(customPriv) != "" {
+			kp, err = gpg.ParsePrivateKey(customPriv, passphrase)
+			cfg.RPM.GPGSign = true
+		} else {
+			kp, err = gpg.GenerateKey(fmt.Sprintf("Artifact Registry RPM - %s", repoName), fmt.Sprintf("rpm-%s@localhost", repoName))
+		}
+		if err != nil {
+			return fmt.Errorf("configure RPM GPG key: %w", err)
+		}
+		secID, err := m.sec.StoreSecret(ctx, "rpm-gpg:"+repoName, []byte(kp.PrivateArmored))
+		if err != nil {
+			return fmt.Errorf("store RPM GPG key: %w", err)
+		}
+		cfg.RPM.GPGKeySecretID = secID.String()
+		cfg.RPM.GPGPublicKey = kp.PublicArmored
+		cfg.RPM.GPGKeyFingerprint = kp.Fingerprint
+	}
+	return nil
+}
+
+// Update обновляет настройки существующего репозитория.
+func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryRequest) (*Repository, error) {
+	if err := m.db.Freeze.CheckWritable(); err != nil {
+		return nil, err
+	}
+	existing, err := m.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	plugin, ok := m.registry.Get(existing.Format)
+	if !ok {
+		return nil, ErrUnsupportedFormat
+	}
+
+	cfg := req.Config
+	// Сохраняем существующие ссылки на секреты, если новые не переданы
+	if existing.Type == TypeProxy && existing.Config.Proxy != nil && cfg.Proxy != nil {
+		if cfg.Proxy.PasswordSecretID == "" {
+			cfg.Proxy.PasswordSecretID = existing.Config.Proxy.PasswordSecretID
+		}
+	}
+	if existing.Format == "apt" && existing.Config.APT != nil {
+		if cfg.APT == nil {
+			cfg.APT = existing.Config.APT
+		} else if cfg.APT.GPGKeySecretID == "" {
+			cfg.APT.GPGKeySecretID = existing.Config.APT.GPGKeySecretID
+			cfg.APT.GPGPublicKey = existing.Config.APT.GPGPublicKey
+			cfg.APT.GPGKeyFingerprint = existing.Config.APT.GPGKeyFingerprint
+		}
+	}
+	if existing.Format == "rpm" && existing.Config.RPM != nil {
+		if cfg.RPM == nil {
+			cfg.RPM = existing.Config.RPM
+		} else if cfg.RPM.GPGKeySecretID == "" {
+			cfg.RPM.GPGKeySecretID = existing.Config.RPM.GPGKeySecretID
+			cfg.RPM.GPGPublicKey = existing.Config.RPM.GPGPublicKey
+			cfg.RPM.GPGKeyFingerprint = existing.Config.RPM.GPGKeyFingerprint
+		}
+	}
+
+	if err := normalizeBaseConfig(existing.Type, &cfg); err != nil {
+		return nil, err
+	}
+	if err := plugin.ValidateConfig(existing.Type, &cfg); err != nil {
+		return nil, err
+	}
+
+	if existing.Type == TypeProxy && req.ProxyPassword != nil && *req.ProxyPassword != "" {
+		if cfg.Proxy.PasswordSecretID != "" {
+			if sid, parseErr := uuid.Parse(cfg.Proxy.PasswordSecretID); parseErr == nil {
+				_ = m.sec.UpdateSecret(ctx, sid, []byte(*req.ProxyPassword))
+			}
+		} else {
+			sid, err := m.sec.StoreSecret(ctx, "proxy-password:"+existing.Name, []byte(*req.ProxyPassword))
+			if err != nil {
+				return nil, err
+			}
+			cfg.Proxy.PasswordSecretID = sid.String()
+		}
+		cfg.Proxy.HasPassword = true
+	}
+
+	if req.GPGPrivateKey != nil && strings.TrimSpace(*req.GPGPrivateKey) != "" {
+		if err := m.provisionGPGKey(ctx, existing.Name, existing.Format, existing.Type, &cfg, *req.GPGPrivateKey, req.GPGPassphrase); err != nil {
+			return nil, err
+		}
+	} else if existing.Format == "rpm" && existing.Type == TypeHosted && cfg.RPM != nil && cfg.RPM.GPGSign && cfg.RPM.GPGKeySecretID == "" {
+		if err := m.provisionGPGKey(ctx, existing.Name, existing.Format, existing.Type, &cfg, "", ""); err != nil {
+			return nil, err
+		}
+	}
+
+	online := existing.Online
+	if req.Online != nil {
+		online = *req.Online
+	}
+	cfgJSON, _ := json.Marshal(cfg)
+
+	var updated Repository
+	var outCfg []byte
+	err = m.db.Pool.QueryRow(ctx, `
+		UPDATE repositories
+		SET online = $2, config = $3, updated_at = NOW()
+		WHERE id = $1
+		RETURNING id, name, format, type, online, blob_store_id, routing_rule_id, config, cache_token, created_at, updated_at
+	`, existing.ID, online, cfgJSON).Scan(
+		&updated.ID, &updated.Name, &updated.Format, &updated.Type, &updated.Online,
+		&updated.BlobStoreID, &updated.RoutingRuleID, &outCfg, &updated.CacheToken, &updated.CreatedAt, &updated.UpdatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	updated.BlobStoreName = existing.BlobStoreName
+	_ = json.Unmarshal(outCfg, &updated.Config)
+	if updated.Config.Proxy != nil && updated.Config.Proxy.PasswordSecretID != "" {
+		updated.Config.Proxy.HasPassword = true
+	}
+	updated.URL = m.repoURL(updated.Name)
+
+	m.mu.Lock()
+	m.byName[updated.Name] = &updated
+	m.byID[updated.ID] = &updated
+	m.mu.Unlock()
+
+	if m.bus != nil {
+		m.bus.Publish("repository.updated", map[string]any{"name": updated.Name, "online": updated.Online})
+	}
+	return m.cloneWithStatus(&updated), nil
+}
+
+// Delete удаляет репозиторий, помечая связанные блобы в soft-delete.
+func (m *Manager) Delete(ctx context.Context, name string) error {
+	if err := m.db.Freeze.CheckWritable(); err != nil {
+		return err
+	}
+	existing, err := m.Get(name)
+	if err != nil {
+		return err
+	}
+
+	// Собираем blob_ref ассетов репозитория для мягкого удаления после каскадного DELETE
+	type blobMeta struct {
+		ref       string
+		createdAt any
+	}
+	var refs []struct {
+		ref       string
+		createdAt string
+	}
+	rows, err := m.db.Pool.Query(ctx, `
+		SELECT ab.blob_ref, ab.created_at::text
+		FROM assets a
+		JOIN asset_blobs ab ON ab.id = a.asset_blob_id
+		WHERE a.repository_id = $1
+	`, existing.ID)
+	if err == nil {
+		for rows.Next() {
+			var r struct {
+				ref       string
+				createdAt string
+			}
+			if rows.Scan(&r.ref, &r.createdAt) == nil {
+				refs = append(refs, r)
+			}
+		}
+		rows.Close()
+	}
+
+	tag, err := m.db.Pool.Exec(ctx, `DELETE FROM repositories WHERE id = $1`, existing.ID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrRepositoryNotFound
+	}
+
+	// Очищаем связанные секреты
+	for _, sidStr := range []string{
+		func() string {
+			if existing.Config.Proxy != nil {
+				return existing.Config.Proxy.PasswordSecretID
+			}
+			return ""
+		}(),
+		func() string {
+			if existing.Config.APT != nil {
+				return existing.Config.APT.GPGKeySecretID
+			}
+			return ""
+		}(),
+		func() string {
+			if existing.Config.RPM != nil {
+				return existing.Config.RPM.GPGKeySecretID
+			}
+			return ""
+		}(),
+	} {
+		if sid, parseErr := uuid.Parse(sidStr); parseErr == nil {
+			_ = m.sec.DeleteSecret(ctx, sid)
+		}
+	}
+
+	m.mu.Lock()
+	delete(m.byName, existing.Name)
+	delete(m.byID, existing.ID)
+	m.mu.Unlock()
+
+	// Soft-delete неиспользуемых блобов (best-effort)
+	if st, err := m.blobMgr.GetByID(existing.BlobStoreID); err == nil {
+		for _, item := range refs {
+			if bid, ok := parseBlobRef(item.ref); ok {
+				var stillUsed bool
+				_ = m.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assets a JOIN asset_blobs ab ON ab.id = a.asset_blob_id WHERE ab.blob_ref = $1)`, item.ref).Scan(&stillUsed)
+				if !stillUsed {
+					_ = st.SoftDelete(ctx, bid, "repository deleted: "+existing.Name)
+				}
+			}
+		}
+	}
+
+	if m.bus != nil {
+		m.bus.Publish("repository.deleted", map[string]any{"name": existing.Name})
+	}
+	return nil
+}
+
+// InvalidateCache обновляет cache_token репозитория и очищает Negative Cache / Auto-Block.
+func (m *Manager) InvalidateCache(ctx context.Context, name string) (*Repository, error) {
+	if err := m.db.Freeze.CheckWritable(); err != nil {
+		return nil, err
+	}
+	existing, err := m.Get(name)
+	if err != nil {
+		return nil, err
+	}
+	newTok := randomCacheToken()
+	_, err = m.db.Pool.Exec(ctx, `
+		UPDATE repositories SET cache_token = $2, updated_at = NOW() WHERE id = $1
+	`, existing.ID, newTok)
+	if err != nil {
+		return nil, err
+	}
+
+	m.mu.Lock()
+	if r, ok := m.byID[existing.ID]; ok {
+		r.CacheToken = newTok
+	}
+	m.mu.Unlock()
+
+	if m.onCacheInvalidate != nil {
+		m.onCacheInvalidate(existing.ID)
+	}
+	if m.bus != nil {
+		m.bus.Publish("repository.cache_invalidated", map[string]any{"name": existing.Name})
+	}
+	return m.Get(name)
+}
+
+// GetGPGPrivateKey возвращает расшифрованный ASCII-armored приватный GPG-ключ репозитория.
+func (m *Manager) GetGPGPrivateKey(ctx context.Context, repo *Repository) (string, error) {
+	var secIDStr string
+	switch repo.Format {
+	case "apt":
+		if repo.Config.APT != nil {
+			secIDStr = repo.Config.APT.GPGKeySecretID
+		}
+	case "rpm":
+		if repo.Config.RPM != nil {
+			secIDStr = repo.Config.RPM.GPGKeySecretID
+		}
+	}
+	if secIDStr == "" {
+		return "", ErrGPGKeyNotConfigured
+	}
+	sid, err := uuid.Parse(secIDStr)
+	if err != nil {
+		return "", ErrGPGKeyNotConfigured
+	}
+	plain, err := m.sec.GetSecret(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// GetGPGPublicKey возвращает публичный ASCII-armored GPG-ключ репозитория.
+func (m *Manager) GetGPGPublicKey(repo *Repository) (string, error) {
+	switch repo.Format {
+	case "apt":
+		if repo.Config.APT != nil && repo.Config.APT.GPGPublicKey != "" {
+			return repo.Config.APT.GPGPublicKey, nil
+		}
+	case "rpm":
+		if repo.Config.RPM != nil && repo.Config.RPM.GPGPublicKey != "" {
+			return repo.Config.RPM.GPGPublicKey, nil
+		}
+	}
+	return "", ErrGPGKeyNotConfigured
+}
+
+// GetProxyPassword возвращает расшифрованный пароль upstream для proxy-репозитория.
+func (m *Manager) GetProxyPassword(ctx context.Context, repo *Repository) (string, error) {
+	if repo.Config.Proxy == nil || repo.Config.Proxy.PasswordSecretID == "" {
+		return "", nil
+	}
+	sid, err := uuid.Parse(repo.Config.Proxy.PasswordSecretID)
+	if err != nil {
+		return "", nil
+	}
+	plain, err := m.sec.GetSecret(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// --- format_kv helpers (кэш APT control, RPM XML и др.) ---
+
+func (m *Manager) SetKV(ctx context.Context, repoID uuid.UUID, category, key, value string) error {
+	_, err := m.db.Pool.Exec(ctx, `
+		INSERT INTO format_kv (repository_id, category, key, value, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, NOW(), NOW())
+		ON CONFLICT (repository_id, category, key)
+		DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+	`, repoID, category, key, value)
+	return err
+}
+
+func (m *Manager) GetKV(ctx context.Context, repoID uuid.UUID, category, key string) (string, bool, error) {
+	var val string
+	err := m.db.Pool.QueryRow(ctx, `
+		SELECT value FROM format_kv WHERE repository_id = $1 AND category = $2 AND key = $3
+	`, repoID, category, key).Scan(&val)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return val, true, nil
+}
+
+func (m *Manager) DeleteKV(ctx context.Context, repoID uuid.UUID, category, key string) error {
+	_, err := m.db.Pool.Exec(ctx, `
+		DELETE FROM format_kv WHERE repository_id = $1 AND category = $2 AND key = $3
+	`, repoID, category, key)
+	return err
+}
+
+func (m *Manager) ListKV(ctx context.Context, repoID uuid.UUID, category string) ([]KVEntry, error) {
+	rows, err := m.db.Pool.Query(ctx, `
+		SELECT repository_id, category, key, value
+		FROM format_kv
+		WHERE repository_id = $1 AND category = $2
+		ORDER BY key ASC
+	`, repoID, category)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []KVEntry
+	for rows.Next() {
+		var e KVEntry
+		if err := rows.Scan(&e.RepositoryID, &e.Category, &e.Key, &e.Value); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}

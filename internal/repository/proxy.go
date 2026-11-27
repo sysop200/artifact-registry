@@ -1,0 +1,372 @@
+package repository
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"artifact-registry/internal/httpclient"
+
+	"github.com/google/uuid"
+	"github.com/maypok86/otter"
+	"golang.org/x/sync/singleflight"
+)
+
+const (
+	autoBlockInitialBackoff = 40 * time.Second
+	autoBlockMaxBackoff     = 1 * time.Hour
+	autoBlockThreshold      = 2 // количество последовательных сбоев для включения Auto-Block
+)
+
+type negCacheEntry struct {
+	cacheToken string
+	expiresAt  time.Time
+}
+
+type autoBlockState struct {
+	consecutiveErrors int
+	blockedUntil      time.Time
+	lastError         string
+}
+
+// ProxyEngine реализует кэширующее проксирование upstream с singleflight, двухуровневым TTL,
+// условными запросами 304, Negative Cache (otter), Auto-Block и graceful fallback на устаревший кэш.
+type ProxyEngine struct {
+	manager *Manager
+	content *ContentService
+	client  *httpclient.Client
+	logger  *slog.Logger
+
+	sf       singleflight.Group
+	negCache otter.Cache[string, negCacheEntry]
+
+	abMu   sync.RWMutex
+	blocks map[uuid.UUID]*autoBlockState
+}
+
+func NewProxyEngine(mgr *Manager, content *ContentService, client *httpclient.Client, logger *slog.Logger) (*ProxyEngine, error) {
+	nc, err := otter.MustBuilder[string, negCacheEntry](20_000).Build()
+	if err != nil {
+		return nil, fmt.Errorf("init negative cache: %w", err)
+	}
+	pe := &ProxyEngine{
+		manager:  mgr,
+		content:  content,
+		client:   client,
+		logger:   logger,
+		negCache: nc,
+		blocks:   make(map[uuid.UUID]*autoBlockState),
+	}
+	mgr.SetProxyHooks(pe.Status, pe.InvalidateRepository)
+	return pe, nil
+}
+
+// Close освобождает ресурсы кэша.
+func (p *ProxyEngine) Close() {
+	p.negCache.Close()
+}
+
+// Status возвращает текущее состояние Auto-Block для proxy-репозитория.
+func (p *ProxyEngine) Status(repoID uuid.UUID) *ProxyStatus {
+	p.abMu.RLock()
+	st, ok := p.blocks[repoID]
+	if !ok {
+		p.abMu.RUnlock()
+		return &ProxyStatus{}
+	}
+	now := time.Now().UTC()
+	out := &ProxyStatus{
+		AutoBlocked:       st.blockedUntil.After(now),
+		ConsecutiveErrors: st.consecutiveErrors,
+		LastError:         st.lastError,
+	}
+	if st.blockedUntil.After(now) {
+		t := st.blockedUntil
+		out.BlockedUntil = &t
+	}
+	p.abMu.RUnlock()
+	return out
+}
+
+// InvalidateRepository сбрасывает Auto-Block и очищает Negative Cache для репозитория.
+func (p *ProxyEngine) InvalidateRepository(repoID uuid.UUID) {
+	p.abMu.Lock()
+	delete(p.blocks, repoID)
+	p.abMu.Unlock()
+	// Negative cache записи также проверяют repo.CacheToken, поэтому при смене cache_token
+	// старые записи автоматически перестают действовать; дополнительно очищаем для экономии памяти.
+	p.negCache.Clear()
+}
+
+// ProxyFetchOptions задаёт форматные параметры при проксировании.
+type ProxyFetchOptions struct {
+	IsMetadata bool
+	Kind       string
+	Component  *ComponentCoord
+	Transform  func(body io.Reader, contentType string) (io.Reader, error)
+}
+
+// Fetch получает артефакт из локального кэша или запрашивает его у upstream через singleflight.
+func (p *ProxyEngine) Fetch(ctx context.Context, repo *Repository, assetPath, rawQuery string, opts ProxyFetchOptions) (*AssetWithBlob, error) {
+	if repo.Type != TypeProxy || repo.Config.Proxy == nil {
+		return nil, ErrInvalidConfiguration
+	}
+	cleanPath, err := NormalizeAssetPath(assetPath)
+	if err != nil || cleanPath == "" {
+		return nil, ErrInvalidPath
+	}
+
+	// 1. Проверяем локальный кэш в БД
+	cached, cacheErr := p.content.GetAssetByPath(ctx, repo.ID, cleanPath)
+	hasCached := cacheErr == nil && cached != nil
+
+	if hasCached && p.isFresh(repo, cached, opts.IsMetadata) {
+		return cached, nil
+	}
+
+	// 2. Ручная блокировка или активный Auto-Block → graceful fallback на stale-кэш
+	if repo.Config.Proxy.Blocked || p.isAutoBlocked(repo.ID) {
+		if hasCached {
+			p.logger.Warn("serving stale cached artifact while proxy is blocked", "repo", repo.Name, "path", cleanPath)
+			return cached, nil
+		}
+		return nil, ErrUpstreamUnavailable
+	}
+
+	// 3. Negative Cache (404)
+	negKey := repo.ID.String() + ":" + cleanPath
+	if repo.Config.Proxy.NegativeCacheEnabled && !hasCached {
+		if entry, ok := p.negCache.Get(negKey); ok {
+			if entry.cacheToken == repo.CacheToken && time.Now().UTC().Before(entry.expiresAt) {
+				return nil, ErrAssetNotFound
+			}
+		}
+	}
+
+	// 4. Singleflight защита от Thundering Herd
+	sfKey := repo.ID.String() + ":" + cleanPath + "?" + rawQuery
+	res, err, _ := p.sf.Do(sfKey, func() (any, error) {
+		// Повторная проверка кэша внутри singleflight (если соседняя горутина только что загрузила файл)
+		if fresh, fErr := p.content.GetAssetByPath(ctx, repo.ID, cleanPath); fErr == nil && p.isFresh(repo, fresh, opts.IsMetadata) {
+			return fresh, nil
+		}
+		return p.fetchFromUpstream(ctx, repo, cleanPath, rawQuery, cached, opts, negKey)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return res.(*AssetWithBlob), nil
+}
+
+func (p *ProxyEngine) isFresh(repo *Repository, ab *AssetWithBlob, isMetadata bool) bool {
+	if ab == nil || repo.Config.Proxy == nil {
+		return false
+	}
+	// Сброс кэша через InvalidateCache меняет repo.CacheToken
+	if tok, _ := ab.Asset.Attributes["cache_token"].(string); tok != repo.CacheToken {
+		return false
+	}
+	maxAgeMin := repo.Config.Proxy.ContentMaxAgeMinutes
+	if isMetadata {
+		maxAgeMin = repo.Config.Proxy.MetadataMaxAgeMinutes
+	}
+	if maxAgeMin < 0 {
+		// -1 = кэшировать бесконечно (иммутабельные релизы)
+		return true
+	}
+	lastVerified := ab.Asset.UpdatedAt
+	if lvStr, ok := ab.Asset.Attributes["last_verified"].(string); ok {
+		if parsed, err := time.Parse(time.RFC3339Nano, lvStr); err == nil {
+			lastVerified = parsed
+		}
+	}
+	return time.Since(lastVerified) < time.Duration(maxAgeMin)*time.Minute
+}
+
+func (p *ProxyEngine) isAutoBlocked(repoID uuid.UUID) bool {
+	p.abMu.RLock()
+	st, ok := p.blocks[repoID]
+	blocked := ok && st.blockedUntil.After(time.Now().UTC())
+	p.abMu.RUnlock()
+	return blocked
+}
+
+func (p *ProxyEngine) recordUpstreamSuccess(repoID uuid.UUID) {
+	p.abMu.Lock()
+	delete(p.blocks, repoID)
+	p.abMu.Unlock()
+}
+
+func (p *ProxyEngine) recordUpstreamFailure(repo *Repository, err error) {
+	if repo.Config.Proxy == nil || !repo.Config.Proxy.AutoBlock {
+		return
+	}
+	p.abMu.Lock()
+	defer p.abMu.Unlock()
+	st, ok := p.blocks[repo.ID]
+	if !ok {
+		st = &autoBlockState{}
+		p.blocks[repo.ID] = st
+	}
+	st.consecutiveErrors++
+	st.lastError = err.Error()
+	if st.consecutiveErrors >= autoBlockThreshold {
+		shift := st.consecutiveErrors - autoBlockThreshold
+		if shift > 8 {
+			shift = 8
+		}
+		backoff := autoBlockInitialBackoff << shift
+		if backoff > autoBlockMaxBackoff {
+			backoff = autoBlockMaxBackoff
+		}
+		st.blockedUntil = time.Now().UTC().Add(backoff)
+		p.logger.Warn("proxy repository auto-blocked", "repo", repo.Name, "backoff", backoff, "error", err)
+	}
+}
+
+func (p *ProxyEngine) fetchFromUpstream(
+	ctx context.Context,
+	repo *Repository,
+	cleanPath, rawQuery string,
+	cached *AssetWithBlob,
+	opts ProxyFetchOptions,
+	negKey string,
+) (*AssetWithBlob, error) {
+	targetURL := repo.Config.Proxy.RemoteURL + "/" + strings.TrimPrefix(cleanPath, "/")
+	if rawQuery != "" {
+		targetURL += "?" + rawQuery
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build upstream request: %w", err)
+	}
+
+	// Аутентификация на upstream (если настроена)
+	if repo.Config.Proxy.AuthType != "" {
+		pass, _ := p.manager.GetProxyPassword(ctx, repo)
+		switch strings.ToLower(repo.Config.Proxy.AuthType) {
+		case "basic":
+			creds := base64.StdEncoding.EncodeToString([]byte(repo.Config.Proxy.Username + ":" + pass))
+			req.Header.Set("Authorization", "Basic "+creds)
+		case "bearer":
+			if pass != "" {
+				req.Header.Set("Authorization", "Bearer "+pass)
+			}
+		}
+	}
+
+	// Conditional Upstream Fetch (304 Not Modified)
+	if cached != nil {
+		if etag, _ := cached.Asset.Attributes["etag"].(string); etag != "" {
+			req.Header.Set("If-None-Match", etag)
+		}
+		if lm, _ := cached.Asset.Attributes["last_modified"].(string); lm != "" {
+			req.Header.Set("If-Modified-Since", lm)
+		}
+	}
+
+	resp, err := p.client.Do(req)
+	if err != nil {
+		p.recordUpstreamFailure(repo, err)
+		if cached != nil {
+			p.logger.Warn("upstream error, falling back to stale cache", "repo", repo.Name, "path", cleanPath, "error", err)
+			return cached, nil
+		}
+		if errors.Is(err, httpclient.ErrSSRFBlocked) || errors.Is(err, httpclient.ErrMetadataAccess) {
+			return nil, err
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUpstreamUnavailable, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	// 304 Not Modified — продлеваем свежесть кэша без повторного скачивания
+	if resp.StatusCode == http.StatusNotModified && cached != nil {
+		p.recordUpstreamSuccess(repo.ID)
+		nowStr := time.Now().UTC().Format(time.RFC3339Nano)
+		patch := map[string]any{
+			"last_verified": nowStr,
+			"cache_token":   repo.CacheToken,
+		}
+		if et := resp.Header.Get("ETag"); et != "" {
+			patch["etag"] = et
+		}
+		_ = p.content.UpdateAssetAttributes(ctx, cached.Asset.ID, patch)
+		cached.Asset.Attributes["last_verified"] = nowStr
+		cached.Asset.Attributes["cache_token"] = repo.CacheToken
+		return cached, nil
+	}
+
+	// 404 / 410 — записываем в Negative Cache
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+		p.recordUpstreamSuccess(repo.ID)
+		if repo.Config.Proxy.NegativeCacheEnabled {
+			ttl := time.Duration(repo.Config.Proxy.NegativeCacheTTLMinutes) * time.Minute
+			p.negCache.Set(negKey, negCacheEntry{
+				cacheToken: repo.CacheToken,
+				expiresAt:  time.Now().UTC().Add(ttl),
+			})
+		}
+		return nil, ErrAssetNotFound
+	}
+
+	// 5xx — ошибка upstream → Auto-Block + stale fallback
+	if resp.StatusCode >= 500 {
+		upErr := fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+		p.recordUpstreamFailure(repo, upErr)
+		if cached != nil {
+			p.logger.Warn("upstream 5xx, falling back to stale cache", "repo", repo.Name, "path", cleanPath, "status", resp.StatusCode)
+			return cached, nil
+		}
+		return nil, fmt.Errorf("%w: %v", ErrUpstreamUnavailable, upErr)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
+	}
+
+	p.recordUpstreamSuccess(repo.ID)
+
+	var body io.Reader = resp.Body
+	if opts.Transform != nil {
+		transformed, tErr := opts.Transform(body, resp.Header.Get("Content-Type"))
+		if tErr != nil {
+			return nil, tErr
+		}
+		body = transformed
+	}
+
+	attrs := map[string]any{
+		"cache_token":   repo.CacheToken,
+		"last_verified": time.Now().UTC().Format(time.RFC3339Nano),
+		"upstream_url":  targetURL,
+	}
+	if et := resp.Header.Get("ETag"); et != "" {
+		attrs["etag"] = et
+	}
+	if lm := resp.Header.Get("Last-Modified"); lm != "" {
+		attrs["last_modified"] = lm
+	}
+
+	stored, err := p.content.PutAsset(ctx, repo, PutAssetRequest{
+		Path:          cleanPath,
+		Kind:          opts.Kind,
+		ContentType:   resp.Header.Get("Content-Type"),
+		Body:          body,
+		Component:     opts.Component,
+		Attributes:    attrs,
+		CreatedBy:     "proxy:" + repo.Name,
+		SkipMIMECheck: opts.IsMetadata,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return stored, nil
+}

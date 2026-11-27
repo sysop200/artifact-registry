@@ -1,0 +1,625 @@
+package apt
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"crypto/md5"
+	"crypto/sha1"
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"artifact-registry/internal/gpg"
+	"artifact-registry/internal/repository"
+
+	"github.com/dsnet/compress/bzip2"
+	"github.com/google/uuid"
+)
+
+const (
+	FormatName       = "apt"
+	kvCategoryStanza = "apt_control"
+)
+
+type cachedDebStanza struct {
+	Architecture string `json:"architecture"`
+	Stanza       string `json:"stanza"`
+}
+
+// Plugin реализует формат APT/DEB (Debian, Ubuntu, Kali) для hosted и proxy репозиториев.
+type Plugin struct {
+	mu          sync.Mutex
+	repoLocks   map[uuid.UUID]*sync.Mutex
+}
+
+func New() *Plugin {
+	return &Plugin{
+		repoLocks: make(map[uuid.UUID]*sync.Mutex),
+	}
+}
+
+func (p *Plugin) lockRepo(id uuid.UUID) *sync.Mutex {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	m, ok := p.repoLocks[id]
+	if !ok {
+		m = &sync.Mutex{}
+		p.repoLocks[id] = m
+	}
+	return m
+}
+
+func (p *Plugin) Name() string { return FormatName }
+
+func (p *Plugin) Info() repository.FormatInfo {
+	return repository.FormatInfo{
+		Name:          FormatName,
+		DisplayName:   "APT / DEB (Debian, Ubuntu, Kali)",
+		SupportedType: []string{repository.TypeHosted, repository.TypeProxy},
+		SupportsGPG:   true,
+	}
+}
+
+func (p *Plugin) ValidateConfig(repoType string, cfg *repository.RepositoryConfig) error {
+	if cfg.APT == nil {
+		cfg.APT = &repository.APTConfig{}
+	}
+	if repoType == repository.TypeHosted {
+		if strings.TrimSpace(cfg.APT.Distribution) == "" {
+			cfg.APT.Distribution = "stable"
+		}
+		if strings.TrimSpace(cfg.APT.Component) == "" {
+			cfg.APT.Component = "main"
+		}
+	}
+	return nil
+}
+
+func isAPTMetadataPath(p string) bool {
+	return strings.HasPrefix(p, "dists/") ||
+		p == "Release" || p == "InRelease" || p == "Release.gpg" ||
+		strings.HasPrefix(p, "Packages") || strings.HasPrefix(p, "Sources")
+}
+
+func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		if assetPath == "" {
+			http.NotFound(w, r)
+			return
+		}
+		if repo.Type == repository.TypeProxy {
+			isMeta := isAPTMetadataPath(assetPath)
+			kind := "deb"
+			if isMeta {
+				kind = "apt_metadata"
+			}
+			ab, err := rt.Proxy.Fetch(r.Context(), repo, assetPath, r.URL.RawQuery, repository.ProxyFetchOptions{
+				IsMetadata: isMeta,
+				Kind:       kind,
+			})
+			if err != nil {
+				repository.WriteDomainHTTPError(w, err)
+				return
+			}
+			repository.ServeAsset(w, r, rt, ab, repository.ServeOptions{})
+			return
+		}
+
+		// Hosted GET/HEAD
+		ab, err := rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)
+		if err != nil && isAPTMetadataPath(assetPath) {
+			// Автоматическая первичная генерация индексов, если репозиторий ещё пустой
+			if rbErr := p.RebuildIndex(r.Context(), repo, rt); rbErr == nil {
+				ab, err = rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)
+			}
+		}
+		if err != nil {
+			repository.WriteDomainHTTPError(w, err)
+			return
+		}
+		repository.ServeAsset(w, r, rt, ab, repository.ServeOptions{})
+
+	case http.MethodPost:
+		if repo.Type != repository.TypeHosted {
+			http.Error(w, "POST не поддерживается для proxy-репозитория", http.StatusMethodNotAllowed)
+			return
+		}
+		if assetPath == "rebuild-indexes" {
+			if err := p.RebuildIndex(r.Context(), repo, rt); err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		actor := repository.ActorFromContext(r.Context())
+		var body io.Reader = r.Body
+		filename := ""
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			if err := r.ParseMultipartForm(128 << 20); err != nil {
+				http.Error(w, "invalid multipart form: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			f, fh, err := r.FormFile("file")
+			if err != nil {
+				f, fh, err = r.FormFile("apt.asset")
+			}
+			if err != nil {
+				http.Error(w, "multipart field 'file' is required", http.StatusBadRequest)
+				return
+			}
+			defer func() { _ = f.Close() }()
+			body = f
+			filename = fh.Filename
+		}
+		asset, err := p.storeDeb(r.Context(), repo, body, filename, actor.Username, actor.ClientIP, rt)
+		if err != nil {
+			repository.WriteDomainHTTPError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(asset)
+
+	case http.MethodPut:
+		if repo.Type != repository.TypeHosted {
+			http.Error(w, "PUT не поддерживается для proxy-репозитория", http.StatusMethodNotAllowed)
+			return
+		}
+		actor := repository.ActorFromContext(r.Context())
+		asset, err := p.storeDeb(r.Context(), repo, r.Body, assetPath, actor.Username, actor.ClientIP, rt)
+		if err != nil {
+			repository.WriteDomainHTTPError(w, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(asset)
+
+	case http.MethodDelete:
+		if repo.Type != repository.TypeHosted {
+			http.Error(w, "DELETE не поддерживается для proxy-репозитория", http.StatusMethodNotAllowed)
+			return
+		}
+		if err := rt.Content.DeleteAsset(r.Context(), repo, assetPath); err != nil {
+			repository.WriteDomainHTTPError(w, err)
+			return
+		}
+		p.OnAssetDeleted(r.Context(), repo, assetPath, rt)
+		w.WriteHeader(http.StatusNoContent)
+
+	default:
+		w.Header().Set("Allow", "GET, HEAD, POST, PUT, DELETE")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func (p *Plugin) HandleUpload(ctx context.Context, repo *repository.Repository, in repository.UploadInput, rt *repository.PluginRuntime) (*repository.Asset, error) {
+	if repo.Type != repository.TypeHosted {
+		return nil, repository.ErrWriteDenied
+	}
+	return p.storeDeb(ctx, repo, in.Body, in.Filename, in.UploadedBy, in.ClientIP, rt)
+}
+
+func (p *Plugin) storeDeb(ctx context.Context, repo *repository.Repository, body io.Reader, origFilename, actor, clientIP string, rt *repository.PluginRuntime) (*repository.Asset, error) {
+	// Сохраняем поток во временный файл, чтобы одновременно распарсить .deb и потоково записать в BlobStore
+	tmp, err := os.CreateTemp("", "ar-deb-*.deb")
+	if err != nil {
+		return nil, fmt.Errorf("create temp deb: %w", err)
+	}
+	tmpPath := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpPath)
+	}()
+
+	if _, err := io.Copy(tmp, body); err != nil {
+		return nil, fmt.Errorf("buffer deb package: %w", err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+
+	meta, err := ParseDeb(tmp)
+	if err != nil {
+		return nil, fmt.Errorf("некорректный .deb-пакет: %w", err)
+	}
+
+	comp := "main"
+	if repo.Config.APT != nil && repo.Config.APT.Component != "" {
+		comp = repo.Config.APT.Component
+	}
+	poolPath := buildPoolPath(comp, meta.Package, meta.Version, meta.Architecture)
+
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+
+	ab, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
+		Path:        poolPath,
+		Kind:        "deb",
+		ContentType: "application/vnd.debian.binary-package",
+		Body:        tmp,
+		Component: &repository.ComponentCoord{
+			Namespace: meta.Architecture,
+			Name:      meta.Package,
+			Version:   meta.Version,
+			Kind:      "deb",
+			Attributes: map[string]any{
+				"architecture":   meta.Architecture,
+				"section":        meta.Section,
+				"priority":       meta.Priority,
+				"maintainer":     meta.Maintainer,
+				"depends":        meta.Depends,
+				"installed_size": meta.InstalledSize,
+				"description":    meta.Description,
+			},
+		},
+		Attributes: map[string]any{
+			"apt.package":      meta.Package,
+			"apt.version":      meta.Version,
+			"apt.architecture": meta.Architecture,
+			"apt.filename":     origFilename,
+		},
+		CreatedBy:   actor,
+		CreatedByIP: clientIP,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	stanza := buildPackagesStanza(meta, poolPath, ab)
+	kvRaw, _ := json.Marshal(cachedDebStanza{
+		Architecture: meta.Architecture,
+		Stanza:       stanza,
+	})
+	if err := rt.Manager.SetKV(ctx, repo.ID, kvCategoryStanza, poolPath, string(kvRaw)); err != nil {
+		return nil, fmt.Errorf("cache apt control stanza: %w", err)
+	}
+
+	if err := p.RebuildIndex(ctx, repo, rt); err != nil {
+		return nil, fmt.Errorf("rebuild apt metadata: %w", err)
+	}
+	return &ab.Asset, nil
+}
+
+func buildPoolPath(component, pkg, version, arch string) string {
+	lower := strings.ToLower(pkg)
+	prefix := "other"
+	if strings.HasPrefix(lower, "lib") && len(lower) >= 4 {
+		prefix = lower[:4]
+	} else if len(lower) >= 1 {
+		prefix = lower[:1]
+	}
+	safeVer := strings.ReplaceAll(version, ":", "_")
+	return fmt.Sprintf("pool/%s/%s/%s/%s_%s_%s.deb", component, prefix, pkg, pkg, safeVer, arch)
+}
+
+func buildPackagesStanza(meta *DebMetadata, poolPath string, ab *repository.AssetWithBlob) string {
+	var b strings.Builder
+	b.WriteString(strings.TrimSpace(meta.RawControl))
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "Filename: %s\n", poolPath)
+	fmt.Fprintf(&b, "Size: %d\n", ab.Blob.BlobSize)
+	if ab.Blob.Checksums.MD5 != "" {
+		fmt.Fprintf(&b, "MD5sum: %s\n", ab.Blob.Checksums.MD5)
+	}
+	if ab.Blob.Checksums.SHA1 != "" {
+		fmt.Fprintf(&b, "SHA1: %s\n", ab.Blob.Checksums.SHA1)
+	}
+	if ab.Blob.Checksums.SHA256 != "" {
+		fmt.Fprintf(&b, "SHA256: %s\n", ab.Blob.Checksums.SHA256)
+	}
+	if ab.Blob.Checksums.SHA512 != "" {
+		fmt.Fprintf(&b, "SHA512: %s\n", ab.Blob.Checksums.SHA512)
+	}
+	return b.String()
+}
+
+func (p *Plugin) OnAssetDeleted(ctx context.Context, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
+	if repo.Type != repository.TypeHosted || !strings.HasSuffix(assetPath, ".deb") {
+		return
+	}
+	_ = rt.Manager.DeleteKV(ctx, repo.ID, kvCategoryStanza, assetPath)
+	if err := p.RebuildIndex(ctx, repo, rt); err != nil {
+		rt.Logger.Warn("apt rebuild after delete failed", "repo", repo.Name, "error", err)
+	}
+}
+
+type releaseFileEntry struct {
+	RelPath string
+	Size    int64
+	MD5     string
+	SHA1    string
+	SHA256  string
+	SHA512  string
+}
+
+// RebuildIndex пересобирает Packages{,.gz,.bz2}, Release, Release.gpg и InRelease из кэша format_kv.
+func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, rt *repository.PluginRuntime) error {
+	if repo.Type != repository.TypeHosted {
+		return nil
+	}
+	mu := p.lockRepo(repo.ID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	dist := "stable"
+	comp := "main"
+	if repo.Config.APT != nil {
+		if repo.Config.APT.Distribution != "" {
+			dist = repo.Config.APT.Distribution
+		}
+		if repo.Config.APT.Component != "" {
+			comp = repo.Config.APT.Component
+		}
+	}
+
+	// Синхронизируем с актуальными .deb-ассетами в БД
+	assets, err := rt.Content.ListAssetsByRepo(ctx, repo.ID, "deb", "")
+	if err != nil {
+		return err
+	}
+	activePaths := make(map[string]bool, len(assets))
+	for _, a := range assets {
+		activePaths[a.Asset.Path] = true
+	}
+
+	kvEntries, err := rt.Manager.ListKV(ctx, repo.ID, kvCategoryStanza)
+	if err != nil {
+		return err
+	}
+
+	byArch := make(map[string][]string)
+	var allArchStanzas []string
+
+	for _, kv := range kvEntries {
+		if !activePaths[kv.Key] {
+			_ = rt.Manager.DeleteKV(ctx, repo.ID, kvCategoryStanza, kv.Key)
+			continue
+		}
+		var item cachedDebStanza
+		if err := json.Unmarshal([]byte(kv.Value), &item); err != nil {
+			continue
+		}
+		if item.Architecture == "all" {
+			allArchStanzas = append(allArchStanzas, item.Stanza)
+		} else {
+			byArch[item.Architecture] = append(byArch[item.Architecture], item.Stanza)
+		}
+	}
+
+	// Гарантируем наличие хотя бы binary-amd64 (и binary-all, если есть пакеты arch=all)
+	if len(byArch) == 0 {
+		byArch["amd64"] = nil
+	}
+	if len(allArchStanzas) > 0 {
+		// Добавляем arch=all пакеты в каждый бинарный индекс и отдельно в binary-all
+		for arch := range byArch {
+			byArch[arch] = append(byArch[arch], allArchStanzas...)
+		}
+		byArch["all"] = append([]string(nil), allArchStanzas...)
+	}
+
+	arches := make([]string, 0, len(byArch))
+	for arch := range byArch {
+		arches = append(arches, arch)
+	}
+	sort.Strings(arches)
+
+	var releaseEntries []releaseFileEntry
+	distPrefix := fmt.Sprintf("dists/%s", dist)
+
+	storeMeta := func(relPath, contentType string, data []byte) error {
+		fullPath := distPrefix + "/" + relPath
+		_, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
+			Path:             fullPath,
+			Kind:             "apt_metadata",
+			ContentType:      contentType,
+			Body:             bytes.NewReader(data),
+			CreatedBy:        "system:apt-indexer",
+			InternalMetadata: true,
+			SkipMIMECheck:    true,
+		})
+		if err != nil {
+			return err
+		}
+		releaseEntries = append(releaseEntries, computeReleaseEntry(relPath, data))
+		return nil
+	}
+
+	for _, arch := range arches {
+		stanzas := byArch[arch]
+		sort.Strings(stanzas)
+		var plainBuf bytes.Buffer
+		for _, s := range stanzas {
+			plainBuf.WriteString(strings.TrimRight(s, "\n"))
+			plainBuf.WriteString("\n\n")
+		}
+		plainBytes := plainBuf.Bytes()
+
+		relBase := fmt.Sprintf("%s/binary-%s/Packages", comp, arch)
+		if err := storeMeta(relBase, "text/plain; charset=utf-8", plainBytes); err != nil {
+			return err
+		}
+
+		// Packages.gz
+		var gzBuf bytes.Buffer
+		gzw := gzip.NewWriter(&gzBuf)
+		_, _ = gzw.Write(plainBytes)
+		_ = gzw.Close()
+		if err := storeMeta(relBase+".gz", "application/gzip", gzBuf.Bytes()); err != nil {
+			return err
+		}
+
+		// Packages.bz2
+		var bzBuf bytes.Buffer
+		bzw, err := bzip2.NewWriter(&bzBuf, &bzip2.WriterConfig{Level: bzip2.DefaultCompression})
+		if err != nil {
+			return fmt.Errorf("init bzip2 writer: %w", err)
+		}
+		_, _ = bzw.Write(plainBytes)
+		_ = bzw.Close()
+		if err := storeMeta(relBase+".bz2", "application/x-bzip2", bzBuf.Bytes()); err != nil {
+			return err
+		}
+	}
+
+	// Генерируем файл Release
+	releaseBytes := buildReleaseFile(repo.Name, dist, comp, arches, releaseEntries)
+	if _, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
+		Path:             distPrefix + "/Release",
+		Kind:             "apt_metadata",
+		ContentType:      "text/plain; charset=utf-8",
+		Body:             bytes.NewReader(releaseBytes),
+		CreatedBy:        "system:apt-indexer",
+		InternalMetadata: true,
+		SkipMIMECheck:    true,
+	}); err != nil {
+		return err
+	}
+
+	// GPG-подпись Release.gpg и InRelease
+	privKey, err := rt.Manager.GetGPGPrivateKey(ctx, repo)
+	if err == nil && privKey != "" {
+		sig, err := gpg.SignDetachedArmored(privKey, releaseBytes)
+		if err != nil {
+			return fmt.Errorf("sign Release.gpg: %w", err)
+		}
+		if _, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
+			Path:             distPrefix + "/Release.gpg",
+			Kind:             "apt_metadata",
+			ContentType:      "application/pgp-signature",
+			Body:             bytes.NewReader(sig),
+			CreatedBy:        "system:apt-indexer",
+			InternalMetadata: true,
+			SkipMIMECheck:    true,
+		}); err != nil {
+			return err
+		}
+
+		inRelease, err := gpg.SignCleartext(privKey, releaseBytes)
+		if err != nil {
+			return fmt.Errorf("sign InRelease: %w", err)
+		}
+		if _, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
+			Path:             distPrefix + "/InRelease",
+			Kind:             "apt_metadata",
+			ContentType:      "text/plain; charset=utf-8",
+			Body:             bytes.NewReader(inRelease),
+			CreatedBy:        "system:apt-indexer",
+			InternalMetadata: true,
+			SkipMIMECheck:    true,
+		}); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+func computeReleaseEntry(relPath string, data []byte) releaseFileEntry {
+	m5 := md5.Sum(data)
+	s1 := sha1.Sum(data)
+	s256 := sha256.Sum256(data)
+	s512 := sha512.Sum512(data)
+	return releaseFileEntry{
+		RelPath: relPath,
+		Size:    int64(len(data)),
+		MD5:     hex.EncodeToString(m5[:]),
+		SHA1:    hex.EncodeToString(s1[:]),
+		SHA256:  hex.EncodeToString(s256[:]),
+		SHA512:  hex.EncodeToString(s512[:]),
+	}
+}
+
+func buildReleaseFile(label, dist, comp string, arches []string, entries []releaseFileEntry) []byte {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Origin: Artifact Registry\n")
+	fmt.Fprintf(&b, "Label: %s\n", label)
+	fmt.Fprintf(&b, "Suite: %s\n", dist)
+	fmt.Fprintf(&b, "Codename: %s\n", dist)
+	fmt.Fprintf(&b, "Date: %s\n", time.Now().UTC().Format("Mon, 02 Jan 2006 15:04:05 UTC"))
+	fmt.Fprintf(&b, "Architectures: %s\n", strings.Join(arches, " "))
+	fmt.Fprintf(&b, "Components: %s\n", comp)
+	fmt.Fprintf(&b, "Description: Artifact Registry APT Repository (%s)\n", label)
+
+	b.WriteString("MD5Sum:\n")
+	for _, e := range entries {
+		fmt.Fprintf(&b, " %s %16d %s\n", e.MD5, e.Size, e.RelPath)
+	}
+	b.WriteString("SHA1:\n")
+	for _, e := range entries {
+		fmt.Fprintf(&b, " %s %16d %s\n", e.SHA1, e.Size, e.RelPath)
+	}
+	b.WriteString("SHA256:\n")
+	for _, e := range entries {
+		fmt.Fprintf(&b, " %s %16d %s\n", e.SHA256, e.Size, e.RelPath)
+	}
+	b.WriteString("SHA512:\n")
+	for _, e := range entries {
+		fmt.Fprintf(&b, " %s %16d %s\n", e.SHA512, e.Size, e.RelPath)
+	}
+	return []byte(b.String())
+}
+
+func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asset *repository.Asset) []repository.Snippet {
+	base := strings.TrimRight(baseURL, "/")
+	repoURL := fmt.Sprintf("%s/repository/%s", base, repo.Name)
+	dist := "stable"
+	comp := "main"
+	if repo.Config.APT != nil {
+		if repo.Config.APT.Distribution != "" {
+			dist = repo.Config.APT.Distribution
+		}
+		if repo.Config.APT.Component != "" {
+			comp = repo.Config.APT.Component
+		}
+	}
+
+	var out []repository.Snippet
+	if repo.Type == repository.TypeHosted {
+		out = append(out, repository.Snippet{
+			Title:    "Подключить APT-репозиторий (с GPG-ключом)",
+			Language: "bash",
+			Command: fmt.Sprintf(
+				"curl -fsSL %s/api/v1/repositories/%s/gpg-key | sudo gpg --dearmor -o /usr/share/keyrings/%s.gpg\n"+
+					"echo \"deb [signed-by=/usr/share/keyrings/%s.gpg] %s %s %s\" | sudo tee /etc/apt/sources.list.d/%s.list\n"+
+					"sudo apt-get update",
+				base, repo.Name, repo.Name, repo.Name, repoURL, dist, comp, repo.Name,
+			),
+		})
+		out = append(out, repository.Snippet{
+			Title:    "Загрузить .deb-пакет (curl POST)",
+			Language: "bash",
+			Command:  fmt.Sprintf("curl -u <user>:<token> -X POST --data-binary @package.deb %s/", repoURL),
+		})
+	} else {
+		out = append(out, repository.Snippet{
+			Title:    "Подключить APT Proxy",
+			Language: "bash",
+			Command:  fmt.Sprintf("echo \"deb %s %s %s\" | sudo tee /etc/apt/sources.list.d/%s.list && sudo apt-get update", repoURL, dist, comp, repo.Name),
+		})
+	}
+	if asset != nil && strings.HasSuffix(asset.Path, ".deb") {
+		if pkg, _ := asset.Attributes["apt.package"].(string); pkg != "" {
+			out = append(out, repository.Snippet{
+				Title:    "Установить пакет через apt",
+				Language: "bash",
+				Command:  fmt.Sprintf("sudo apt-get install -y %s", pkg),
+			})
+		}
+	}
+	return out
+}

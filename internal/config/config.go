@@ -19,7 +19,16 @@ type Config struct {
 	Database DatabaseConfig `koanf:"database"`
 	Storage  StorageConfig  `koanf:"storage"`
 	Security SecurityConfig `koanf:"security"`
+	Outbound OutboundConfig `koanf:"outbound"`
 	Logging  LoggingConfig  `koanf:"logging"`
+}
+
+type OutboundConfig struct {
+	Timeout           time.Duration `koanf:"timeout"`
+	DialTimeout       time.Duration `koanf:"dial_timeout"`
+	AllowPrivateCIDRs []string      `koanf:"allow_private_cidrs"`
+	AllowLoopback     bool          `koanf:"allow_loopback"`
+	UserAgent         string        `koanf:"user_agent"`
 }
 
 type ServerConfig struct {
@@ -117,6 +126,11 @@ func Default() *Config {
 			CSRFEnabled:             true,
 			AllowAnonymousByDefault: false,
 			PasswordMinLength:       8,
+		},
+		Outbound: OutboundConfig{
+			Timeout:     60 * time.Second,
+			DialTimeout: 15 * time.Second,
+			UserAgent:   "Artifact-Registry/0.2",
 		},
 		Logging: LoggingConfig{
 			Level:  "info",

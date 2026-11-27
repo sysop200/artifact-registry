@@ -109,6 +109,144 @@ export interface APITokenRecord {
   created_at: string;
 }
 
+export interface FormatInfo {
+  name: string;
+  display_name: string;
+  supported_types: string[];
+  supports_gpg: boolean;
+}
+
+export interface ProxyConfig {
+  remote_url: string;
+  content_max_age_minutes: number;
+  metadata_max_age_minutes: number;
+  negative_cache_enabled: boolean;
+  negative_cache_ttl_minutes: number;
+  auto_block: boolean;
+  blocked: boolean;
+  auth_type?: string;
+  username?: string;
+  has_password?: boolean;
+}
+
+export interface APTConfig {
+  distribution?: string;
+  component?: string;
+  flat?: boolean;
+  gpg_public_key?: string;
+  gpg_key_fingerprint?: string;
+}
+
+export interface RPMConfig {
+  repodata_depth?: number;
+  gpg_sign: boolean;
+  gpg_public_key?: string;
+  gpg_key_fingerprint?: string;
+}
+
+export interface RawConfig {
+  content_disposition?: string;
+  redirect_index?: boolean;
+}
+
+export interface RepositoryConfig {
+  write_policy?: string;
+  strict_content_type_validation: boolean;
+  raw?: RawConfig;
+  proxy?: ProxyConfig;
+  apt?: APTConfig;
+  rpm?: RPMConfig;
+}
+
+export interface ProxyStatus {
+  auto_blocked: boolean;
+  consecutive_errors: number;
+  last_error?: string;
+  blocked_until?: string;
+}
+
+export interface RepositoryRecord {
+  id: string;
+  name: string;
+  format: string;
+  type: 'hosted' | 'proxy';
+  online: boolean;
+  blob_store_id: string;
+  blob_store_name: string;
+  config: RepositoryConfig;
+  cache_token: string;
+  url: string;
+  proxy_status?: ProxyStatus;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Snippet {
+  title: string;
+  language: string;
+  command: string;
+}
+
+export interface BrowseNode {
+  id: number;
+  parent_id: number;
+  display_name: string;
+  request_path: string;
+  is_leaf: boolean;
+  component_id?: string;
+  asset_id?: string;
+  package_url?: string;
+}
+
+export interface Checksums {
+  md5: string;
+  sha1: string;
+  sha256: string;
+  sha512: string;
+}
+
+export interface AssetRecord {
+  id: string;
+  repository_id: string;
+  repository_name?: string;
+  format?: string;
+  component_id?: string;
+  path: string;
+  kind: string;
+  blob_size: number;
+  content_type?: string;
+  checksums?: Checksums;
+  attributes: Record<string, unknown>;
+  download_url?: string;
+  last_downloaded?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ComponentSearchItem {
+  id: string;
+  repository_id: string;
+  repository_name: string;
+  format: string;
+  namespace: string;
+  name: string;
+  version: string;
+  prerelease: boolean;
+  attributes: Record<string, unknown>;
+  assets: AssetRecord[];
+  last_modified: string;
+}
+
+export interface ComponentSearchResult {
+  items: ComponentSearchItem[];
+  continuation_token?: string;
+}
+
+export interface AssetSearchResult {
+  items: AssetRecord[];
+  continuation_token?: string;
+}
+
 function getCSRFCookie(): string {
   const match = document.cookie.match(/(?:^|;\s*)AR_CSRF=([^;]*)/);
   return match ? decodeURIComponent(match[1]) : '';
@@ -127,7 +265,7 @@ export class ApiError extends Error {
 async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   const method = (init.method ?? 'GET').toUpperCase();
   const headers = new Headers(init.headers);
-  if (init.body && !headers.has('Content-Type')) {
+  if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method)) {
@@ -281,4 +419,90 @@ export const api = {
       body: JSON.stringify({ frozen, reason }),
     }),
   getSystemInfo: () => request<Record<string, unknown>>('/api/v1/system/info'),
+
+  // Repositories, Browse, Search, Upload (Фаза 2)
+  listFormats: () => request<FormatInfo[]>('/api/v1/formats'),
+  listRepositories: () => request<RepositoryRecord[]>('/api/v1/repositories'),
+  getRepository: (name: string) =>
+    request<{ repository: RepositoryRecord; snippets: Snippet[] }>(
+      `/api/v1/repositories/${encodeURIComponent(name)}`
+    ),
+  createRepository: (payload: {
+    name: string;
+    format: string;
+    type: 'hosted' | 'proxy';
+    online?: boolean;
+    blob_store_name: string;
+    config: RepositoryConfig;
+    proxy_password?: string;
+    gpg_private_key?: string;
+    gpg_passphrase?: string;
+  }) =>
+    request<RepositoryRecord>('/api/v1/repositories', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateRepository: (
+    name: string,
+    payload: {
+      online?: boolean;
+      config: RepositoryConfig;
+      proxy_password?: string;
+      gpg_private_key?: string;
+      gpg_passphrase?: string;
+    }
+  ) =>
+    request<RepositoryRecord>(`/api/v1/repositories/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteRepository: (name: string) =>
+    request<void>(`/api/v1/repositories/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  invalidateCache: (name: string) =>
+    request<RepositoryRecord>(`/api/v1/repositories/${encodeURIComponent(name)}/invalidate-cache`, {
+      method: 'POST',
+    }),
+  rebuildIndex: (name: string) =>
+    request<{ ok: boolean }>(`/api/v1/repositories/${encodeURIComponent(name)}/rebuild-index`, {
+      method: 'POST',
+    }),
+  browseRepository: (name: string, path = '') => {
+    const qs = path ? `?path=${encodeURIComponent(path)}` : '';
+    return request<BrowseNode[]>(`/api/v1/repositories/${encodeURIComponent(name)}/browse${qs}`);
+  },
+  getAsset: (id: string) =>
+    request<{ asset: AssetRecord; snippets: Snippet[] }>(`/api/v1/assets/${encodeURIComponent(id)}`),
+  deleteAsset: (id: string) =>
+    request<void>(`/api/v1/assets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  deleteComponent: (id: string) =>
+    request<void>(`/api/v1/components/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  uploadComponent: (
+    repository: string,
+    file: File,
+    opts?: { directory?: string; path?: string }
+  ) => {
+    const fd = new FormData();
+    fd.append('repository', repository);
+    fd.append('file', file);
+    if (opts?.directory) fd.append('directory', opts.directory);
+    if (opts?.path) fd.append('path', opts.path);
+    return request<AssetRecord>(`/api/v1/components?repository=${encodeURIComponent(repository)}`, {
+      method: 'POST',
+      body: fd,
+    });
+  },
+  searchComponents: (params: Record<string, string>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) qs.set(k, v);
+    });
+    return request<ComponentSearchResult>(`/api/v1/search?${qs.toString()}`);
+  },
+  searchAssets: (params: Record<string, string>) => {
+    const qs = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v) qs.set(k, v);
+    });
+    return request<AssetSearchResult>(`/api/v1/search/assets?${qs.toString()}`);
+  },
 };
