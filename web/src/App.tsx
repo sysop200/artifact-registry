@@ -7,6 +7,16 @@ import { LoginPage, OnboardingPage } from './features/auth/AuthPages';
 import { WelcomePage } from './features/welcome/WelcomePage';
 import { BlobStoresPage } from './features/admin/BlobStoresPage';
 import { RepositoriesPage } from './features/admin/RepositoriesPage';
+import { CleanupPoliciesPage, ContentSelectorsPage, RoutingRulesPage } from './features/admin/PoliciesPages';
+import {
+  AuditLogPage,
+  EmailSMTPPage,
+  HTTPProxyPage,
+  SSLCertificatesPage,
+  SupportLogsPage,
+  TasksPage,
+  WebhooksPage,
+} from './features/admin/OperationsPages';
 import { BrowsePage } from './features/browse/BrowsePage';
 import { SearchPage } from './features/search/SearchPage';
 import { UploadPage } from './features/upload/UploadPage';
@@ -79,10 +89,20 @@ export function App() {
 
           <Route path="/admin/repositories" element={<RepositoriesPage />} />
           <Route path="/admin/blobstores" element={<BlobStoresPage />} />
+          <Route path="/admin/cleanup-policies" element={<CleanupPoliciesPage />} />
+          <Route path="/admin/routing-rules" element={<RoutingRulesPage />} />
+          <Route path="/admin/content-selectors" element={<ContentSelectorsPage />} />
           <Route path="/admin/security/users" element={<UsersPage />} />
           <Route path="/admin/security/roles" element={<RolesPage />} />
           <Route path="/admin/security/privileges" element={<PrivilegesPage />} />
           <Route path="/admin/security/anonymous" element={<AnonymousPage />} />
+          <Route path="/admin/security/ssl-certificates" element={<SSLCertificatesPage />} />
+          <Route path="/admin/security/audit" element={<AuditLogPage />} />
+          <Route path="/admin/system/tasks" element={<TasksPage />} />
+          <Route path="/admin/system/http" element={<HTTPProxyPage />} />
+          <Route path="/admin/system/email" element={<EmailSMTPPage />} />
+          <Route path="/admin/system/webhooks" element={<WebhooksPage />} />
+          <Route path="/admin/support/logs" element={<SupportLogsPage />} />
           <Route path="/admin/system/api" element={<ApiDocsPage />} />
           <Route path="/admin/system/read-only" element={<ReadOnlyPage />} />
 

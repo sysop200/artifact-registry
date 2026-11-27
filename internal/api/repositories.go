@@ -38,9 +38,13 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 	}
 
 	// Протокольный HTTP Bridge: /repository/{repoName} и /repository/{repoName}/{path...}
+	var routingChecker repository.RoutingChecker
+	if s.ops != nil && s.ops.Routing != nil {
+		routingChecker = s.ops.Routing
+	}
 	bridge := repository.NewHTTPBridge(s.repoRT, s.db, func(req *http.Request) *security.Principal {
 		return PrincipalFromContext(req.Context())
-	})
+	}, routingChecker)
 	r.Handle("/repository/{repoName}", bridge)
 	r.Handle("/repository/{repoName}/*", bridge)
 

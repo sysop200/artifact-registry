@@ -135,6 +135,7 @@ type CreateRepositoryRequest struct {
 	Type          string           `json:"type"`
 	Online        *bool            `json:"online,omitempty"`
 	BlobStoreName string           `json:"blob_store_name,omitempty"`
+	RoutingRuleID *uuid.UUID       `json:"routing_rule_id,omitempty"`
 	Config        RepositoryConfig `json:"config,omitempty"`
 	ProxyPassword string           `json:"proxy_password,omitempty"`
 	GPGPrivateKey string           `json:"gpg_private_key,omitempty"`
@@ -144,6 +145,8 @@ type CreateRepositoryRequest struct {
 // UpdateRepositoryRequest — обновление настроек существующего репозитория.
 type UpdateRepositoryRequest struct {
 	Online        *bool            `json:"online,omitempty"`
+	RoutingRuleID *uuid.UUID       `json:"routing_rule_id,omitempty"`
+	ClearRouting  bool             `json:"clear_routing_rule,omitempty"`
 	Config        RepositoryConfig `json:"config,omitempty"`
 	ProxyPassword *string          `json:"proxy_password,omitempty"`
 	GPGPrivateKey *string          `json:"gpg_private_key,omitempty"`

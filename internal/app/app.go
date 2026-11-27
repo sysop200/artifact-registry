@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -13,38 +14,53 @@ import (
 	"artifact-registry/internal/api"
 	"artifact-registry/internal/blobstore"
 	filebs "artifact-registry/internal/blobstore/file"
+	"artifact-registry/internal/cleanup"
 	"artifact-registry/internal/config"
 	"artifact-registry/internal/database"
+	"artifact-registry/internal/email"
 	"artifact-registry/internal/events"
 	"artifact-registry/internal/formats"
 	"artifact-registry/internal/formats/oci"
 	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/repository"
+	"artifact-registry/internal/repository/routing"
+	"artifact-registry/internal/scheduler"
 	"artifact-registry/internal/search"
 	"artifact-registry/internal/security"
+	"artifact-registry/internal/selector"
+	"artifact-registry/internal/ssl"
+	"artifact-registry/internal/support"
+	"artifact-registry/internal/webhook"
 
 	"github.com/google/uuid"
 )
 
 // Application — корневой контейнер зависимостей и жизненного цикла Artifact Registry.
 type Application struct {
-	Config    *config.Config
-	Logger    *slog.Logger
-	Lifecycle *LifecycleManager
-	DB        *database.DB
-	SecretBox *security.SecretBox
-	BlobMgr   *blobstore.Manager
-	Bus       *events.Bus
+	Config       *config.Config
+	Logger       *slog.Logger
+	LogHub       *support.LogHub
+	Lifecycle    *LifecycleManager
+	DB           *database.DB
+	SecretBox    *security.SecretBox
+	BlobMgr      *blobstore.Manager
+	Bus          *events.Bus
 	Security     *security.Service
 	RepoRT       *repository.PluginRuntime
 	OCIListeners *oci.ListenerManager
 	SearchSvc    *search.Service
+	Ops          *api.OperationsServices
 	Server       *api.Server
 
 	metricsCancel context.CancelFunc
 }
 
 func NewLogger(cfg config.LoggingConfig) *slog.Logger {
+	l, _ := newLoggerWithHub(cfg)
+	return l
+}
+
+func newLoggerWithHub(cfg config.LoggingConfig) (*slog.Logger, *support.LogHub) {
 	var level slog.Level
 	switch strings.ToLower(cfg.Level) {
 	case "debug":
@@ -57,6 +73,8 @@ func NewLogger(cfg config.LoggingConfig) *slog.Logger {
 		level = slog.LevelInfo
 	}
 
+	hub := support.NewLogHub(level, 1000)
+
 	out := os.Stdout
 	if cfg.File != "" {
 		_ = os.MkdirAll(filepath.Dir(cfg.File), 0o750)
@@ -65,19 +83,23 @@ func NewLogger(cfg config.LoggingConfig) *slog.Logger {
 		}
 	}
 
-	opts := &slog.HandlerOptions{Level: level}
+	opts := &slog.HandlerOptions{Level: hub.LevelVar()}
+	var base slog.Handler
 	if strings.EqualFold(cfg.Format, "json") {
-		return slog.New(slog.NewJSONHandler(out, opts))
+		base = slog.NewJSONHandler(out, opts)
+	} else {
+		base = slog.NewTextHandler(out, opts)
 	}
-	return slog.New(slog.NewTextHandler(out, opts))
+	return slog.New(support.NewTeeHandler(base, hub)), hub
 }
 
 func New(cfg *config.Config, spaFS fs.FS) *Application {
-	logger := NewLogger(cfg.Logging)
+	logger, logHub := newLoggerWithHub(cfg.Logging)
 	lm := NewLifecycleManager(logger)
 	a := &Application{
 		Config:    cfg,
 		Logger:    logger,
+		LogHub:    logHub,
 		Lifecycle: lm,
 	}
 
@@ -194,6 +216,7 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 		Phase: PhaseEventBus,
 		Start: func(_ context.Context) error {
 			a.Bus = events.NewBus()
+			a.LogHub.SetBus(a.Bus)
 			return nil
 		},
 		Stop: func(_ context.Context) error {
@@ -292,12 +315,73 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 		},
 	})
 
+	// Фаза 8: Policies, SSL TrustStore, Outbound Proxy, SMTP, Webhooks & Cron Scheduler
+	lm.Register(Component{
+		Name:  "scheduler-and-operations",
+		Phase: PhaseScheduler,
+		Start: func(ctx context.Context) error {
+			routingSvc := routing.NewService(a.DB)
+			if err := routingSvc.LoadAll(ctx); err != nil {
+				return fmt.Errorf("load routing rules: %w", err)
+			}
+			selectorSvc := selector.NewService(a.DB)
+			cleanupSvc := cleanup.NewService(a.DB, a.RepoRT)
+			sslSvc := ssl.NewService(a.DB, a.RepoRT.HTTPClient)
+			_ = sslSvc.ReloadTrustStore(ctx)
+
+			// Загружаем сохранённый Outbound HTTP Proxy
+			var proxyRaw []byte
+			if err := a.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'http_proxy'`).Scan(&proxyRaw); err == nil {
+				var ps httpclient.ProxySettings
+				if json.Unmarshal(proxyRaw, &ps) == nil {
+					a.RepoRT.HTTPClient.SetProxyConfig(ps)
+				}
+			}
+
+			emailSvc := email.NewService(a.DB, a.Security, sslSvc)
+			whSvc := webhook.NewService(a.DB, a.Security, a.Bus, a.RepoRT.HTTPClient, logger)
+			if err := whSvc.LoadAll(ctx); err != nil {
+				return fmt.Errorf("load webhooks: %w", err)
+			}
+
+			sched := scheduler.New(a.DB, a.Bus, cfg.Storage.DataDir, logger)
+			scheduler.RegisterBuiltinTasksV1(sched, a.DB, a.BlobMgr, a.RepoRT, a.SearchSvc, cleanupSvc, cfg.Storage.DataDir)
+			if err := sched.Start(ctx); err != nil {
+				whSvc.Close()
+				return fmt.Errorf("start scheduler: %w", err)
+			}
+
+			a.Ops = &api.OperationsServices{
+				Selector:  selectorSvc,
+				Routing:   routingSvc,
+				Cleanup:   cleanupSvc,
+				Scheduler: sched,
+				SSL:       sslSvc,
+				Email:     emailSvc,
+				Webhook:   whSvc,
+				LogHub:    a.LogHub,
+			}
+			return nil
+		},
+		Stop: func(ctx context.Context) error {
+			if a.Ops != nil {
+				if a.Ops.Scheduler != nil {
+					_ = a.Ops.Scheduler.Stop(ctx)
+				}
+				if a.Ops.Webhook != nil {
+					a.Ops.Webhook.Close()
+				}
+			}
+			return nil
+		},
+	})
+
 	// Фаза 9: HTTP/TLS Server + OpenAPI 3.1 + Embedded SPA
 	lm.Register(Component{
 		Name:  "http-server",
 		Phase: PhaseHTTP,
 		Start: func(_ context.Context) error {
-			a.Server = api.NewServer(cfg, a.DB, a.BlobMgr, a.Security, a.Bus, a.RepoRT, a.SearchSvc, lm, spaFS, logger)
+			a.Server = api.NewServer(cfg, a.DB, a.BlobMgr, a.Security, a.Bus, a.RepoRT, a.SearchSvc, a.Ops, lm, spaFS, logger)
 			return a.Server.Start()
 		},
 		Stop: func(ctx context.Context) error {

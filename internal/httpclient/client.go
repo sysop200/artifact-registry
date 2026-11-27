@@ -2,12 +2,16 @@ package httpclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -36,12 +40,24 @@ type Options struct {
 	AllowLoopback     bool
 }
 
-// Client оборачивает http.Client с защитой от SSRF (на уровне DialContext) и единым User-Agent.
+// ProxySettings задаёт настройки корпоративного исходящего HTTP/HTTPS прокси (ТЗ §4.7).
+type ProxySettings struct {
+	Enabled       bool     `json:"enabled"`
+	HTTPProxyURL  string   `json:"http_proxy_url,omitempty"`
+	HTTPSProxyURL string   `json:"https_proxy_url,omitempty"`
+	NonProxyHosts []string `json:"non_proxy_hosts,omitempty"`
+	TimeoutSec    int      `json:"timeout_sec,omitempty"`
+}
+
+// Client оборачивает http.Client с защитой от SSRF (на уровне DialContext), кастомным SSL TrustStore и Outbound Proxy.
 type Client struct {
+	mu         sync.RWMutex
 	httpClient *http.Client
+	transport  *http.Transport
 	userAgent  string
 	allowed    []netip.Prefix
 	allowLoop  bool
+	proxyCfg   ProxySettings
 }
 
 // New создаёт централизованный outbound HTTP-клиент с Anti-SSRF.
@@ -89,7 +105,7 @@ func New(opts Options) (*Client, error) {
 	}
 
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 c.resolveProxy,
 		DialContext:           c.safeDialContext(dialer),
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
@@ -98,6 +114,7 @@ func New(opts Options) (*Client, error) {
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 2 * time.Second,
 	}
+	c.transport = transport
 
 	c.httpClient = &http.Client{
 		Timeout:   opts.Timeout,
@@ -122,7 +139,60 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", c.userAgent)
 	}
-	return c.httpClient.Do(req)
+	c.mu.RLock()
+	hc := c.httpClient
+	c.mu.RUnlock()
+	return hc.Do(req)
+}
+
+// SetRootCAs горячо обновляет SSL TrustStore для всех исходящих HTTPS-соединений.
+func (c *Client) SetRootCAs(pool *x509.CertPool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.transport.TLSClientConfig == nil {
+		c.transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
+	}
+	c.transport.TLSClientConfig.RootCAs = pool
+	c.transport.CloseIdleConnections()
+}
+
+// SetProxyConfig обновляет настройки исходящего корпоративного HTTP/HTTPS-прокси на лету.
+func (c *Client) SetProxyConfig(cfg ProxySettings) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.proxyCfg = cfg
+	if cfg.TimeoutSec > 0 {
+		c.httpClient.Timeout = time.Duration(cfg.TimeoutSec) * time.Second
+	}
+	c.transport.CloseIdleConnections()
+}
+
+func (c *Client) resolveProxy(req *http.Request) (*url.URL, error) {
+	c.mu.RLock()
+	cfg := c.proxyCfg
+	c.mu.RUnlock()
+
+	if !cfg.Enabled {
+		return http.ProxyFromEnvironment(req)
+	}
+	host := strings.ToLower(req.URL.Hostname())
+	for _, nph := range cfg.NonProxyHosts {
+		nph = strings.ToLower(strings.TrimSpace(nph))
+		if nph == "" {
+			continue
+		}
+		if nph == host || (strings.HasPrefix(nph, "*.") && strings.HasSuffix(host, nph[1:])) || strings.HasSuffix(host, "."+nph) {
+			return nil, nil
+		}
+	}
+	raw := cfg.HTTPProxyURL
+	if strings.EqualFold(req.URL.Scheme, "https") && cfg.HTTPSProxyURL != "" {
+		raw = cfg.HTTPSProxyURL
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	return url.Parse(strings.TrimSpace(raw))
 }
 
 // ValidateIP проверяет, разрешено ли соединение с данным IP по политике Anti-SSRF.

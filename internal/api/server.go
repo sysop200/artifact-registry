@@ -27,7 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-const AppVersion = "0.3.0-phase3"
+const AppVersion = "1.0.0"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -43,6 +43,7 @@ type Server struct {
 	bus        *events.Bus
 	repoRT     *repository.PluginRuntime
 	searchSvc  *search.Service
+	ops        *OperationsServices
 	readiness  ReadinessChecker
 	spaFS      fs.FS
 	logger     *slog.Logger
@@ -59,6 +60,7 @@ func NewServer(
 	bus *events.Bus,
 	repoRT *repository.PluginRuntime,
 	searchSvc *search.Service,
+	ops *OperationsServices,
 	readiness ReadinessChecker,
 	spaFS fs.FS,
 	logger *slog.Logger,
@@ -71,6 +73,7 @@ func NewServer(
 		bus:       bus,
 		repoRT:    repoRT,
 		searchSvc: searchSvc,
+		ops:       ops,
 		readiness: readiness,
 		spaFS:     spaFS,
 		logger:    logger,
@@ -151,6 +154,7 @@ func (s *Server) buildRouter() {
 	s.registerAuthRoutes(api)
 	s.registerBlobStoreRoutes(api)
 	s.registerRepositoryRoutes(api, r)
+	s.registerOperationsRoutes(api, r)
 	s.registerSecurityRoutes(api)
 	s.registerSystemRoutes(api)
 

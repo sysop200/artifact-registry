@@ -255,6 +255,132 @@ export interface AssetSearchResult {
   continuation_token?: string;
 }
 
+export interface ContentSelectorRecord {
+  id: string;
+  name: string;
+  description: string;
+  expression: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface RoutingRuleRecord {
+  id: string;
+  name: string;
+  description: string;
+  mode: 'ALLOW' | 'BLOCK';
+  matchers: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface CleanupCriteria {
+  last_blob_updated_days?: number;
+  last_downloaded_days?: number;
+  release_type?: string;
+  asset_regex?: string;
+  retain_last_n?: number;
+}
+
+export interface CleanupPolicyRecord {
+  id: string;
+  name: string;
+  notes: string;
+  format: string;
+  criteria: CleanupCriteria;
+  repositories: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TaskTypeInfo {
+  type: string;
+  display_name: string;
+  description: string;
+}
+
+export interface ScheduledTaskRecord {
+  id: string;
+  name: string;
+  type: string;
+  enabled: boolean;
+  schedule_type: string;
+  schedule_expr: string;
+  properties: Record<string, unknown>;
+  last_run_at?: string;
+  last_status: string;
+  next_run_at?: string;
+  running: boolean;
+}
+
+export interface TaskExecutionRecord {
+  id: string;
+  task_id: string;
+  status: string;
+  started_at: string;
+  finished_at?: string;
+  message: string;
+}
+
+export interface SSLCertificateRecord {
+  id: string;
+  fingerprint_sha256: string;
+  subject: string;
+  issuer: string;
+  not_before?: string;
+  not_after?: string;
+  pem: string;
+  created_at: string;
+}
+
+export interface AuditLogRecord {
+  id: number;
+  occurred_at: string;
+  actor_username: string;
+  actor_ip?: string;
+  domain: string;
+  action: string;
+  target: string;
+  outcome: string;
+  details?: Record<string, unknown>;
+}
+
+export interface HTTPProxySettings {
+  enabled: boolean;
+  http_proxy_url?: string;
+  https_proxy_url?: string;
+  non_proxy_hosts?: string[];
+  timeout_sec?: number;
+}
+
+export interface SMTPSettings {
+  enabled: boolean;
+  host: string;
+  port: number;
+  username?: string;
+  has_password?: boolean;
+  from_address: string;
+  subject_prefix?: string;
+  tls_mode: string;
+}
+
+export interface WebhookRecord {
+  id: string;
+  name: string;
+  url: string;
+  has_secret: boolean;
+  events: string[];
+  enabled: boolean;
+  created_at: string;
+}
+
+export interface SystemLogEntry {
+  time: string;
+  level: string;
+  message: string;
+  attrs?: Record<string, unknown>;
+}
+
 function getCSRFCookie(): string {
   const match = document.cookie.match(/(?:^|;\s*)AR_CSRF=([^;]*)/);
   return match ? decodeURIComponent(match[1]) : '';
@@ -513,4 +639,95 @@ export const api = {
     });
     return request<AssetSearchResult>(`/api/v1/search/assets?${qs.toString()}`);
   },
+
+  // Фаза 4: Policies, Scheduler, Operations
+  listSelectors: () => request<ContentSelectorRecord[]>('/api/v1/content-selectors'),
+  createSelector: (payload: { name: string; description?: string; expression: string }) =>
+    request<ContentSelectorRecord>('/api/v1/content-selectors', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSelector: (name: string) =>
+    request<void>(`/api/v1/content-selectors/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  previewSelector: (payload: { expression: string; repository?: string }) =>
+    request<{ compiled_sql: string; total_count: number; items: Array<{ asset_id: string; repository_name: string; format: string; path: string; component_name?: string; version?: string; blob_size: number }> }>(
+      '/api/v1/content-selectors/preview',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+
+  listRoutingRules: () => request<RoutingRuleRecord[]>('/api/v1/routing-rules'),
+  createRoutingRule: (payload: { name: string; description?: string; mode: 'ALLOW' | 'BLOCK'; matchers: string[] }) =>
+    request<RoutingRuleRecord>('/api/v1/routing-rules', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteRoutingRule: (name: string) =>
+    request<void>(`/api/v1/routing-rules/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  previewRoutingRule: (payload: { mode: 'ALLOW' | 'BLOCK'; matchers: string[]; path: string }) =>
+    request<{ allowed: boolean; matched_pattern?: string }>('/api/v1/routing-rules/preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  listCleanupPolicies: () => request<CleanupPolicyRecord[]>('/api/v1/cleanup-policies'),
+  createCleanupPolicy: (payload: { name: string; notes?: string; format: string; criteria: CleanupCriteria; repositories: string[] }) =>
+    request<CleanupPolicyRecord>('/api/v1/cleanup-policies', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteCleanupPolicy: (name: string) =>
+    request<void>(`/api/v1/cleanup-policies/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  previewCleanup: (payload: { repository: string; criteria: CleanupCriteria }) =>
+    request<{ total_assets: number; reclaimable_bytes: number; items: Array<{ asset_id: string; path: string; component_name?: string; version?: string; blob_size: number; reason: string }> }>(
+      '/api/v1/cleanup-policies/preview',
+      { method: 'POST', body: JSON.stringify(payload) }
+    ),
+  downloadCleanupCSV: async (payload: { repository: string; criteria: CleanupCriteria }) => {
+    const csrf = getCSRFCookie();
+    const res = await fetch('/api/v1/cleanup-policies/dry-run', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+      },
+      credentials: 'same-origin',
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new ApiError(res.status, await res.text());
+    return res.blob();
+  },
+
+  listTaskTypes: () => request<TaskTypeInfo[]>('/api/v1/tasks/types'),
+  listTasks: () => request<ScheduledTaskRecord[]>('/api/v1/tasks'),
+  createTask: (payload: { name: string; type: string; enabled: boolean; schedule_type: string; schedule_expr?: string; properties?: Record<string, unknown> }) =>
+    request<ScheduledTaskRecord>('/api/v1/tasks', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteTask: (id: string) => request<void>(`/api/v1/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  runTask: (id: string) => request<TaskExecutionRecord>(`/api/v1/tasks/${encodeURIComponent(id)}/run`, { method: 'POST' }),
+  stopTask: (id: string) => request<{ stopped: boolean }>(`/api/v1/tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
+  listTaskExecutions: (id: string) => request<TaskExecutionRecord[]>(`/api/v1/tasks/${encodeURIComponent(id)}/executions`),
+  getTaskLogs: (id: string) => request<{ log: string }>(`/api/v1/tasks/${encodeURIComponent(id)}/logs`),
+
+  listSSLCerts: () => request<SSLCertificateRecord[]>('/api/v1/security/ssl-certificates'),
+  addSSLCert: (payload: { pem?: string; host_port?: string }) =>
+    request<SSLCertificateRecord>('/api/v1/security/ssl-certificates', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteSSLCert: (id: string) => request<void>(`/api/v1/security/ssl-certificates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  listAuditLogs: (params?: { domain?: string; actor?: string; limit?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.domain) qs.set('domain', params.domain);
+    if (params?.actor) qs.set('actor', params.actor);
+    if (params?.limit) qs.set('limit', params.limit);
+    return request<AuditLogRecord[]>(`/api/v1/security/audit?${qs.toString()}`);
+  },
+
+  getHTTPProxy: () => request<HTTPProxySettings>('/api/v1/system/http'),
+  saveHTTPProxy: (payload: HTTPProxySettings) =>
+    request<HTTPProxySettings>('/api/v1/system/http', { method: 'PUT', body: JSON.stringify(payload) }),
+
+  getSMTP: () => request<SMTPSettings>('/api/v1/system/email'),
+  saveSMTP: (payload: SMTPSettings & { password?: string }) =>
+    request<SMTPSettings>('/api/v1/system/email', { method: 'PUT', body: JSON.stringify(payload) }),
+  testSMTP: (to: string) =>
+    request<{ ok: boolean }>('/api/v1/system/email/test', { method: 'POST', body: JSON.stringify({ to }) }),
+
+  listWebhooks: () => request<WebhookRecord[]>('/api/v1/system/webhooks'),
+  createWebhook: (payload: { name: string; url: string; secret?: string; events: string[]; enabled: boolean }) =>
+    request<WebhookRecord>('/api/v1/system/webhooks', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteWebhook: (id: string) => request<void>(`/api/v1/system/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
+  getLogLevel: () => request<{ level: string }>('/api/v1/system/logging'),
+  setLogLevel: (level: string) =>
+    request<{ level: string }>('/api/v1/system/logging', { method: 'PUT', body: JSON.stringify({ level }) }),
+  getLogs: (limit = 200) => request<SystemLogEntry[]>(`/api/v1/system/logs?limit=${limit}`),
 };

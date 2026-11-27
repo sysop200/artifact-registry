@@ -51,7 +51,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         </div>
         <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--ar-surface)] border border-[var(--ar-border)]">
           <Activity className="w-3.5 h-3.5 text-[var(--ar-success)]" />
-          <span>Состояние: Активен (Фаза 3 — Все 6 форматов v1)</span>
+          <span>Состояние: Активен (Релиз v1.0.0)</span>
         </span>
       </div>
 

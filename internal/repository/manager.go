@@ -305,10 +305,10 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 	var repo Repository
 	var outCfg []byte
 	err = m.db.Pool.QueryRow(ctx, `
-		INSERT INTO repositories (name, format, type, online, blob_store_id, config, cache_token, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+		INSERT INTO repositories (name, format, type, online, blob_store_id, routing_rule_id, config, cache_token, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW(), NOW())
 		RETURNING id, name, format, type, online, blob_store_id, routing_rule_id, config, cache_token, created_at, updated_at
-	`, req.Name, req.Format, req.Type, online, bs.ID(), cfgJSON, cacheToken).Scan(
+	`, req.Name, req.Format, req.Type, online, bs.ID(), req.RoutingRuleID, cfgJSON, cacheToken).Scan(
 		&repo.ID, &repo.Name, &repo.Format, &repo.Type, &repo.Online,
 		&repo.BlobStoreID, &repo.RoutingRuleID, &outCfg, &repo.CacheToken, &repo.CreatedAt, &repo.UpdatedAt,
 	)
@@ -482,16 +482,22 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 	if req.Online != nil {
 		online = *req.Online
 	}
+	routingID := existing.RoutingRuleID
+	if req.ClearRouting {
+		routingID = nil
+	} else if req.RoutingRuleID != nil {
+		routingID = req.RoutingRuleID
+	}
 	cfgJSON, _ := json.Marshal(cfg)
 
 	var updated Repository
 	var outCfg []byte
 	err = m.db.Pool.QueryRow(ctx, `
 		UPDATE repositories
-		SET online = $2, config = $3, updated_at = NOW()
+		SET online = $2, routing_rule_id = $3, config = $4, updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, name, format, type, online, blob_store_id, routing_rule_id, config, cache_token, created_at, updated_at
-	`, existing.ID, online, cfgJSON).Scan(
+	`, existing.ID, online, routingID, cfgJSON).Scan(
 		&updated.ID, &updated.Name, &updated.Format, &updated.Type, &updated.Online,
 		&updated.BlobStoreID, &updated.RoutingRuleID, &outCfg, &updated.CacheToken, &updated.CreatedAt, &updated.UpdatedAt,
 	)

@@ -1,0 +1,180 @@
+package email
+
+import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"fmt"
+	"net"
+	"net/smtp"
+	"strings"
+	"time"
+
+	"artifact-registry/internal/database"
+	"artifact-registry/internal/security"
+	"artifact-registry/internal/ssl"
+
+	"github.com/google/uuid"
+)
+
+const settingsKey = "smtp"
+
+// Settings — настройки SMTP-сервера (пароль шифруется в таблице secrets).
+type Settings struct {
+	Enabled          bool   `json:"enabled"`
+	Host             string `json:"host"`
+	Port             int    `json:"port"`
+	Username         string `json:"username,omitempty"`
+	PasswordSecretID string `json:"password_secret_id,omitempty"`
+	HasPassword      bool   `json:"has_password,omitempty"`
+	FromAddress      string `json:"from_address"`
+	SubjectPrefix    string `json:"subject_prefix,omitempty"`
+	TLSMode          string `json:"tls_mode"` // none | starttls | tls
+}
+
+type Service struct {
+	db    *database.DB
+	sec   *security.Service
+	trust *ssl.Service
+}
+
+func NewService(db *database.DB, sec *security.Service, trust *ssl.Service) *Service {
+	return &Service{db: db, sec: sec, trust: trust}
+}
+
+func (s *Service) GetSettings(ctx context.Context) (*Settings, error) {
+	var raw []byte
+	err := s.db.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = $1`, settingsKey).Scan(&raw)
+	if err != nil {
+		return &Settings{Port: 587, TLSMode: "starttls", FromAddress: "artifact-registry@localhost"}, nil
+	}
+	var st Settings
+	_ = json.Unmarshal(raw, &st)
+	if st.Port == 0 {
+		st.Port = 587
+	}
+	if st.TLSMode == "" {
+		st.TLSMode = "starttls"
+	}
+	st.HasPassword = st.PasswordSecretID != ""
+	return &st, nil
+}
+
+func (s *Service) SaveSettings(ctx context.Context, st Settings, newPassword string) (*Settings, error) {
+	if err := s.db.Freeze.CheckWritable(); err != nil {
+		return nil, err
+	}
+	existing, _ := s.GetSettings(ctx)
+	if st.PasswordSecretID == "" && existing != nil {
+		st.PasswordSecretID = existing.PasswordSecretID
+	}
+	if newPassword != "" {
+		if st.PasswordSecretID != "" {
+			if sid, err := uuid.Parse(st.PasswordSecretID); err == nil {
+				_ = s.sec.UpdateSecret(ctx, sid, []byte(newPassword))
+			}
+		} else {
+			sid, err := s.sec.StoreSecret(ctx, "smtp-password", []byte(newPassword))
+			if err != nil {
+				return nil, err
+			}
+			st.PasswordSecretID = sid.String()
+		}
+	}
+	st.HasPassword = st.PasswordSecretID != ""
+	raw, _ := json.Marshal(st)
+	_, err := s.db.Pool.Exec(ctx, `
+		INSERT INTO system_settings (key, value, updated_at) VALUES ($1, $2, NOW())
+		ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+	`, settingsKey, raw)
+	return &st, err
+}
+
+// Send отправляет письмо через настроенный SMTP-сервер (поддержка none, STARTTLS, implicit TLS и Custom TrustStore).
+func (s *Service) Send(ctx context.Context, to, subject, body string) error {
+	st, err := s.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(st.Host) == "" {
+		return fmt.Errorf("SMTP-сервер не настроен")
+	}
+	addr := fmt.Sprintf("%s:%d", st.Host, st.Port)
+
+	tlsCfg := &tls.Config{ServerName: st.Host, MinVersion: tls.VersionTLS12}
+	if s.trust != nil {
+		if pool, err := s.trust.BuildCertPool(ctx); err == nil {
+			tlsCfg.RootCAs = pool
+		}
+	}
+
+	var client *smtp.Client
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	if strings.EqualFold(st.TLSMode, "tls") {
+		conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+		if err != nil {
+			return fmt.Errorf("SMTP TLS dial: %w", err)
+		}
+		client, err = smtp.NewClient(conn, st.Host)
+		if err != nil {
+			return err
+		}
+	} else {
+		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		if err != nil {
+			return fmt.Errorf("SMTP dial: %w", err)
+		}
+		client, err = smtp.NewClient(conn, st.Host)
+		if err != nil {
+			return err
+		}
+		if strings.EqualFold(st.TLSMode, "starttls") {
+			if ok, _ := client.Extension("STARTTLS"); ok {
+				if err := client.StartTLS(tlsCfg); err != nil {
+					_ = client.Close()
+					return fmt.Errorf("SMTP STARTTLS: %w", err)
+				}
+			}
+		}
+	}
+	defer func() { _ = client.Close() }()
+
+	if st.Username != "" && st.PasswordSecretID != "" {
+		if sid, err := uuid.Parse(st.PasswordSecretID); err == nil {
+			if pass, err := s.sec.GetSecret(ctx, sid); err == nil {
+				auth := smtp.PlainAuth("", st.Username, string(pass), st.Host)
+				if err := client.Auth(auth); err != nil {
+					return fmt.Errorf("SMTP auth: %w", err)
+				}
+			}
+		}
+	}
+
+	from := st.FromAddress
+	if from == "" {
+		from = "artifact-registry@localhost"
+	}
+	if err := client.Mail(from); err != nil {
+		return err
+	}
+	if err := client.Rcpt(to); err != nil {
+		return err
+	}
+	wc, err := client.Data()
+	if err != nil {
+		return err
+	}
+	fullSubj := subject
+	if st.SubjectPrefix != "" {
+		fullSubj = st.SubjectPrefix + " " + subject
+	}
+	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
+		from, to, fullSubj, body)
+	if _, err := wc.Write([]byte(msg)); err != nil {
+		return err
+	}
+	if err := wc.Close(); err != nil {
+		return err
+	}
+	return client.Quit()
+}

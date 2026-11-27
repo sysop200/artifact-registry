@@ -17,6 +17,7 @@ import (
 	"artifact-registry/internal/security"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
 )
 
 type actorCtxKey struct{}
@@ -50,18 +51,25 @@ func extractRemoteIP(r *http.Request) string {
 // PrincipalExtractor извлекает текущего субъекта из контекста HTTP-запроса.
 type PrincipalExtractor func(r *http.Request) *security.Principal
 
+// RoutingChecker проверяет, разрешён ли запрос правилом маршрутизации proxy-репозитория.
+type RoutingChecker interface {
+	Check(ruleID *uuid.UUID, pathWithQuery string) bool
+}
+
 // HTTPBridge обслуживает протокольный маршрут /repository/{repoName}/{path...}.
 type HTTPBridge struct {
 	rt        *PluginRuntime
 	db        *database.DB
 	principal PrincipalExtractor
+	routing   RoutingChecker
 }
 
-func NewHTTPBridge(rt *PluginRuntime, db *database.DB, principalFn PrincipalExtractor) *HTTPBridge {
+func NewHTTPBridge(rt *PluginRuntime, db *database.DB, principalFn PrincipalExtractor, routing RoutingChecker) *HTTPBridge {
 	return &HTTPBridge{
 		rt:        rt,
 		db:        db,
 		principal: principalFn,
+		routing:   routing,
 	}
 }
 
@@ -120,6 +128,18 @@ func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isWrite && h.db.Freeze.IsFrozen() {
 		http.Error(w, "system is in read-only (frozen) mode", http.StatusServiceUnavailable)
 		return
+	}
+
+	// 3.5. Проверка Routing Rules (для proxy-репозиториев)
+	if repo.Type == TypeProxy && repo.RoutingRuleID != nil && h.routing != nil {
+		checkPath := "/" + cleanPath
+		if r.URL.RawQuery != "" {
+			checkPath += "?" + r.URL.RawQuery
+		}
+		if !h.routing.Check(repo.RoutingRuleID, checkPath) {
+			http.Error(w, "blocked by repository routing rule", http.StatusForbidden)
+			return
+		}
 	}
 
 	// 4. Режим диагностики (?describe=json — только для администраторов)

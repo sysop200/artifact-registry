@@ -1,0 +1,313 @@
+package scheduler
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"artifact-registry/internal/blobstore"
+	"artifact-registry/internal/cleanup"
+	"artifact-registry/internal/database"
+	"artifact-registry/internal/repository"
+	"artifact-registry/internal/search"
+)
+
+// RegisterBuiltinTasksV1 регистрирует все 10 встроенных фоновых задач v1 (ТЗ §4.7).
+func RegisterBuiltinTasksV1(
+	s *Scheduler,
+	db *database.DB,
+	blobMgr *blobstore.Manager,
+	repoRT *repository.PluginRuntime,
+	searchSvc *search.Service,
+	cleanupSvc *cleanup.Service,
+	dataDir string,
+) {
+	// 1. blobstore.compact
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "blobstore.compact",
+		DisplayName: "Уплотнение хранилища (Compact BlobStore)",
+		Description: "Окончательно удаляет мягко удалённые блобы старше older_than_days после проверки ссылок в БД.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		storeName, _ := props["blobstore"].(string)
+		olderDays := intProp(props, "older_than_days", 0)
+		olderThan := time.Duration(olderDays) * 24 * time.Hour
+
+		stores, err := blobMgr.List(ctx)
+		if err != nil {
+			return "", err
+		}
+		var totalDel, totalBytes int64
+		for _, rec := range stores {
+			if storeName != "" && storeName != "*" && rec.Name != storeName {
+				continue
+			}
+			st, err := blobMgr.Get(rec.Name)
+			if err != nil {
+				continue
+			}
+			stats, err := st.Compact(ctx, olderThan, func(c context.Context, blobID string) (bool, error) {
+				var used bool
+				err := db.Pool.QueryRow(c, `
+					SELECT EXISTS(SELECT 1 FROM assets a JOIN asset_blobs ab ON ab.id = a.asset_blob_id WHERE ab.blob_ref LIKE $1 || '@%')
+				`, blobID).Scan(&used)
+				return used, err
+			})
+			if err != nil {
+				return "", err
+			}
+			totalDel += stats.Deleted
+			totalBytes += stats.ReclaimedB
+			logf("blobstore %q: scanned=%d deleted=%d reclaimed=%d Б", rec.Name, stats.Scanned, stats.Deleted, stats.ReclaimedB)
+		}
+		return fmt.Sprintf("удалено блобов: %d, освобождено: %d Б", totalDel, totalBytes), nil
+	})
+
+	// 2. blobstore.recalculate
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "blobstore.recalculate",
+		DisplayName: "Пересчёт метрик BlobStore",
+		Description: "Сбрасывает и синхронизирует счётчики блобов и объёма данных в PostgreSQL.",
+	}, func(ctx context.Context, _ map[string]any, logf func(string, ...any)) (string, error) {
+		blobMgr.FlushMetrics(ctx)
+		list, _ := blobMgr.List(ctx)
+		for _, rec := range list {
+			if rec.Metrics != nil {
+				logf("blobstore %q: count=%d size=%d Б", rec.Name, rec.Metrics.BlobCount, rec.Metrics.TotalSizeBytes)
+			}
+		}
+		return fmt.Sprintf("обновлены метрики для %d хранилищ", len(list)), nil
+	})
+
+	// 3. blobstore.cleanup-unused
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "blobstore.cleanup-unused",
+		DisplayName: "Очистка неиспользуемых Asset Blobs",
+		Description: "Находит записи asset_blobs без ссылок из assets и переводит их в soft-delete.",
+	}, func(ctx context.Context, _ map[string]any, logf func(string, ...any)) (string, error) {
+		rows, err := db.Pool.Query(ctx, `
+			SELECT ab.id, ab.blob_store_id, ab.blob_ref
+			FROM asset_blobs ab
+			LEFT JOIN assets a ON a.asset_blob_id = ab.id
+			WHERE a.id IS NULL
+			LIMIT 5000
+		`)
+		if err != nil {
+			return "", err
+		}
+		type orphan struct {
+			id      string
+			storeID string
+			ref     string
+		}
+		var orphans []orphan
+		for rows.Next() {
+			var o orphan
+			if rows.Scan(&o.id, &o.storeID, &o.ref) == nil {
+				orphans = append(orphans, o)
+			}
+		}
+		rows.Close()
+
+		cleaned := 0
+		for _, o := range orphans {
+			if _, err := db.Pool.Exec(ctx, `DELETE FROM asset_blobs WHERE id = $1`, o.id); err == nil {
+				cleaned++
+			}
+		}
+		logf("очищено осиротевших записей asset_blobs: %d", cleaned)
+		return fmt.Sprintf("очищено %d неиспользуемых asset_blobs", cleaned), nil
+	})
+
+	// 4. repository.cleanup
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "repository.cleanup",
+		DisplayName: "Применение политик очистки (Cleanup Policies)",
+		Description: "Выполняет все привязанные к репозиториям политики очистки.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, "")
+		totalDel := 0
+		var totalBytes int64
+		for _, r := range repos {
+			cp := r
+			del, bytes, err := cleanupSvc.ExecuteForRepository(ctx, &cp, logf)
+			if err != nil {
+				return "", err
+			}
+			totalDel += del
+			totalBytes += bytes
+		}
+		return fmt.Sprintf("удалено ассетов: %d, освобождено: %d Б", totalDel, totalBytes), nil
+	})
+
+	// 5. repository.browse-rebuild
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "repository.browse-rebuild",
+		DisplayName: "Пересборка дерева обзора (BrowseNode)",
+		Description: "Перестраивает таблицу browse_nodes из актуального списка assets.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, "")
+		for _, r := range repos {
+			if err := repoRT.Browse.RebuildRepository(ctx, r.ID); err != nil {
+				return "", err
+			}
+			logf("перестроено дерево BrowseNode для %q", r.Name)
+		}
+		return fmt.Sprintf("перестроено репозиториев: %d", len(repos)), nil
+	})
+
+	// 6. repository.search-rebuild
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "repository.search-rebuild",
+		DisplayName: "Переиндексация поиска (Search Index)",
+		Description: "Пересобирает TSVECTOR и pg_trgm индекс search_index в PostgreSQL.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, "")
+		for _, r := range repos {
+			if err := searchSvc.RebuildRepository(ctx, r.ID); err != nil {
+				return "", err
+			}
+			logf("переиндексирован Search Index для %q", r.Name)
+		}
+		return fmt.Sprintf("переиндексировано репозиториев: %d", len(repos)), nil
+	})
+
+	// 7. apt.rebuild-metadata
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "apt.rebuild-metadata",
+		DisplayName: "Пересборка метаданных APT (Packages/Release/GPG)",
+		Description: "Перегенерирует Packages{,.gz,.bz2}, Release, Release.gpg и InRelease для hosted APT-репозиториев.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, "apt")
+		plug, _ := repoRT.Manager.Registry().Get("apt")
+		for _, r := range repos {
+			if r.Type != repository.TypeHosted {
+				continue
+			}
+			cp := r
+			if err := plug.RebuildIndex(ctx, &cp, repoRT); err != nil {
+				return "", err
+			}
+			logf("пересобраны APT метаданные для %q", r.Name)
+		}
+		return fmt.Sprintf("обновлено APT-репозиториев: %d", len(repos)), nil
+	})
+
+	// 8. rpm.rebuild-metadata
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "rpm.rebuild-metadata",
+		DisplayName: "Пересборка метаданных RPM (repodata + GPG)",
+		Description: "Перегенерирует primary/filelists/other.xml.gz, repomd.xml и repomd.xml.asc для hosted RPM-репозиториев.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, "rpm")
+		plug, _ := repoRT.Manager.Registry().Get("rpm")
+		for _, r := range repos {
+			if r.Type != repository.TypeHosted {
+				continue
+			}
+			cp := r
+			if err := plug.RebuildIndex(ctx, &cp, repoRT); err != nil {
+				return "", err
+			}
+			logf("пересобраны RPM repodata для %q", r.Name)
+		}
+		return fmt.Sprintf("обновлено RPM-репозиториев: %d", len(repos)), nil
+	})
+
+	// 9. oci.gc-unreferenced-blobs
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "oci.gc-unreferenced-blobs",
+		DisplayName: "Сборка мусора OCI-слоёв (GC Unreferenced Blobs)",
+		Description: "Удаляет OCI-блобы, на которые не ссылается ни один сохранённый манифест.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, "oci")
+		removed := 0
+		for _, r := range repos {
+			manifests, _ := repoRT.Content.ListAssetsByRepo(ctx, r.ID, "oci_manifest", "")
+			var manifestText strings.Builder
+			for _, m := range manifests {
+				rc, _, err := repoRT.Content.OpenAssetBlob(ctx, &m)
+				if err != nil {
+					continue
+				}
+				raw, _ := io.ReadAll(io.LimitReader(rc, 4<<20))
+				_ = rc.Close()
+				manifestText.Write(raw)
+				manifestText.WriteByte('\n')
+			}
+			refBlobText := manifestText.String()
+
+			blobs, _ := repoRT.Content.ListAssetsByRepo(ctx, r.ID, "oci_blob", "")
+			for _, b := range blobs {
+				dg, _ := b.Asset.Attributes["oci.digest"].(string)
+				if dg != "" && !strings.Contains(refBlobText, dg) {
+					if _, err := repoRT.Content.DeleteAssetByID(ctx, b.Asset.ID); err == nil {
+						removed++
+						logf("oci gc[%s]: удалён неиспользуемый слой %s", r.Name, dg)
+					}
+				}
+			}
+		}
+		return fmt.Sprintf("удалено неиспользуемых OCI-блобов: %d", removed), nil
+	})
+
+	// 10. logs.cleanup
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "logs.cleanup",
+		DisplayName: "Очистка старых логов задач и отозванных JWT",
+		Description: "Удаляет файлы логов задач старше retention_days и истёкшие записи revoked_jwts.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		days := intProp(props, "retention_days", 30)
+		cutoff := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
+		logDir := filepath.Join(dataDir, "logs", "tasks")
+		entries, _ := os.ReadDir(logDir)
+		deletedFiles := 0
+		for _, e := range entries {
+			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+				if os.Remove(filepath.Join(logDir, e.Name())) == nil {
+					deletedFiles++
+				}
+			}
+		}
+		tag, _ := db.Pool.Exec(ctx, `DELETE FROM revoked_jwts WHERE expires_at < NOW()`)
+		logf("удалено лог-файлов: %d, истёкших revoked_jwts: %d", deletedFiles, tag.RowsAffected())
+		return fmt.Sprintf("очищено файлов логов: %d, JWT: %d", deletedFiles, tag.RowsAffected()), nil
+	})
+}
+
+func selectRepos(rt *repository.PluginRuntime, name, format string) []repository.Repository {
+	var out []repository.Repository
+	for _, r := range rt.Manager.List() {
+		if name != "" && name != "*" && r.Name != name {
+			continue
+		}
+		if format != "" && r.Format != format {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+func intProp(props map[string]any, key string, def int) int {
+	if props == nil {
+		return def
+	}
+	switch v := props[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	default:
+		return def
+	}
+}

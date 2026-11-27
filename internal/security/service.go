@@ -1093,6 +1093,56 @@ func (s *Service) DeleteToken(ctx context.Context, userID, tokenID string) error
 
 // --- Audit Logging ---
 
+// AuditRecord — запись журнала аудита из таблицы audit_logs.
+type AuditRecord struct {
+	ID            int64          `json:"id"`
+	OccurredAt    time.Time      `json:"occurred_at"`
+	ActorUsername string         `json:"actor_username"`
+	ActorIP       string         `json:"actor_ip,omitempty"`
+	Domain        string         `json:"domain"`
+	Action        string         `json:"action"`
+	Target        string         `json:"target"`
+	Outcome       string         `json:"outcome"`
+	Details       map[string]any `json:"details,omitempty"`
+}
+
+func (s *Service) ListAuditLogs(ctx context.Context, domain, actor string, limit int) ([]AuditRecord, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 100
+	}
+	rows, err := s.db.Pool.Query(ctx, `
+		SELECT id, occurred_at, actor_username, COALESCE(actor_ip::text, ''), domain, action, target, outcome, details
+		FROM audit_logs
+		WHERE ($1 = '' OR domain = $1)
+		  AND ($2 = '' OR actor_username ILIKE '%' || $2 || '%')
+		ORDER BY occurred_at DESC, id DESC
+		LIMIT $3
+	`, strings.TrimSpace(domain), strings.TrimSpace(actor), limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AuditRecord
+	for rows.Next() {
+		var (
+			rec AuditRecord
+			raw []byte
+		)
+		if err := rows.Scan(&rec.ID, &rec.OccurredAt, &rec.ActorUsername, &rec.ActorIP, &rec.Domain, &rec.Action, &rec.Target, &rec.Outcome, &raw); err != nil {
+			return nil, err
+		}
+		if len(raw) > 0 {
+			_ = json.Unmarshal(raw, &rec.Details)
+		}
+		out = append(out, rec)
+	}
+	if out == nil {
+		out = []AuditRecord{}
+	}
+	return out, rows.Err()
+}
+
 func (s *Service) RecordAudit(ctx context.Context, actor, ip, domain, action, target, outcome string, details map[string]any) {
 	raw, _ := json.Marshal(details)
 	var ipVal any

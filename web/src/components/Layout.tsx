@@ -4,28 +4,38 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
+  Archive,
   Box,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Database,
   FileCode2,
+  Filter,
   FolderTree,
+  Globe,
   HardDrive,
   Home,
   KeyRound,
   Lock,
   LogIn,
   LogOut,
+  Mail,
   Moon,
+  Route as RouteIcon,
+  ScrollText,
   Search,
   Settings,
   Shield,
+  ShieldAlert,
   ShieldCheck,
   Sun,
+  Trash2,
   Upload,
   User,
   UserCheck,
   Users,
+  Webhook,
 } from 'lucide-react';
 import { api, hasPermission, type MeResponse } from '../api/client';
 
@@ -246,6 +256,22 @@ export function Layout({ me }: LayoutProps) {
                     <span>{t('nav.blobstores')}</span>
                   </NavLink>
                 )}
+                {hasPermission(me.user, 'ar:settings:read') && (
+                  <>
+                    <NavLink to="/admin/cleanup-policies" className={subLinkClass}>
+                      <Trash2 className="w-4 h-4" />
+                      <span>Политики очистки</span>
+                    </NavLink>
+                    <NavLink to="/admin/routing-rules" className={subLinkClass}>
+                      <RouteIcon className="w-4 h-4" />
+                      <span>Правила маршрутизации</span>
+                    </NavLink>
+                    <NavLink to="/admin/content-selectors" className={subLinkClass}>
+                      <Filter className="w-4 h-4" />
+                      <span>Content Selectors</span>
+                    </NavLink>
+                  </>
+                )}
               </div>
             </div>
 
@@ -273,10 +299,20 @@ export function Layout({ me }: LayoutProps) {
                   </NavLink>
                 )}
                 {hasPermission(me.user, 'ar:settings:read') && (
-                  <NavLink to="/admin/security/anonymous" className={subLinkClass}>
-                    <UserCheck className="w-4 h-4" />
-                    <span>{t('nav.anonymous')}</span>
-                  </NavLink>
+                  <>
+                    <NavLink to="/admin/security/anonymous" className={subLinkClass}>
+                      <UserCheck className="w-4 h-4" />
+                      <span>{t('nav.anonymous')}</span>
+                    </NavLink>
+                    <NavLink to="/admin/security/ssl-certificates" className={subLinkClass}>
+                      <ShieldAlert className="w-4 h-4" />
+                      <span>SSL TrustStore</span>
+                    </NavLink>
+                    <NavLink to="/admin/security/audit" className={subLinkClass}>
+                      <ScrollText className="w-4 h-4" />
+                      <span>Журнал аудита</span>
+                    </NavLink>
+                  </>
                 )}
               </div>
             </div>
@@ -286,6 +322,30 @@ export function Layout({ me }: LayoutProps) {
                 {t('nav.systemGroup')}
               </div>
               <div className="space-y-0.5">
+                {hasPermission(me.user, 'ar:settings:read') && (
+                  <>
+                    <NavLink to="/admin/system/tasks" className={subLinkClass}>
+                      <Clock className="w-4 h-4" />
+                      <span>Задачи (Cron)</span>
+                    </NavLink>
+                    <NavLink to="/admin/system/http" className={subLinkClass}>
+                      <Globe className="w-4 h-4" />
+                      <span>HTTP Прокси</span>
+                    </NavLink>
+                    <NavLink to="/admin/system/email" className={subLinkClass}>
+                      <Mail className="w-4 h-4" />
+                      <span>Почта (SMTP)</span>
+                    </NavLink>
+                    <NavLink to="/admin/system/webhooks" className={subLinkClass}>
+                      <Webhook className="w-4 h-4" />
+                      <span>Вебхуки</span>
+                    </NavLink>
+                    <NavLink to="/admin/support/logs" className={subLinkClass}>
+                      <Archive className="w-4 h-4" />
+                      <span>Логи и Support ZIP</span>
+                    </NavLink>
+                  </>
+                )}
                 <NavLink to="/admin/system/api" className={subLinkClass}>
                   <FileCode2 className="w-4 h-4" />
                   <span>{t('nav.apiDocs')}</span>
