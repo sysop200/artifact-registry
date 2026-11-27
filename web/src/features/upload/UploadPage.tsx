@@ -14,6 +14,7 @@ export function UploadPage({ me }: { me: MeResponse }) {
     (r) =>
       r.type === 'hosted' &&
       r.online &&
+      r.format !== 'oci' &&
       hasPermission(me.user, `ar:repository-view:${r.format}:${r.name}:add`)
   );
 
@@ -58,7 +59,7 @@ export function UploadPage({ me }: { me: MeResponse }) {
           <span>Загрузка артефактов (Upload)</span>
         </h1>
         <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-          Загрузите файлы в локальные (`hosted`) репозитории `raw`, `apt` (`.deb`) или `rpm` (`.rpm`). Метаданные и подписи GPG пересобираются автоматически.
+          Загрузите файлы в локальные (`hosted`) репозитории `raw`, `apt` (`.deb`), `rpm` (`.rpm`), `pypi` (`.whl`/`.tar.gz`) или `npm` (`.tgz`). Для `docker / oci` используйте `docker push` / `helm push oci://`.
         </p>
       </div>
 
@@ -147,14 +148,46 @@ export function UploadPage({ me }: { me: MeResponse }) {
             </div>
           )}
 
+          {currentRepo?.format === 'pypi' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Для PyPI загрузите файл <code>.whl</code>, <code>.tar.gz</code> или <code>.zip</code> — метаданные PEP 503/691 извлекутся автоматически.
+            </div>
+          )}
+
+          {currentRepo?.format === 'npm' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Для npm загрузите архив <code>.tgz</code> (собранный через <code>npm pack</code>) — <code>package.json</code>, <code>shasum</code> и <code>integrity</code> обновят packument автоматически.
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium mb-1">
-              Файл {currentRepo?.format === 'apt' ? '(.deb)' : currentRepo?.format === 'rpm' ? '(.rpm)' : ''} *
+              Файл{' '}
+              {currentRepo?.format === 'apt'
+                ? '(.deb)'
+                : currentRepo?.format === 'rpm'
+                  ? '(.rpm)'
+                  : currentRepo?.format === 'pypi'
+                    ? '(.whl, .tar.gz, .zip)'
+                    : currentRepo?.format === 'npm'
+                      ? '(.tgz)'
+                      : ''}{' '}
+              *
             </label>
             <input
               type="file"
               required
-              accept={currentRepo?.format === 'apt' ? '.deb' : currentRepo?.format === 'rpm' ? '.rpm' : undefined}
+              accept={
+                currentRepo?.format === 'apt'
+                  ? '.deb'
+                  : currentRepo?.format === 'rpm'
+                    ? '.rpm'
+                    : currentRepo?.format === 'pypi'
+                      ? '.whl,.tar.gz,.tgz,.zip'
+                      : currentRepo?.format === 'npm'
+                        ? '.tgz'
+                        : undefined
+              }
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm file:mr-3 file:px-3 file:py-1 file:rounded file:border-0 file:bg-[var(--ar-primary-soft)] file:text-[var(--ar-primary)] file:font-semibold"
             />

@@ -83,6 +83,14 @@ type RawConfig struct {
 	RedirectIndex      bool   `json:"redirect_index,omitempty"`
 }
 
+// OCIConfig задаёт настройки единого формата Docker / OCI.
+type OCIConfig struct {
+	HTTPPort       int    `json:"http_port,omitempty"`
+	HTTPSPort      int    `json:"https_port,omitempty"`
+	ForceBasicAuth bool   `json:"force_basic_auth,omitempty"`
+	IndexType      string `json:"index_type,omitempty"` // "" | "REGISTRY" | "HUB"
+}
+
 // RepositoryConfig хранится в столбце repositories.config (JSONB).
 type RepositoryConfig struct {
 	WritePolicy                 string       `json:"write_policy,omitempty"`
@@ -91,6 +99,7 @@ type RepositoryConfig struct {
 	Proxy                       *ProxyConfig `json:"proxy,omitempty"`
 	APT                         *APTConfig   `json:"apt,omitempty"`
 	RPM                         *RPMConfig   `json:"rpm,omitempty"`
+	OCI                         *OCIConfig   `json:"oci,omitempty"`
 }
 
 // ProxyStatus отражает текущее runtime-состояние Auto-Block для proxy-репозитория.

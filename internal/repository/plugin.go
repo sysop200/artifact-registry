@@ -8,7 +8,9 @@ import (
 	"sort"
 	"sync"
 
+	"artifact-registry/internal/blobstore"
 	"artifact-registry/internal/events"
+	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/security"
 
 	"github.com/google/uuid"
@@ -27,14 +29,16 @@ type UploadInput struct {
 
 // PluginRuntime предоставляет плагинам форматов доступ ко всем сервисам ядра репозиториев.
 type PluginRuntime struct {
-	Manager *Manager
-	Content *ContentService
-	Proxy   *ProxyEngine
-	Browse  *BrowseService
-	Sec     *security.Service
-	Bus     *events.Bus
-	Logger  *slog.Logger
-	BaseURL string
+	Manager    *Manager
+	Content    *ContentService
+	Proxy      *ProxyEngine
+	Browse     *BrowseService
+	BlobMgr    *blobstore.Manager
+	HTTPClient *httpclient.Client
+	Sec        *security.Service
+	Bus        *events.Bus
+	Logger     *slog.Logger
+	BaseURL    string
 }
 
 // FormatPlugin — единый контракт для всех форматов пакетов (v1: raw, apt, rpm, pypi, npm, oci; v2: maven2, helm, nuget).

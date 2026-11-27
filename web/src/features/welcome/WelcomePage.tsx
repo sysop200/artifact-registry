@@ -35,9 +35,9 @@ export function WelcomePage({ me }: { me: MeResponse }) {
     { key: 'raw', label: 'Raw (Произвольные файлы)', phase: 'Активен', ready: true },
     { key: 'apt', label: 'APT / DEB (Debian, Ubuntu, Kali)', phase: 'Активен', ready: true },
     { key: 'rpm', label: 'RPM / YUM / DNF', phase: 'Активен', ready: true },
-    { key: 'pypi', label: 'PyPI (pip / twine)', phase: 'Фаза 3', ready: false },
-    { key: 'npm', label: 'npm (JavaScript / TS)', phase: 'Фаза 3', ready: false },
-    { key: 'oci', label: 'Docker / OCI (образы и Helm OCI)', phase: 'Фаза 3', ready: false },
+    { key: 'pypi', label: 'PyPI (pip / twine)', phase: 'Активен', ready: true },
+    { key: 'npm', label: 'npm (JavaScript / TS)', phase: 'Активен', ready: true },
+    { key: 'oci', label: 'Docker / OCI (образы и Helm OCI)', phase: 'Активен', ready: true },
   ];
 
   return (
@@ -51,7 +51,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         </div>
         <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--ar-surface)] border border-[var(--ar-border)]">
           <Activity className="w-3.5 h-3.5 text-[var(--ar-success)]" />
-          <span>Состояние: Активен (Фаза 2 — Raw / APT / RPM)</span>
+          <span>Состояние: Активен (Фаза 3 — Все 6 форматов v1)</span>
         </span>
       </div>
 

@@ -17,6 +17,7 @@ import (
 	"artifact-registry/internal/database"
 	"artifact-registry/internal/events"
 	"artifact-registry/internal/formats"
+	"artifact-registry/internal/formats/oci"
 	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/repository"
 	"artifact-registry/internal/search"
@@ -34,10 +35,11 @@ type Application struct {
 	SecretBox *security.SecretBox
 	BlobMgr   *blobstore.Manager
 	Bus       *events.Bus
-	Security  *security.Service
-	RepoRT    *repository.PluginRuntime
-	SearchSvc *search.Service
-	Server    *api.Server
+	Security     *security.Service
+	RepoRT       *repository.PluginRuntime
+	OCIListeners *oci.ListenerManager
+	SearchSvc    *search.Service
+	Server       *api.Server
 
 	metricsCancel context.CancelFunc
 }
@@ -251,19 +253,27 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 			}
 
 			a.RepoRT = &repository.PluginRuntime{
-				Manager: repoMgr,
-				Content: contentSvc,
-				Proxy:   proxyEng,
-				Browse:  browseSvc,
-				Sec:     a.Security,
-				Bus:     a.Bus,
-				Logger:  logger,
-				BaseURL: cfg.Server.BaseURL,
+				Manager:    repoMgr,
+				Content:    contentSvc,
+				Proxy:      proxyEng,
+				Browse:     browseSvc,
+				BlobMgr:    a.BlobMgr,
+				HTTPClient: httpClient,
+				Sec:        a.Security,
+				Bus:        a.Bus,
+				Logger:     logger,
+				BaseURL:    cfg.Server.BaseURL,
 			}
+			a.OCIListeners = oci.NewListenerManager(cfg, a.RepoRT, a.DB, logger)
+			repoMgr.SetRepoChangeHook(a.OCIListeners.SyncRepo)
+			a.OCIListeners.SyncAll()
 			a.SearchSvc = searchSvc
 			return nil
 		},
-		Stop: func(_ context.Context) error {
+		Stop: func(ctx context.Context) error {
+			if a.OCIListeners != nil {
+				a.OCIListeners.ShutdownAll(ctx)
+			}
 			if a.SearchSvc != nil {
 				a.SearchSvc.Close()
 			}

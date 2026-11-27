@@ -149,6 +149,13 @@ export interface RawConfig {
   redirect_index?: boolean;
 }
 
+export interface OCIConfig {
+  http_port?: number;
+  https_port?: number;
+  force_basic_auth?: boolean;
+  index_type?: string;
+}
+
 export interface RepositoryConfig {
   write_policy?: string;
   strict_content_type_validation: boolean;
@@ -156,6 +163,7 @@ export interface RepositoryConfig {
   proxy?: ProxyConfig;
   apt?: APTConfig;
   rpm?: RPMConfig;
+  oci?: OCIConfig;
 }
 
 export interface ProxyStatus {

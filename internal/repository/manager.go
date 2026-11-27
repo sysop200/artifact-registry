@@ -35,6 +35,7 @@ type Manager struct {
 
 	proxyStatusProvider func(repoID uuid.UUID) *ProxyStatus
 	onCacheInvalidate   func(repoID uuid.UUID)
+	onRepoChanged       func(event string, repo *Repository)
 
 	mu     sync.RWMutex
 	byName map[string]*Repository
@@ -66,6 +67,10 @@ func NewManager(
 func (m *Manager) SetProxyHooks(statusFn func(uuid.UUID) *ProxyStatus, invalidateFn func(uuid.UUID)) {
 	m.proxyStatusProvider = statusFn
 	m.onCacheInvalidate = invalidateFn
+}
+
+func (m *Manager) SetRepoChangeHook(fn func(event string, repo *Repository)) {
+	m.onRepoChanged = fn
 }
 
 func (m *Manager) Registry() *PluginRegistry { return m.registry }
@@ -326,6 +331,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 	m.byID[repo.ID] = &repo
 	m.mu.Unlock()
 
+	if m.onRepoChanged != nil {
+		m.onRepoChanged("created", &repo)
+	}
 	if m.bus != nil {
 		m.bus.Publish("repository.created", map[string]any{"name": repo.Name, "format": repo.Format, "type": repo.Type})
 	}
@@ -502,6 +510,9 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 	m.byID[updated.ID] = &updated
 	m.mu.Unlock()
 
+	if m.onRepoChanged != nil {
+		m.onRepoChanged("updated", &updated)
+	}
 	if m.bus != nil {
 		m.bus.Publish("repository.updated", map[string]any{"name": updated.Name, "online": updated.Online})
 	}
@@ -598,6 +609,9 @@ func (m *Manager) Delete(ctx context.Context, name string) error {
 		}
 	}
 
+	if m.onRepoChanged != nil {
+		m.onRepoChanged("deleted", existing)
+	}
 	if m.bus != nil {
 		m.bus.Publish("repository.deleted", map[string]any{"name": existing.Name})
 	}

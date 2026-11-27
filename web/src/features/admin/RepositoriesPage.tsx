@@ -32,7 +32,7 @@ export function RepositoriesPage() {
   // Состояние формы создания
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState('');
-  const [format, setFormat] = useState<'raw' | 'apt' | 'rpm'>('raw');
+  const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci'>('raw');
   const [repoType, setRepoType] = useState<'hosted' | 'proxy'>('hosted');
   const [blobStore, setBlobStore] = useState('default');
   const [online, setOnline] = useState(true);
@@ -61,6 +61,11 @@ export function RepositoriesPage() {
   const [rpmGpgSign, setRpmGpgSign] = useState(true);
   const [gpgPrivateKey, setGpgPrivateKey] = useState('');
   const [gpgPassphrase, setGpgPassphrase] = useState('');
+
+  // OCI (Docker / Helm OCI)
+  const [ociHTTPPort, setOciHTTPPort] = useState('');
+  const [ociForceBasic, setOciForceBasic] = useState(false);
+  const [ociIndexType, setOciIndexType] = useState('REGISTRY');
 
   const [formErr, setFormErr] = useState('');
   const [notice, setNotice] = useState('');
@@ -118,6 +123,12 @@ export function RepositoriesPage() {
         cfg.rpm = {
           repodata_depth: Math.max(0, Math.min(5, Number(rpmDepth) || 0)),
           gpg_sign: rpmGpgSign,
+        };
+      } else if (format === 'oci') {
+        cfg.oci = {
+          http_port: ociHTTPPort ? Number(ociHTTPPort) : 0,
+          force_basic_auth: ociForceBasic,
+          index_type: repoType === 'proxy' ? ociIndexType : undefined,
         };
       }
 
@@ -198,7 +209,7 @@ export function RepositoriesPage() {
             <span>Репозитории (Hosted / Proxy)</span>
           </h1>
           <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-            Управление локальными (`hosted`) и кэширующими прокси (`proxy`) репозиториями для форматов `raw`, `apt` и `rpm`.
+            Управление локальными (`hosted`) и кэширующими прокси (`proxy`) репозиториями для всех 6 форматов v1 (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`).
           </p>
         </div>
         <button
@@ -252,12 +263,15 @@ export function RepositoriesPage() {
               <label className="block text-xs font-medium mb-1">Формат *</label>
               <select
                 value={format}
-                onChange={(e) => setFormat(e.target.value as 'raw' | 'apt' | 'rpm')}
+                onChange={(e) => setFormat(e.target.value as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci')}
                 className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
               >
                 <option value="raw">Raw (произвольные файлы)</option>
                 <option value="apt">APT / DEB (Debian, Ubuntu, Kali)</option>
                 <option value="rpm">RPM / YUM / DNF</option>
+                <option value="pypi">PyPI (pip / twine)</option>
+                <option value="npm">npm (JavaScript / TS)</option>
+                <option value="oci">Docker / OCI (образы и Helm OCI)</option>
               </select>
             </div>
             <div>
@@ -459,6 +473,51 @@ export function RepositoriesPage() {
                   />
                 </div>
               )}
+            </div>
+          )}
+
+          {format === 'oci' && (
+            <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] space-y-3">
+              <div className="text-xs text-[var(--ar-text-muted)]">
+                Имя OCI-репозитория должно быть <strong>строго в нижнем регистре</strong>. По умолчанию используется Path-routing на основном порту (<code>host:8081/&lt;repo&gt;/&lt;image&gt;:&lt;tag&gt;</code>); при желании можно указать выделенный HTTP-порт.
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Выделенный HTTP-порт (опционально)</label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={65535}
+                    value={ociHTTPPort}
+                    onChange={(e) => setOciHTTPPort(e.target.value)}
+                    placeholder="например: 5000 (0 = только Path-routing)"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+                  />
+                </div>
+                {repoType === 'proxy' && (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">Тип индекса Upstream</label>
+                    <select
+                      value={ociIndexType}
+                      onChange={(e) => setOciIndexType(e.target.value)}
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+                    >
+                      <option value="REGISTRY">Стандартный OCI/Docker Registry (GHCR, Quay, Harbor)</option>
+                      <option value="HUB">Docker Hub (авто-префикс library/)</option>
+                    </select>
+                  </div>
+                )}
+                <div className="flex items-end pb-2">
+                  <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={ociForceBasic}
+                      onChange={(e) => setOciForceBasic(e.target.checked)}
+                    />
+                    <span>Принудительный Basic Auth вместо Bearer</span>
+                  </label>
+                </div>
+              </div>
             </div>
           )}
 

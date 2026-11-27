@@ -103,6 +103,9 @@ export function SearchPage() {
               <option value="raw">raw</option>
               <option value="apt">apt</option>
               <option value="rpm">rpm</option>
+              <option value="pypi">pypi</option>
+              <option value="npm">npm</option>
+              <option value="oci">oci (docker)</option>
             </select>
           </div>
           <div>

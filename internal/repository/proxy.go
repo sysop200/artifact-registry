@@ -107,10 +107,12 @@ func (p *ProxyEngine) InvalidateRepository(repoID uuid.UUID) {
 
 // ProxyFetchOptions задаёт форматные параметры при проксировании.
 type ProxyFetchOptions struct {
-	IsMetadata bool
-	Kind       string
-	Component  *ComponentCoord
-	Transform  func(body io.Reader, contentType string) (io.Reader, error)
+	IsMetadata  bool
+	Kind        string
+	Component   *ComponentCoord
+	OverrideURL string // явный upstream URL (например, files.pythonhosted.org для PyPI или CDN для npm)
+	Headers     map[string]string
+	Transform   func(body io.Reader, contentType string) (io.Reader, error)
 }
 
 // Fetch получает артефакт из локального кэша или запрашивает его у upstream через singleflight.
@@ -240,13 +242,18 @@ func (p *ProxyEngine) fetchFromUpstream(
 	negKey string,
 ) (*AssetWithBlob, error) {
 	targetURL := repo.Config.Proxy.RemoteURL + "/" + strings.TrimPrefix(cleanPath, "/")
-	if rawQuery != "" {
+	if opts.OverrideURL != "" {
+		targetURL = opts.OverrideURL
+	} else if rawQuery != "" {
 		targetURL += "?" + rawQuery
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, fmt.Errorf("build upstream request: %w", err)
+	}
+	for k, v := range opts.Headers {
+		req.Header.Set(k, v)
 	}
 
 	// Аутентификация на upstream (если настроена)

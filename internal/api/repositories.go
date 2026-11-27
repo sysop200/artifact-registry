@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"artifact-registry/internal/formats/oci"
 	"artifact-registry/internal/repository"
 	"artifact-registry/internal/search"
 	"artifact-registry/internal/security"
@@ -42,6 +43,11 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 	})
 	r.Handle("/repository/{repoName}", bridge)
 	r.Handle("/repository/{repoName}/*", bridge)
+
+	// Единый Docker / OCI Registry v2 (Path-routing на основном порту + /v2/token)
+	ociHandler := oci.NewHandler(s.repoRT, s.db, "")
+	r.Handle("/v2", ociHandler)
+	r.Handle("/v2/*", ociHandler)
 
 	// Публичный экспорт GPG-ключа репозитория (plain text ASCII-armored)
 	r.Get("/api/v1/repositories/{name}/gpg-key", s.handleGetGPGKey)

@@ -322,6 +322,157 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 	return &out, nil
 }
 
+// LinkExistingBlob связывает уже записанный (например, через ChunkedUploader или cross-repo mount) блоб с ассетом и компонентом.
+func (c *ContentService) LinkExistingBlob(ctx context.Context, repo *Repository, req PutAssetRequest, blobInfo *blobstore.BlobInfo) (*AssetWithBlob, error) {
+	if err := c.db.Freeze.CheckWritable(); err != nil {
+		return nil, err
+	}
+	cleanPath, err := NormalizeAssetPath(req.Path)
+	if err != nil || cleanPath == "" {
+		return nil, ErrInvalidPath
+	}
+	if repo.Type == TypeHosted && !req.InternalMetadata {
+		switch repo.Config.WritePolicy {
+		case WritePolicyDeny, WritePolicyReadOnly:
+			return nil, ErrWriteDenied
+		case WritePolicyAllowOnce:
+			var exists bool
+			if err := c.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assets WHERE repository_id = $1 AND path = $2)`, repo.ID, cleanPath).Scan(&exists); err == nil && exists {
+				return nil, ErrAssetAlreadyExists
+			}
+		}
+	}
+
+	blobRef := FormatBlobRef(blobInfo.BlobID)
+	checksumsJSON, _ := json.Marshal(blobInfo.Checksums)
+	attrs := req.Attributes
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
+	attrsJSON, _ := json.Marshal(attrs)
+	contentType := strings.TrimSpace(req.ContentType)
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+
+	var out AssetWithBlob
+	err = c.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var compID *uuid.UUID
+		if req.Component != nil && req.Component.Name != "" {
+			cAttrs := req.Component.Attributes
+			if cAttrs == nil {
+				cAttrs = map[string]any{}
+			}
+			cAttrsJSON, _ := json.Marshal(cAttrs)
+			normVer := req.Component.NormalizedVersion
+			if normVer == "" {
+				normVer = req.Component.Version
+			}
+			baseVer := req.Component.BaseVersion
+			if baseVer == "" {
+				baseVer = req.Component.Version
+			}
+			var cid uuid.UUID
+			err := tx.QueryRow(ctx, `
+				INSERT INTO components (
+					repository_id, format, namespace, name, version, normalized_version,
+					base_version, kind, prerelease, attributes, entity_version, created_at, updated_at
+				)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, NOW(), NOW())
+				ON CONFLICT (repository_id, namespace, name, version) DO UPDATE SET
+					kind = COALESCE(NULLIF(EXCLUDED.kind, ''), components.kind),
+					attributes = components.attributes || EXCLUDED.attributes,
+					entity_version = components.entity_version + 1,
+					updated_at = NOW()
+				RETURNING id
+			`, repo.ID, repo.Format, req.Component.Namespace, req.Component.Name, req.Component.Version,
+				normVer, baseVer, req.Component.Kind, req.Component.Prerelease, cAttrsJSON,
+			).Scan(&cid)
+			if err != nil {
+				return fmt.Errorf("upsert component: %w", err)
+			}
+			compID = &cid
+		}
+
+		var ipVal any
+		if strings.TrimSpace(req.CreatedByIP) != "" {
+			ipVal = req.CreatedByIP
+		}
+		err := tx.QueryRow(ctx, `
+			INSERT INTO asset_blobs (blob_store_id, blob_ref, blob_size, content_type, checksums, created_by, created_by_ip, created_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (blob_ref) DO UPDATE SET content_type = EXCLUDED.content_type
+			RETURNING id, blob_store_id, blob_ref, blob_size, content_type, created_by, created_at
+		`, repo.BlobStoreID, blobRef, blobInfo.Size, contentType, checksumsJSON, req.CreatedBy, ipVal, blobInfo.BlobID.CreatedAt.UTC()).Scan(
+			&out.Blob.ID, &out.Blob.BlobStoreID, &out.Blob.BlobRef, &out.Blob.BlobSize,
+			&out.Blob.ContentType, &out.Blob.CreatedBy, &out.Blob.CreatedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("upsert asset_blob: %w", err)
+		}
+		out.Blob.Checksums = blobInfo.Checksums
+		out.Blob.CreatedByIP = req.CreatedByIP
+
+		var outAttrs []byte
+		err = tx.QueryRow(ctx, `
+			INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+			ON CONFLICT (repository_id, path) DO UPDATE SET
+				component_id = COALESCE(EXCLUDED.component_id, assets.component_id),
+				asset_blob_id = EXCLUDED.asset_blob_id,
+				kind = EXCLUDED.kind,
+				blob_size = EXCLUDED.blob_size,
+				attributes = EXCLUDED.attributes,
+				updated_at = NOW()
+			RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
+		`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
+			&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
+			&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
+			&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
+		)
+		if err != nil {
+			return fmt.Errorf("upsert asset: %w", err)
+		}
+		out.Asset.RepositoryName = repo.Name
+		out.Asset.Format = repo.Format
+		out.Asset.ContentType = out.Blob.ContentType
+		cs := out.Blob.Checksums
+		out.Asset.Checksums = &cs
+		out.Asset.DownloadURL = fmt.Sprintf("%s/repository/%s/%s", c.baseURL, repo.Name, out.Asset.Path)
+		out.Asset.Attributes = map[string]any{}
+		_ = json.Unmarshal(outAttrs, &out.Asset.Attributes)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if c.bus != nil {
+		c.bus.Publish("asset.stored", AssetEventPayload{
+			RepositoryID:   repo.ID,
+			RepositoryName: repo.Name,
+			Format:         repo.Format,
+			AssetID:        out.Asset.ID,
+			ComponentID:    out.Asset.ComponentID,
+			Path:           out.Asset.Path,
+		})
+	}
+	return &out, nil
+}
+
+// FindAssetBySHA256 ищет ассет в репозитории по его SHA-256 хэшу (используется для OCI blobs и cross-repo mount).
+func (c *ContentService) FindAssetBySHA256(ctx context.Context, repoID uuid.UUID, sha256Hex string) (*AssetWithBlob, error) {
+	row := c.db.Pool.QueryRow(ctx, selectAssetWithBlobBase+`
+		WHERE a.repository_id = $1 AND ab.checksums->>'sha256' = $2
+		LIMIT 1
+	`, repoID, strings.ToLower(strings.TrimPrefix(sha256Hex, "sha256:")))
+	return c.scanAssetWithBlob(row)
+}
+
+// ParseBlobRef экспортирует разбор blob_ref в blobstore.BlobID (для OCI cross-repo mount).
+func ParseBlobRef(ref string) (blobstore.BlobID, bool) {
+	return parseBlobRef(ref)
+}
+
 // UpdateAssetAttributes обновляет JSONB-атрибуты существующего ассета (например, last_verified при 304 Not Modified).
 func (c *ContentService) UpdateAssetAttributes(ctx context.Context, assetID uuid.UUID, patch map[string]any) error {
 	patchJSON, _ := json.Marshal(patch)

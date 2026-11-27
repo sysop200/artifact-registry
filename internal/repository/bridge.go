@@ -96,10 +96,12 @@ func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 2. RBAC проверка ar:repository-view:<format>:<repo>:<action>
+	// Исключение: npm login (PUT /-/user/org.couchdb.user:<name>) передаёт учётные данные в теле JSON
+	isNPMLogin := repo.Format == "npm" && r.Method == http.MethodPut && strings.HasPrefix(cleanPath, "-/user/org.couchdb.user:")
 	action := methodToRBACAction(r.Method)
 	reqPerm := fmt.Sprintf("ar:repository-view:%s:%s:%s", repo.Format, repo.Name, action)
 	p := h.principal(r)
-	if p == nil || !p.HasPermission(reqPerm) {
+	if !isNPMLogin && (p == nil || !p.HasPermission(reqPerm)) {
 		if p == nil || p.Anonymous {
 			w.Header().Set("WWW-Authenticate", `Basic realm="Artifact Registry"`)
 			http.Error(w, "authentication required", http.StatusUnauthorized)
@@ -137,8 +139,12 @@ func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "format plugin not available", http.StatusInternalServerError)
 		return
 	}
+	actorName := "anonymous"
+	if p != nil {
+		actorName = p.Username
+	}
 	ctx := context.WithValue(r.Context(), actorCtxKey{}, Actor{
-		Username: p.Username,
+		Username: actorName,
 		ClientIP: extractRemoteIP(r),
 	})
 	plugin.HandleHTTP(w, r.WithContext(ctx), repo, cleanPath, h.rt)
