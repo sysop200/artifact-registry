@@ -15,6 +15,7 @@ import {
   FolderTree,
   KeyRound,
   RefreshCw,
+  Search as SearchIcon,
   Terminal,
   Trash2,
 } from 'lucide-react';
@@ -34,6 +35,7 @@ function formatBytes(b = 0): string {
 
 interface TreeBranchProps {
   repoName: string;
+  repoType?: string;
   path: string;
   depth: number;
   selectedAssetId: string | null;
@@ -43,6 +45,7 @@ interface TreeBranchProps {
 
 function TreeBranch({
   repoName,
+  repoType,
   path,
   depth,
   selectedAssetId,
@@ -63,9 +66,15 @@ function TreeBranch({
     );
   }
   if (nodes.length === 0 && depth === 0) {
+    const emptyHint =
+      repoType === 'mirroring'
+        ? 'Зеркало пока пусто. Запустите синхронизацию в разделе «Администрирование → Репозитории».'
+        : repoType === 'proxy'
+          ? 'Кэш proxy-репозитория пока пуст. Артефакты появятся здесь после первого запроса клиента.'
+          : 'Репозиторий пока пуст. Загрузите артефакты через раздел «Загрузка» или CLI.';
     return (
       <div className="p-4 text-xs text-[var(--ar-text-muted)]">
-        Репозиторий пока пуст. Загрузите артефакты через раздел «Загрузка» или CLI.
+        {emptyHint}
       </div>
     );
   }
@@ -118,6 +127,7 @@ function TreeBranch({
             {!node.is_leaf && isOpen && (
               <TreeBranch
                 repoName={repoName}
+                repoType={repoType}
                 path={node.request_path}
                 depth={depth + 1}
                 selectedAssetId={selectedAssetId}
@@ -144,6 +154,7 @@ export function BrowsePage({ me }: { me: MeResponse }) {
 
   const [selectedRepo, setSelectedRepo] = useState(repoParam ?? '');
   const [selectedAssetId, setSelectedAssetId] = useState<string | null>(null);
+  const [repoFilter, setRepoFilter] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [copied, setCopied] = useState('');
   const [errMsg, setErrMsg] = useState('');
@@ -153,19 +164,38 @@ export function BrowsePage({ me }: { me: MeResponse }) {
       if (repos.length === 0 || repos.some((r) => r.name === repoParam)) {
         setSelectedRepo(repoParam);
       } else {
-        setSelectedRepo(repos[0]?.name ?? '');
+        setSelectedRepo('');
       }
       setSelectedAssetId(null);
-    } else if ((!selectedRepo || !repos.some((r) => r.name === selectedRepo)) && repos.length > 0) {
-      setSelectedRepo(repos[0].name);
-      setSelectedAssetId(null);
-    } else if (repos.length === 0 && selectedRepo) {
+    } else {
       setSelectedRepo('');
       setSelectedAssetId(null);
     }
-  }, [repoParam, repos, selectedRepo]);
+  }, [repoParam, repos]);
 
   const currentRepo = repos.find((r) => r.name === selectedRepo);
+
+  const filteredRepos = repos.filter((r) => {
+    const q = repoFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      r.name.toLowerCase().includes(q) ||
+      r.format.toLowerCase().includes(q) ||
+      r.type.toLowerCase().includes(q)
+    );
+  });
+
+  const enterRepo = (name: string) => {
+    setSelectedRepo(name);
+    setSelectedAssetId(null);
+    navigate(`/browse/${encodeURIComponent(name)}`);
+  };
+
+  const exitToRepoList = () => {
+    setSelectedRepo('');
+    setSelectedAssetId(null);
+    navigate('/browse');
+  };
 
   const { data: repoDetail, isLoading: repoDetailLoading } = useQuery({
     queryKey: ['repository-detail', selectedRepo],
@@ -217,26 +247,22 @@ export function BrowsePage({ me }: { me: MeResponse }) {
         </div>
 
         <div className="flex items-center gap-2">
-          <select
-            value={selectedRepo}
-            onChange={(e) => {
-              const v = e.target.value;
-              setSelectedRepo(v);
-              setSelectedAssetId(null);
-              navigate(v ? `/browse/${encodeURIComponent(v)}` : '/browse');
-            }}
-            className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm font-medium"
-          >
-            {repos.length === 0 && <option value="">Нет доступных репозиториев</option>}
-            {repos.map((r) => (
-              <option key={r.id} value={r.name}>
-                {r.name} ({r.format} / {r.type})
-              </option>
-            ))}
-          </select>
+          {selectedRepo && (
+            <button
+              type="button"
+              onClick={exitToRepoList}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] hover:bg-[var(--ar-hover)] text-sm font-medium cursor-pointer"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span>Все репозитории</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setRefreshKey((k) => k + 1)}
+            onClick={() => {
+              setRefreshKey((k) => k + 1);
+              qc.invalidateQueries({ queryKey: ['repositories'] });
+            }}
             title="Обновить дерево"
             className="p-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] hover:bg-[var(--ar-hover)] cursor-pointer"
           >
@@ -253,45 +279,161 @@ export function BrowsePage({ me }: { me: MeResponse }) {
 
       {isLoading ? (
         <div className="p-6 text-sm text-[var(--ar-text-muted)]">Загрузка репозиториев...</div>
-      ) : !selectedRepo ? (
+      ) : repos.length === 0 ? (
         <div className="p-8 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm text-[var(--ar-text-muted)]">
           Нет репозиториев, доступных для просмотра. Обратитесь к администратору для выдачи прав или войдите в систему.
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          {/* Левая колонка: дерево BrowseNode */}
+          {/* Левая колонка: список всех репозиториев ИЛИ дерево файлов выбранного репозитория */}
           <div className="lg:col-span-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] p-3 min-h-[420px] max-h-[75vh] overflow-y-auto">
-            <button
-              type="button"
-              onClick={() => setSelectedAssetId(null)}
-              title="Показать конфигурацию подключения репозитория"
-              className={`w-full px-2.5 py-2 mb-2 border-b border-[var(--ar-border)] flex items-center justify-between text-xs rounded-md transition-colors cursor-pointer ${
-                !selectedAssetId
-                  ? 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] font-semibold'
-                  : 'text-[var(--ar-text-muted)] hover:bg-[var(--ar-hover)]'
-              }`}
-            >
-              <span className="inline-flex items-center gap-1.5 font-semibold truncate">
-                <Database className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{selectedRepo}</span>
-              </span>
-              <span className="font-mono shrink-0">
-                {currentRepo?.format} / {currentRepo?.type}
-              </span>
-            </button>
-            <TreeBranch
-              repoName={selectedRepo}
-              path=""
-              depth={0}
-              selectedAssetId={selectedAssetId}
-              onSelectAsset={setSelectedAssetId}
-              refreshKey={refreshKey}
-            />
+            {!selectedRepo ? (
+              <div className="space-y-2">
+                <div className="px-2 pb-2 border-b border-[var(--ar-border)] flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-[var(--ar-text-muted)]">
+                    Репозитории ({repos.length})
+                  </span>
+                </div>
+                {repos.length > 3 && (
+                  <div className="relative px-1">
+                    <SearchIcon className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ar-text-muted)]" />
+                    <input
+                      type="search"
+                      value={repoFilter}
+                      onChange={(e) => setRepoFilter(e.target.value)}
+                      placeholder="Фильтр по имени, формату или типу..."
+                      className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-xs focus:outline-none focus:ring-2 focus:ring-[var(--ar-primary)]"
+                    />
+                  </div>
+                )}
+                {filteredRepos.length === 0 ? (
+                  <div className="p-4 text-xs text-[var(--ar-text-muted)]">
+                    По фильтру «{repoFilter}» репозитории не найдены.
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    {filteredRepos.map((r) => {
+                      const typeBadgeClass =
+                        r.type === 'mirroring'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/30'
+                          : r.type === 'proxy'
+                            ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/30'
+                            : 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] border-[var(--ar-primary)]/20';
+                      return (
+                        <button
+                          key={r.id}
+                          type="button"
+                          onClick={() => enterRepo(r.name)}
+                          className="w-full flex items-center justify-between gap-2 px-2.5 py-2.5 rounded-lg text-left hover:bg-[var(--ar-hover)] transition-colors cursor-pointer group"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Database className="w-4 h-4 shrink-0 text-[var(--ar-primary)]" />
+                            <div className="min-w-0">
+                              <div className="text-sm font-semibold truncate flex items-center gap-1.5">
+                                <span className="truncate">{r.name}</span>
+                                {!r.online && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--ar-surface-alt)] text-[var(--ar-text-muted)] font-normal">
+                                    Offline
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-[11px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-[var(--ar-text-muted)]">
+                              {r.format}
+                            </span>
+                            <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded border ${typeBadgeClass}`}>
+                              {r.type}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[var(--ar-text-muted)] group-hover:text-[var(--ar-primary)]" />
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="mb-2 pb-2 border-b border-[var(--ar-border)] space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={exitToRepoList}
+                    className="w-full px-2 py-1.5 rounded-md flex items-center gap-1.5 text-xs font-medium text-[var(--ar-text-muted)] hover:text-[var(--ar-text)] hover:bg-[var(--ar-hover)] transition-colors cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                    <span>Все репозитории ({repos.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAssetId(null)}
+                    title="Показать конфигурацию подключения репозитория"
+                    className={`w-full px-2.5 py-2 flex items-center justify-between text-xs rounded-md transition-colors cursor-pointer ${
+                      !selectedAssetId
+                        ? 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] font-semibold'
+                        : 'text-[var(--ar-text)] hover:bg-[var(--ar-hover)]'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 font-semibold truncate">
+                      <Database className="w-3.5 h-3.5 shrink-0" />
+                      <span className="truncate">{selectedRepo}</span>
+                    </span>
+                    <span className="font-mono shrink-0">
+                      {currentRepo?.format} / {currentRepo?.type}
+                    </span>
+                  </button>
+                </div>
+                <TreeBranch
+                  repoName={selectedRepo}
+                  repoType={currentRepo?.type}
+                  path=""
+                  depth={0}
+                  selectedAssetId={selectedAssetId}
+                  onSelectAsset={setSelectedAssetId}
+                  refreshKey={refreshKey}
+                />
+              </>
+            )}
           </div>
 
-          {/* Правая колонка: конфигурация репозитория в ОС либо детали выбранного ассета */}
+          {/* Правая колонка: подсказка корня, конфигурация репозитория в ОС либо детали выбранного ассета */}
           <div className="lg:col-span-7 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] p-5 min-h-[420px]">
-            {!selectedAssetId ? (
+            {!selectedRepo ? (
+              <div className="h-full flex flex-col justify-center space-y-4 py-8">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] flex items-center justify-center shrink-0">
+                    <FolderTree className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold">Выберите репозиторий в дереве слева</h2>
+                    <p className="text-sm text-[var(--ar-text-muted)]">
+                      Нажмите на нужный репозиторий, чтобы перейти к его файлам и увидеть готовую конфигурацию подключения в ОС.
+                    </p>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-3 pt-2">
+                  <div className="p-3 rounded-lg bg-[var(--ar-bg)] border border-[var(--ar-border)]">
+                    <div className="text-xs text-[var(--ar-text-muted)]">Hosted</div>
+                    <div className="text-xl font-bold mt-0.5">
+                      {repos.filter((r) => r.type === 'hosted').length}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[var(--ar-bg)] border border-[var(--ar-border)]">
+                    <div className="text-xs text-[var(--ar-text-muted)]">Proxy</div>
+                    <div className="text-xl font-bold mt-0.5">
+                      {repos.filter((r) => r.type === 'proxy').length}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-lg bg-[var(--ar-bg)] border border-[var(--ar-border)]">
+                    <div className="text-xs text-[var(--ar-text-muted)]">Mirroring</div>
+                    <div className="text-xl font-bold mt-0.5">
+                      {repos.filter((r) => r.type === 'mirroring').length}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : !selectedAssetId ? (
               repoDetailLoading || !repoDetail ? (
                 <div className="text-sm text-[var(--ar-text-muted)]">
                   Загрузка конфигурации подключения репозитория...

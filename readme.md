@@ -5,7 +5,7 @@
 Поставляется в виде **единого статического бинарного файла** (`CGO_ENABLED=0`, ~21 МБ) без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
 > **Текущая версия:** `v1.1.0` (реализованы Фазы 0–4.5 дорожной карты, включая Mirroring RPM/APT)  
-> **Лицензия:** [MIT](LICENSE)  
+> **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
 > **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Инструкция по установке](docs/INSTALLATION.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
 
 ---
@@ -276,7 +276,7 @@ artifact-registry/
 │   └── webhook/                   # Асинхронные вебхуки с подписью HMAC-SHA256
 ├── web/                           # React 19 + TypeScript + Vite 6 + Tailwind v4 SPA (embed.go)
 ├── Makefile                       # Автоматизация сборки, тестов и локального запуска
-└── LICENSE                        # Лицензия MIT
+└── LICENSE                        # Лицензия Eclipse Public License 2.0 (EN + RU)
 ```
 
 ---

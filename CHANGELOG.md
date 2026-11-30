@@ -39,6 +39,10 @@
 - **IP-адрес клиента в Журнале аудита (`AuditLog`):** автоматический захват IP (`X-Forwarded-For` / `X-Real-IP` / `RemoteAddr`) в `authMiddleware` → `RecordAudit` и отдельный столбец **IP** в веб-интерфейсе (`Дата / Время`, `Пользователь`, `IP`, `Действие`, `Объект`, `Статус`).
 - **Документация для публикации:** подробный [readme.md](readme.md) с 13 скриншотами интерфейса (`docs/images/`), актуализированные [docs/INSTALLATION.md](docs/INSTALLATION.md), [docs/PREPROD_TESTING_PLAN.md](docs/PREPROD_TESTING_PLAN.md), [docs/install-artifact-registry.sh](docs/install-artifact-registry.sh), [docs/ROADMAP.md](docs/ROADMAP.md) и [docs/SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md).
 
+### Изменено
+- **Улучшенная навигация в разделе «Обзор» (`BrowsePage.tsx`):** убран выпадающий список `<select>`; на корневом уровне `/browse` в левой панели сразу отображается список всех доступных репозиториев (с бейджами формата/типа и фильтром), по клику на репозиторий открывается его дерево файлов с кнопкой возврата **← Все репозитории**.
+- **Лицензия проекта:** переход с MIT на **Eclipse Public License v2.0 (`EPL-2.0`)** — файл [LICENSE](LICENSE) оформлен на двух языках (официальный английский текст + справочный перевод на русский).
+
 ### Исправлено и усилено (Безопасность)
 - **Строгий гранулярный анонимный доступ (RBAC):**
   - роль `anonymous` больше не получает wildcard-право на все репозитории;
