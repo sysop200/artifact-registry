@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 350" width="980" height="350" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1B365D"/>
+    </marker>
+    <filter id="sh2" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#14213D" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="980" height="350" rx="14" fill="#F7F3EC" stroke="#DDD4C4" stroke-width="1.5"/>
+  <text x="28" y="34" font-size="16" font-weight="700" fill="#14213D">Модель безопасности, RBAC и аудита Artifact Registry</text>
+  <text x="28" y="53" font-size="12" fill="#5C564C">Многоуровневая проверка каждого HTTP/OCI-запроса с записью IP-адреса клиента в Журнал аудита</text>
+
+  <!-- Column 1: Subjects -->
+  <rect x="24" y="76" width="210" height="202" rx="10" fill="#FFFFFF" stroke="#1B365D" stroke-width="1.5" filter="url(#sh2)"/>
+  <text x="40" y="100" font-size="12.5" font-weight="700" fill="#1B365D">1. Субъект запроса</text>
+
+  <rect x="38" y="114" width="182" height="44" rx="7" fill="#EFF6FF" stroke="#BFDBFE"/>
+  <text x="48" y="132" font-size="11.5" font-weight="700" fill="#1E40AF">Пользователь (Web UI)</text>
+  <text x="48" y="148" font-size="10.5" fill="#5C564C">JWT HttpOnly Cookie + CSRF</text>
+
+  <rect x="38" y="168" width="182" height="44" rx="7" fill="#EFE8DC" stroke="#DDD4C4"/>
+  <text x="48" y="186" font-size="11.5" font-weight="700" fill="#14213D">CI/CD и CLI (PAT)</text>
+  <text x="48" y="202" font-size="10.5" fill="#5C564C">Basic / Bearer User Token</text>
+
+  <rect x="38" y="222" width="182" height="44" rx="7" fill="#FEF3C7" stroke="#FCD34D"/>
+  <text x="48" y="240" font-size="11.5" font-weight="700" fill="#92400E">Анонимный гость</text>
+  <text x="48" y="256" font-size="10.5" fill="#92400E">Выкл. по умолчанию (Strict RO)</text>
+
+  <line x1="234" y1="177" x2="262" y2="177" stroke="#1B365D" stroke-width="2" marker-end="url(#ar2)"/>
+
+  <!-- Column 2: Roles -->
+  <rect x="266" y="76" width="214" height="202" rx="10" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" filter="url(#sh2)"/>
+  <text x="282" y="100" font-size="12.5" font-weight="700" fill="#1D4ED8">2. Роли RBAC</text>
+  <text x="282" y="122" font-size="11" fill="#14213D">• ar-admin (полные права)</text>
+  <text x="282" y="140" font-size="11" fill="#14213D">• developer / deployer</text>
+  <text x="282" y="158" font-size="11" fill="#14213D">• anonymous (редактируется,</text>
+  <text x="292" y="173" font-size="10.5" fill="#5C564C">только read/browse на</text>
+  <text x="292" y="187" font-size="10.5" fill="#5C564C">выбранные репозитории)</text>
+  <rect x="280" y="204" width="186" height="60" rx="7" fill="#DBEAFE"/>
+  <text x="290" y="223" font-size="11" font-weight="700" fill="#1B365D">Иерархия ролей</text>
+  <text x="290" y="239" font-size="10.5" fill="#14213D">Роль может наследовать</text>
+  <text x="290" y="254" font-size="10.5" fill="#14213D">привилегии и другие роли</text>
+
+  <line x1="480" y1="177" x2="508" y2="177" stroke="#1B365D" stroke-width="2" marker-end="url(#ar2)"/>
+
+  <!-- Column 3: Privileges + CSEL -->
+  <rect x="512" y="76" width="222" height="202" rx="10" fill="#FFFFFF" stroke="#15803D" stroke-width="1.5" filter="url(#sh2)"/>
+  <text x="528" y="100" font-size="12.5" font-weight="700" fill="#15803D">3. Привилегии + CSEL</text>
+  <rect x="526" y="114" width="194" height="44" rx="7" fill="#F0FDF4" stroke="#86EFAC"/>
+  <text x="536" y="132" font-size="10.5" font-weight="700" fill="#14532D">Формат маски:</text>
+  <text x="536" y="148" font-size="10" font-family="monospace" fill="#14532D">ar:domain:format:repo:action</text>
+
+  <text x="528" y="178" font-size="11" fill="#14213D">• read / browse — просмотр</text>
+  <text x="528" y="195" font-size="11" fill="#14213D">• add / edit — публикация</text>
+  <text x="528" y="212" font-size="11" fill="#14213D">• delete — удаление</text>
+  <text x="528" y="232" font-size="11" font-weight="600" fill="#1B365D">+ Content Selectors (CSEL):</text>
+  <text x="528" y="248" font-size="10.5" fill="#5C564C">Ограничение доступа до</text>
+  <text x="528" y="263" font-size="10.5" fill="#5C564C">конкретного пути / префикса</text>
+
+  <line x1="734" y1="177" x2="762" y2="177" stroke="#1B365D" stroke-width="2" marker-end="url(#ar2)"/>
+
+  <!-- Column 4: Enforcement -->
+  <rect x="766" y="76" width="190" height="202" rx="10" fill="#1B365D" filter="url(#sh2)"/>
+  <text x="782" y="100" font-size="12.5" font-weight="700" fill="#FFFFFF">4. Решение и Защита</text>
+  <text x="782" y="126" font-size="11" fill="#4ADE80" font-weight="700">✓ 200 OK / 201 Created</text>
+  <text x="782" y="145" font-size="11" fill="#F87171" font-weight="700">✕ 401 / 403 Forbidden</text>
+  <text x="782" y="164" font-size="11" fill="#FBBF24" font-weight="700">❄ 503 Read-Only Freeze</text>
+  <line x1="782" y1="180" x2="940" y2="180" stroke="#3B629B"/>
+  <text x="782" y="200" font-size="11" fill="#DBEAFE">Фильтрация в:</text>
+  <text x="782" y="218" font-size="10.5" fill="#E2E8F0">• HTTPBridge и OCI v2</text>
+  <text x="782" y="234" font-size="10.5" fill="#E2E8F0">• SQL Поиска и Browse</text>
+  <text x="782" y="250" font-size="10.5" fill="#E2E8F0">• GPG-ключах и SSE</text>
+  <text x="782" y="266" font-size="10.5" fill="#E2E8F0">• Route Guards в SPA</text>
+
+  <!-- Bottom Audit Log Banner -->
+  <rect x="24" y="294" width="932" height="38" rx="8" fill="#FFFFFF" stroke="#DDD4C4" stroke-width="1.2"/>
+  <text x="490" y="317" font-size="12" font-weight="600" fill="#14213D" text-anchor="middle">Журнал аудита (audit_logs): фиксирует Дату/Время · Пользователя · IP клиента · Действие · Объект · Статус</text>
+</svg>

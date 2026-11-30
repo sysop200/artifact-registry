@@ -1,0 +1,1141 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Инструкция администратора — Artifact Registry v1.1.0</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Мобильная верхняя панель -->
+  <div class="mobile-topbar">
+    <strong>Artifact Registry v1.1.0 — Руководство</strong>
+    <button type="button" class="mobile-menu-btn" id="mobileMenuBtn">☰ Содержание</button>
+  </div>
+
+  <div class="layout">
+    <!-- Боковая панель навигации -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-brand">
+        <div class="brand-row">
+          <div class="brand-logo">AR</div>
+          <div>
+            <div class="brand-title">Artifact Registry</div>
+            <div class="brand-sub">Инструкция администратора · v1.1.0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="sidebar-search">
+        <input type="search" id="tocFilter" placeholder="Поиск по разделам..." aria-label="Поиск по разделам" />
+      </div>
+
+      <nav class="toc" id="tocNav">
+        <div class="toc-group-label">Знакомство</div>
+        <a href="#intro">1. Введение и архитектура</a>
+        <a href="#first-login">2. Первый вход и интерфейс</a>
+        <a href="#browse-search-upload">3. Обзор, Поиск и Загрузка</a>
+
+        <div class="toc-group-label">Хранилища и Репозитории</div>
+        <a href="#blobstores">4. Хранилища (BlobStore)</a>
+        <a href="#repo-types">5. Типы репозиториев и управление</a>
+        <a href="#formats">6. Работа с форматами (6 форматов)</a>
+        <a href="#fmt-raw" class="toc-sub">6.1. Raw (произвольные файлы)</a>
+        <a href="#fmt-apt" class="toc-sub">6.2. APT / DEB (+ GPG)</a>
+        <a href="#fmt-rpm" class="toc-sub">6.3. RPM / YUM / DNF (+ GPG)</a>
+        <a href="#fmt-pypi" class="toc-sub">6.4. PyPI (pip / twine)</a>
+        <a href="#fmt-npm" class="toc-sub">6.5. npm (обычные и @scope)</a>
+        <a href="#fmt-oci" class="toc-sub">6.6. Docker / OCI и Helm OCI</a>
+        <a href="#mirroring">7. Зеркалирование (Mirroring RPM/APT)</a>
+        <a href="#mirror-modes" class="toc-sub">7.1. Режимы re_sign и verbatim</a>
+        <a href="#mirror-setup" class="toc-sub">7.2. Пошаговая настройка зеркала</a>
+        <a href="#mirror-run" class="toc-sub">7.3. Dry-Run, запуск, Prune и Cron</a>
+
+        <div class="toc-group-label">Политики и Безопасность</div>
+        <a href="#policies">8. Политики контента</a>
+        <a href="#security">9. Безопасность, RBAC и Аудит</a>
+        <a href="#sec-rbac" class="toc-sub">9.1. Пользователи, роли, привилегии</a>
+        <a href="#sec-anon" class="toc-sub">9.2. Строгий анонимный доступ</a>
+        <a href="#sec-ssl-audit" class="toc-sub">9.3. SSL TrustStore и Аудит (IP)</a>
+
+        <div class="toc-group-label">Эксплуатация</div>
+        <a href="#operations">10. Cron, интеграции и диагностика</a>
+        <a href="#server-ops">11. CLI, резервное копирование, FAQ</a>
+      </nav>
+
+      <div class="sidebar-footer">
+        <button type="button" class="sidebar-btn" id="themeToggle">🌙 Тема</button>
+        <button type="button" class="sidebar-btn" onclick="window.print()">🖨️ Печать / PDF</button>
+      </div>
+    </aside>
+
+    <!-- Основное содержимое -->
+    <main class="main">
+      <div class="content-container">
+
+        <!-- Титульный баннер -->
+        <header class="hero">
+          <div class="hero-badge-row">
+            <span class="hero-badge">Версия ПО: v1.1.0</span>
+            <span class="hero-badge">Документ: Руководство администратора</span>
+            <span class="hero-badge">Язык интерфейса: RU</span>
+          </div>
+          <h1>Инструкция администратора Artifact Registry</h1>
+          <p>
+            Пошаговое практическое руководство по администрированию, настройке безопасности, управлению хранилищами,
+            созданию и обслуживанию репозиториев типов <strong>Hosted</strong>, <strong>Proxy</strong> и
+            <strong>Mirroring</strong>, а также ежедневной эксплуатации системы.
+          </p>
+          <div class="hero-meta">
+            <span><strong>Форматы:</strong> raw · apt · rpm · pypi · npm · docker/oci</span>
+            <span><strong>БД:</strong> PostgreSQL 16+</span>
+            <span><strong>Подсказка:</strong> нажмите на любой скриншот или схему для увеличения</span>
+          </div>
+        </header>
+
+        <!-- ==================== РАЗДЕЛ 1 ==================== -->
+        <section class="doc-section" id="intro">
+          <h2><span class="sec-num">1</span> Введение и архитектура системы</h2>
+          <p>
+            <strong>Artifact Registry</strong> — корпоративный менеджер артефактов и пакетных репозиториев,
+            предназначенный для централизованного хранения, публикации, кэширования, полного локального зеркалирования
+            и контроля доступа к программным пакетам, контейнерным образам и бинарным файлам.
+          </p>
+          <p>
+            Система поставляется в виде единого статического исполняемого файла <code>artifact-registry</code>
+            (написан на Go, не требует JVM или интерпретаторов) со встроенным веб-интерфейсом на React 19.
+            Все метаданные, настройки безопасности, расписания и журнал аудита хранятся в <strong>PostgreSQL 16+</strong>,
+            а бинарные файлы — в файловых хранилищах <strong>FileBlobStore</strong>.
+          </p>
+
+          <figure class="diagram">
+            <img src="images/diagram-architecture.svg" alt="Архитектура Artifact Registry v1.1.0" />
+            <figcaption>Рис. 1. Высокоуровневая архитектура компонентов Artifact Registry v1.1.0</figcaption>
+          </figure>
+
+          <div class="grid-3">
+            <div class="card">
+              <h4>Единая точка распространения</h4>
+              <p>Поддержка 6 ключевых форматов: <code>raw</code>, <code>apt</code>, <code>rpm</code>, <code>pypi</code>, <code>npm</code> и единого <code>docker / oci</code> (включая Helm OCI).</p>
+            </div>
+            <div class="card">
+              <h4>Безопасность по умолчанию</h4>
+              <p>Argon2id, AES-256-GCM для секретов, гранулярный RBAC, строгий анонимный доступ, Anti-SSRF, SSL TrustStore и журнал аудита с IP клиента.</p>
+            </div>
+            <div class="card">
+              <h4>Автономность и Mirroring</h4>
+              <p>Локальное зеркалирование <code>rpm</code> и <code>apt</code> репозиториев с Dry-Run оценкой, фильтрами, своей GPG-подписью или режимом 1-в-1.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 2 ==================== -->
+        <section class="doc-section" id="first-login">
+          <h2><span class="sec-num">2</span> Первый вход и обзор веб-интерфейса</h2>
+
+          <h3>2.1. Первый вход и смена пароля администратора</h3>
+          <p>
+            После первого запуска сервера система автоматически создаёт учётную запись <code>admin</code> со случайным
+            одноразовым паролем и записывает его в файл <code>&lt;data_dir&gt;/admin.password</code>
+            (например, <code>/var/lib/artifact-registry/admin.password</code>).
+          </p>
+
+          <ol class="steps">
+            <li>Откройте в браузере адрес вашего сервера (например, <code>https://registry.example.com</code> или <code>http://localhost:8081</code>).</li>
+            <li>Прочитайте временный пароль на сервере командой <code>cat /var/lib/artifact-registry/admin.password</code> и войдите под пользователем <code>admin</code>.</li>
+            <li>Система автоматически перенаправит вас на экран <strong>обязательной смены пароля (Onboarding)</strong>. Задайте надёжный постоянный пароль (минимум 8 символов).</li>
+            <li>После сохранения нового пароля файл <code>admin.password</code> автоматически удаляется с диска.</li>
+          </ol>
+
+          <div class="callout callout-info">
+            <span class="callout-title">Если пароль администратора утерян</span>
+            Выполните на сервере команду <code>artifact-registry reset-password -c /etc/artifact-registry/config.yaml</code> —
+            система сгенерирует новый временный пароль и запишет его в <code>admin.password</code>, после чего повторно запросит смену пароля при входе.
+          </div>
+
+          <h3>2.2. Устройство веб-интерфейса</h3>
+          <figure class="screenshot">
+            <img src="images/basic.png" alt="Главная страница Artifact Registry" />
+            <figcaption>Рис. 2. Главная страница веб-интерфейса: сводка по репозиториям, хранилищам и активным форматам</figcaption>
+          </figure>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Элемент интерфейса</th>
+                  <th>Расположение</th>
+                  <th>Назначение</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><strong>Верхняя панель (Header)</strong></td>
+                  <td>Сверху на всех страницах</td>
+                  <td>Версия ПО, строка <em>быстрого поиска</em> (по имени, пакету или SHA-256), переключатель <em>светлой сине-бежевой / тёмной темы</em>, быстрый доступ к <strong>PAT</strong>, профилю пользователя и кнопке выхода.</td>
+                </tr>
+                <tr>
+                  <td><strong>Основное меню (левый тёмно-синий сайдбар)</strong></td>
+                  <td>Слева (можно свернуть)</td>
+                  <td><strong>Главная</strong>, <strong>Поиск</strong>, <strong>Обзор</strong>, <strong>Загрузка</strong> (видна при наличии прав публикации) и <strong>Администрирование</strong> (только для ролей с административными правами).</td>
+                </tr>
+                <tr>
+                  <td><strong>Вторичная панель администрирования</strong></td>
+                  <td>Открывается внутри раздела <em>Администрирование</em></td>
+                  <td>Три тематических блока: <strong>Репозитории</strong> (Репозитории, BlobStore, Политики очистки, Правила маршрутизации, Content Selectors), <strong>Безопасность</strong> (Пользователи, Роли, Привилегии, Анонимный доступ, SSL TrustStore, Журнал аудита) и <strong>Система</strong> (Задачи Cron, HTTP Прокси, Почта SMTP, Вебхуки, Логи и Support ZIP, REST API, Режим Read-Only).</td>
+                </tr>
+                <tr>
+                  <td><strong>Баннер Read-Only Freeze</strong></td>
+                  <td>Оранжевая полоса в самом верху</td>
+                  <td>Появляется при активации режима «только чтение» — сигнализирует, что запись артефактов и изменение настроек временно заблокированы.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>2.3. Профиль пользователя и персональные API-токены (PAT)</h3>
+          <p>
+            Для интеграции с CI/CD (GitLab CI, Jenkins, GitHub Actions) и пакетными менеджерами <strong>не рекомендуется</strong>
+            использовать основной пароль учётной записи. Вместо него выпускайте персональные токены (PAT):
+          </p>
+          <ol class="steps">
+            <li>Нажмите на кнопку <span class="ui-path">PAT</span> в правом верхнем углу (или откройте <span class="ui-path">Профиль → API-токены (PAT)</span>).</li>
+            <li>Укажите понятное описание токена (например, <code>gitlab-runner-prod</code>) и при необходимости срок действия.</li>
+            <li>Нажмите <strong>Создать токен</strong> и сразу скопируйте пару <code>nameCode</code> / <code>passCode</code> — секретная часть показывается только один раз.</li>
+            <li>Используйте токен в CLI вместо логина и пароля (Basic Auth) или в заголовке <code>Authorization: Bearer &lt;token&gt;</code>. В любой момент скомпрометированный токен можно отозвать одной кнопкой без смены пароля пользователя.</li>
+          </ol>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 3 ==================== -->
+        <section class="doc-section" id="browse-search-upload">
+          <h2><span class="sec-num">3</span> Обзор (Browse), Поиск (Search) и Загрузка (Upload)</h2>
+
+          <h3>3.1. Обзор репозиториев и автогенерация инструкций подключения</h3>
+          <p>
+            Раздел <span class="ui-path">Обзор</span> позволяет просматривать содержимое всех доступных пользователю
+            репозиториев в виде привычного дерева каталогов. При выборе <strong>любого репозитория</strong> в правой
+            панели сразу отображается готовый блок конфигурации подключения для операционной системы или пакетного
+            менеджера (<code>apt</code>, <code>dnf/yum</code>, <code>pip/twine</code>, <code>npm</code>, <code>docker/helm</code>, <code>curl</code>)
+            с актуальным URL вашего сервера и кнопкой копирования.
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/browse_repo.png" alt="Обзор репозитория и готовые сниппеты подключения в ОС" />
+            <figcaption>Рис. 3. Раздел «Обзор»: при выборе репозитория автоматически формируется инструкция подключения для клиентов ОС</figcaption>
+          </figure>
+
+          <p>
+            При клике на конкретный файл в дереве открывается <strong>карточка ассета</strong>: размер, MIME-тип,
+            количество скачиваний, дата публикации, контрольные суммы (<code>SHA-256</code>, <code>SHA-1</code>,
+            <code>SHA-512</code>, <code>MD5</code>), готовая команда скачивания <code>curl</code>, кнопка прямой загрузки
+            и (при наличии прав <code>delete</code>) кнопка удаления файла.
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/browse_file.png" alt="Карточка файла в дереве Обзора" />
+            <figcaption>Рис. 4. Карточка файла в разделе «Обзор»: контрольные суммы, метаданные и команда скачивания</figcaption>
+          </figure>
+
+          <h3>3.2. Полнотекстовый поиск (Search)</h3>
+          <p>
+            Раздел <span class="ui-path">Поиск</span> (и строка быстрого поиска в шапке) использует индекс PostgreSQL
+            <code>TSVECTOR + pg_trgm</code> с обязательной фильтрацией по правам RBAC на уровне SQL-запроса —
+            пользователь никогда не увидит в выдаче артефакты из недоступных ему репозиториев.
+          </p>
+          <ul>
+            <li>Поддерживается поиск по части имени пакета/файла, версии, формату (<code>apt</code>, <code>rpm</code>, <code>pypi</code>, <code>npm</code>, <code>oci</code>, <code>raw</code>), имени репозитория и точному хэшу <strong>SHA-256</strong>.</li>
+            <li>Если поисковый индекс был повреждён или требует переиндексации после ручных операций, администратор может запустить задачу <code>repository.search-rebuild</code> в планировщике Cron.</li>
+          </ul>
+
+          <h3>3.3. Ручная загрузка артефактов через Web UI</h3>
+          <p>
+            Раздел <span class="ui-path">Загрузка</span> предназначен для разовой публикации файлов без использования CLI
+            в активные локальные (<code>hosted</code>) репозитории форматов <code>raw</code>, <code>apt</code> (<code>.deb</code>),
+            <code>rpm</code> (<code>.rpm</code>), <code>pypi</code> (<code>.whl</code> / <code>.tar.gz</code>) и <code>npm</code> (<code>.tgz</code>).
+          </p>
+          <ol class="steps">
+            <li>Откройте <span class="ui-path">Загрузка</span> и выберите целевой <code>hosted</code>-репозиторий.</li>
+            <li>Для <code>raw</code> при необходимости укажите <em>Директорию</em> (например, <code>releases/v1.0</code>) или точный путь файла; для <code>rpm</code> — опциональный подкаталог (например, <code>el9/x86_64</code>).</li>
+            <li>Выберите локальный файл и нажмите <strong>Загрузить</strong>.</li>
+            <li>Для <code>apt</code> и <code>rpm</code> система автоматически разберёт заголовки пакета, сохранит его в нужном месте и пересоберёт/подпишет GPG-индексы.</li>
+          </ol>
+          <div class="callout callout-tip">
+            <span class="callout-title">Для Docker и Helm OCI</span>
+            Контейнерные образы и OCI-чарты загружаются стандартными командами <code>docker push</code> / <code>podman push</code> / <code>helm push oci://...</code> (см. раздел <a href="#fmt-oci">6.6</a>).
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 4 ==================== -->
+        <section class="doc-section" id="blobstores">
+          <h2><span class="sec-num">4</span> Хранилища бинарных данных (BlobStore)</h2>
+          <p>
+            <strong>BlobStore</strong> — физическое хранилище бинарных файлов артефактов на диске сервера.
+            Каждый репозиторий при создании привязывается к конкретному BlobStore. При инициализации система
+            автоматически создаёт хранилище <code>default</code> (каталог <code>&lt;data_dir&gt;/blobs/default</code>).
+          </p>
+
+          <h3>Зачем создавать несколько BlobStore?</h3>
+          <ul>
+            <li><strong>Размещение на разных дисках/томах:</strong> например, быстрый NVMe для Docker-образов и ёмкий HDD/NFS-массив для зеркал <code>rpm</code>/<code>apt</code>.</li>
+            <li><strong>Изоляция по квотам:</strong> чтобы кэш прокси-репозитория или крупное зеркало не заполнили весь диск и не остановили публикацию критичных релизов.</li>
+          </ul>
+
+          <h3>Пошаговое создание нового BlobStore</h3>
+          <ol class="steps">
+            <li>Перейдите в <span class="ui-path">Администрирование → Хранилища (BlobStore)</span>.</li>
+            <li>В форме <strong>Создать файловое хранилище</strong> заполните:
+              <ul>
+                <li><strong>Название *</strong> — уникальное латинское имя (например, <code>os-mirrors</code> или <code>docker-blobs</code>).</li>
+                <li><strong>Путь на диске</strong> — абсолютный путь к смонтированному каталогу (например, <code>/mnt/storage/os-mirrors</code>). Если оставить пустым, создастся <code>./data/blobs/&lt;name&gt;</code>. Пользователь ОС, от которого запущен сервис (<code>artifact-registry</code>), должен иметь права на запись в этот каталог.</li>
+                <li><strong>Мягкая квота (опционально):</strong>
+                  <ul>
+                    <li><code>spaceUsedQuota</code> — максимально допустимый занятый объём (в МБ);</li>
+                    <li><code>spaceRemainingQuota</code> — минимальный запас свободного места на диске (в МБ).</li>
+                  </ul>
+                </li>
+              </ul>
+            </li>
+            <li>Нажмите <strong>Создать хранилище</strong>. В таблице сразу появятся счётчик блобов, занятый/свободный объём и статус квоты.</li>
+          </ol>
+
+          <div class="callout callout-warn">
+            <span class="callout-title">Важно: удаление файлов и возврат места на диске (Soft-Delete &amp; Compact)</span>
+            Удаление артефакта в Web UI или политикой очистки сначала помечает бинарный блок как «мягко удалённый» (<em>soft-delete</em>),
+            чтобы не прерывать активные скачивания. Реальное освобождение дискового пространства выполняется задачей планировщика
+            <strong><code>blobstore.compact</code></strong> (рекомендуется настроить её ежедневный ночной запуск в разделе <a href="#operations">Задачи Cron</a>).
+            Для актуализации статистики используйте задачу <code>blobstore.recalculate</code>.
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 5 ==================== -->
+        <section class="doc-section" id="repo-types">
+          <h2><span class="sec-num">5</span> Типы репозиториев и управление ими</h2>
+          <p>
+            Artifact Registry поддерживает три фундаментальных типа репозиториев: <strong>Hosted</strong>,
+            <strong>Proxy</strong> и <strong>Mirroring</strong>. От выбранного типа зависит жизненный цикл файлов и
+            схема работы клиентов.
+          </p>
+
+          <figure class="diagram">
+            <img src="images/diagram-repo-types.svg" alt="Сравнение типов репозиториев Hosted, Proxy и Mirroring" />
+            <figcaption>Рис. 5. Сравнение типов репозиториев: Hosted (локальный), Proxy (кэширующий) и Mirroring (полное зеркало)</figcaption>
+          </figure>
+
+          <h3>Матрица выбора типа репозитория</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Сценарий использования</th>
+                  <th>Рекомендуемый тип</th>
+                  <th>Почему именно этот тип</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Публикация собственных пакетов компании, сборок CI/CD, Docker-образов</td>
+                  <td><span class="badge badge-blue">hosted</span></td>
+                  <td>Полный контроль записи (<code>allow</code> / <code>allow_once</code> / <code>deny</code>), автогенерация индексов и локальная GPG-подпись.</td>
+                </tr>
+                <tr>
+                  <td>Ускорение сборок с PyPI, npmjs, Docker Hub, без выкачивания всего внешнего интернета</td>
+                  <td><span class="badge badge-amber">proxy</span></td>
+                  <td>Кэширует только реально запрошенные пакеты, экономит диск, защищает от перебоев upstream через <em>Auto-Block</em> и stale-кэш.</td>
+                </tr>
+                <tr>
+                  <td>Гарантированное локальное зеркало ОС-репозитория (RHEL/Rocky/Astra/Debian/Ubuntu) с полным контролем версий</td>
+                  <td><span class="badge badge-green">mirroring</span></td>
+                  <td>Скачивает репозиторий целиком (или по фильтрам) заранее по кнопке/Cron, защищён от случайного удаления вендором (<code>prune</code>), работает автономно.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Создание, просмотр и редактирование репозиториев</h3>
+          <figure class="screenshot">
+            <img src="images/admin_pages.png" alt="Страница администрирования репозиториев" />
+            <figcaption>Рис. 6. Раздел «Администрирование → Репозитории»: список репозиториев, карточка параметров и быстрые действия</figcaption>
+          </figure>
+
+          <p>В разделе <span class="ui-path">Администрирование → Репозитории</span> администратору доступны:</p>
+          <ul>
+            <li><strong>Создание репозитория:</strong> выбор формата, типа (<code>hosted</code> / <code>proxy</code> / <code>mirroring</code>), хранилища <code>BlobStore</code>, политики записи, параметров upstream/зеркала и GPG.</li>
+            <li><strong>Редактирование существующего репозитория:</strong> кнопка <strong>Редактировать</strong> в строке таблицы или в карточке репозитория позволяет изменять описание, статус <code>Online</code>, политику записи, URL/авторизацию/TTL прокси, все параметры зеркалирования (режим подписи, фильтры, <code>prune</code>, потоки, лимит МБ/с), привязанные политики очистки, правила маршрутизации и выделенный порт OCI <strong>без пересоздания репозитория и без потери данных</strong>.</li>
+            <li><strong>Пересборка индексов:</strong> кнопка <strong>Пересобрать индекс</strong> для <code>apt</code> и <code>rpm</code> принудительно регенерирует метаданные и переподписывает их GPG-ключом.</li>
+            <li><strong>Экспорт GPG-ключа:</strong> кнопка скачивания публичного ключа (или URL <code>/api/v1/repositories/&lt;name&gt;/gpg-key</code>) для установки на клиентских серверах.</li>
+            <li><strong>Отключение (<code>Online = false</code>):</strong> временно закрывает репозиторий для клиентских запросов без удаления файлов.</li>
+          </ul>
+
+          <div class="callout callout-danger">
+            <span class="callout-title">Удаление репозитория необратимо</span>
+            При удалении репозитория удаляются его метаданные, настройки и ссылки на все ассеты в базе данных (бинарные блоки помечаются для очистки задачей <code>blobstore.compact</code>). Перед удалением промышленных репозиториев обязательно убедитесь в наличии резервной копии.
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 6 ==================== -->
+        <section class="doc-section" id="formats">
+          <h2><span class="sec-num">6</span> Пошаговая работа со всеми форматами репозиториев</h2>
+          <p>
+            Ниже приведены конкретные инструкции по настройке в Web UI и подключению клиентов для каждого из 6 форматов.
+            В примерах замените <code>https://registry.example.com</code> на адрес вашего сервера, а <code>USER:TOKEN</code> — на учётные данные или API-токен (PAT).
+          </p>
+
+          <!-- 6.1 RAW -->
+          <h3 id="fmt-raw">6.1. Формат <code>raw</code> (произвольные файлы, архивы, прошивки, ISO)</h3>
+          <p><strong>Поддерживаемые типы:</strong> <span class="badge badge-blue">hosted</span> <span class="badge badge-amber">proxy</span></p>
+          <ol class="steps">
+            <li>Создайте репозиторий: формат <code>raw</code>, тип <code>hosted</code> (например, <code>raw-releases</code>) и выберите политику записи:
+              <ul>
+                <li><code>allow</code> — перезапись файлов по тому же пути разрешена;</li>
+                <li><code>allow_once</code> — <strong>рекомендуется для релизов</strong> (повторный <code>PUT</code> по тому же пути вернёт <code>409 Conflict</code>);</li>
+                <li><code>deny</code> — только чтение.</li>
+              </ul>
+            </li>
+            <li>Для проксирования внешнего HTTP-каталога (например, архивов GNU) создайте <code>raw</code> типа <code>proxy</code> и укажите <strong>Remote URL</strong> (например, <code>https://ftp.gnu.org/gnu/hello/</code>).</li>
+          </ol>
+
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># Загрузка файла в raw hosted
+curl -fsS -u "USER:TOKEN" -T ./app-1.2.0.tar.gz \
+  "https://registry.example.com/repository/raw-releases/app/1.2.0/app-1.2.0.tar.gz"
+
+# Скачивание файла (поддерживается докачка HTTP Range / 206 и кэш ETag / 304)
+curl -fsSL -u "USER:TOKEN" \
+  "https://registry.example.com/repository/raw-releases/app/1.2.0/app-1.2.0.tar.gz" -o app-1.2.0.tar.gz
+
+# Получение JSON-метаданных файла (контрольные суммы, размер, статус)
+curl -fsS -u "USER:TOKEN" \
+  "https://registry.example.com/repository/raw-releases/app/1.2.0/app-1.2.0.tar.gz?describe=json"</code></pre>
+          </div>
+
+          <!-- 6.2 APT -->
+          <h3 id="fmt-apt">6.2. Формат <code>apt</code> / DEB (Debian, Ubuntu, Astra Linux, Kali)</h3>
+          <p><strong>Поддерживаемые типы:</strong> <span class="badge badge-blue">hosted</span> <span class="badge badge-amber">proxy</span> <span class="badge badge-green">mirroring</span></p>
+          <ol class="steps">
+            <li><strong>Hosted:</strong> создайте репозиторий формата <code>apt</code>, тип <code>hosted</code> (например, <code>apt-internal</code>). Задайте <strong>Дистрибутив</strong> (например, <code>bookworm</code> или <code>jammy</code>) и <strong>Компонент</strong> (<code>main</code>). При включённой опции автогенерации GPG система сама создаст пару ключей OpenPGP и зашифрует приватный ключ через <code>SecretBox</code>.</li>
+            <li><strong>Proxy:</strong> создайте <code>apt</code> типа <code>proxy</code> (например, <code>apt-debian-proxy</code>), укажите <strong>Remote URL</strong>: <code>http://deb.debian.org/debian</code> и дистрибутив <code>bookworm</code>.</li>
+            <li>Загрузите <code>.deb</code>-пакет через Web UI (<span class="ui-path">Загрузка</span>) или через REST API <code>/api/v1/components</code> — индексы <code>Packages.{gz,xz}</code>, <code>Release</code> и подписи <code>InRelease</code>/<code>Release.gpg</code> сгенерируются автоматически.</li>
+          </ol>
+
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># 1. Публикация .deb пакета из CI/CD
+curl -fsS -u "USER:TOKEN" \
+  -F "repository=apt-internal" \
+  -F "file=@./my-service_1.0.0_amd64.deb" \
+  "https://registry.example.com/api/v1/components"
+
+# 2. Подключение репозитория на клиентском сервере Debian/Ubuntu/Astra
+curl -fsSL -u "USER:TOKEN" "https://registry.example.com/api/v1/repositories/apt-internal/gpg-key" \
+  | sudo gpg --dearmor -o /usr/share/keyrings/ar-apt-internal.gpg
+
+# Сохраняем учётные данные отдельно (права 0600, не светим пароль в sources.list!)
+sudo install -m 600 /dev/null /etc/apt/auth.conf.d/artifact-registry.conf
+echo "machine registry.example.com login USER password TOKEN" \
+  | sudo tee /etc/apt/auth.conf.d/artifact-registry.conf >/dev/null
+
+echo "deb [signed-by=/usr/share/keyrings/ar-apt-internal.gpg] https://registry.example.com/repository/apt-internal bookworm main" \
+  | sudo tee /etc/apt/sources.list.d/ar-internal.list
+
+sudo apt-get update && sudo apt-get install -y my-service</code></pre>
+          </div>
+
+          <!-- 6.3 RPM -->
+          <h3 id="fmt-rpm">6.3. Формат <code>rpm</code> / YUM / DNF (RHEL, Rocky, AlmaLinux, РЕД ОС)</h3>
+          <p><strong>Поддерживаемые типы:</strong> <span class="badge badge-blue">hosted</span> <span class="badge badge-amber">proxy</span> <span class="badge badge-green">mirroring</span></p>
+          <ol class="steps">
+            <li><strong>Hosted:</strong> создайте репозиторий формата <code>rpm</code>, тип <code>hosted</code> (например, <code>rpm-internal</code>), задайте <strong>Глубину repodata</strong> (<code>0</code> — один общий индекс в корне репозитория; <code>1</code>/<code>2</code> — раздельные <code>repodata</code> по подкаталогам вроде <code>el9/x86_64</code>) и включите <strong>GPG-подпись</strong>.</li>
+            <li><strong>Proxy:</strong> создайте <code>rpm</code> типа <code>proxy</code> (например, <code>rpm-epel-proxy</code>) с <strong>Remote URL</strong>, например <code>https://dl.fedoraproject.org/pub/epel/9/Everything/x86_64</code>.</li>
+            <li>Загрузите <code>.rpm</code>-пакет через Web UI или HTTP <code>PUT</code> — метаданные <code>repodata/repomd.xml</code>, <code>primary.xml.gz</code>, <code>filelists.xml.gz</code>, <code>other.xml.gz</code> и подпись <code>repomd.xml.asc</code> обновятся автоматически.</li>
+          </ol>
+
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># 1. Загрузка .rpm пакета из CI/CD
+curl -fsS -u "USER:TOKEN" -T ./my-service-1.0.0-1.x86_64.rpm \
+  "https://registry.example.com/repository/rpm-internal/my-service-1.0.0-1.x86_64.rpm"
+
+# 2. Файл конфигурации /etc/yum.repos.d/ar-internal.repo на клиентском сервере
+cat &lt;&lt;'EOF' | sudo tee /etc/yum.repos.d/ar-internal.repo
+[ar-internal]
+name=Artifact Registry Internal RPM
+baseurl=https://registry.example.com/repository/rpm-internal/
+enabled=1
+repo_gpgcheck=1
+gpgcheck=0
+gpgkey=https://registry.example.com/api/v1/repositories/rpm-internal/gpg-key
+username=USER
+password=TOKEN
+EOF
+
+sudo dnf makecache --disablerepo='*' --enablerepo=ar-internal
+sudo dnf install -y my-service</code></pre>
+          </div>
+
+          <!-- 6.4 PyPI -->
+          <h3 id="fmt-pypi">6.4. Формат <code>pypi</code> (Python: <code>pip</code>, <code>twine</code>, <code>uv</code>, <code>poetry</code>)</h3>
+          <p><strong>Поддерживаемые типы:</strong> <span class="badge badge-blue">hosted</span> <span class="badge badge-amber">proxy</span></p>
+          <p>
+            Поддерживаются оба стандарта Simple Repository API — <strong>PEP 503</strong> (HTML) и <strong>PEP 691</strong> (JSON),
+            разбор метаданных <code>.whl</code> и <code>.tar.gz</code>, публикация через <code>twine</code> и кэширующее проксирование
+            <code>https://pypi.org</code> с автоматической перезаписью ссылок на ваш сервер.
+          </p>
+
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># Публикация Python-пакета в pypi-hosted
+twine upload --repository-url "https://registry.example.com/repository/pypi-hosted/" \
+  -u "USER" -p "TOKEN" dist/*
+
+# Установка пакета через pip из hosted или proxy
+pip install --index-url "https://USER:TOKEN@registry.example.com/repository/pypi-proxy/simple/" requests</code></pre>
+          </div>
+
+          <!-- 6.5 npm -->
+          <h3 id="fmt-npm">6.5. Формат <code>npm</code> (Node.js: <code>npm</code>, <code>yarn</code>, <code>pnpm</code>)</h3>
+          <p><strong>Поддерживаемые типы:</strong> <span class="badge badge-blue">hosted</span> <span class="badge badge-amber">proxy</span></p>
+          <p>
+            Поддерживаются обычные и scoped-пакеты (<code>@company/ui-kit</code>), управление тегами <code>dist-tag</code>,
+            <code>npm login</code> / <code>npm publish</code> / <code>npm unpublish</code>, поиск и проксирование
+            <code>https://registry.npmjs.org</code>.
+          </p>
+
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># Авторизация и публикация в npm-hosted
+npm login --registry="https://registry.example.com/repository/npm-hosted/"
+npm publish --registry="https://registry.example.com/repository/npm-hosted/"
+
+# Установка зависимостей через npm-proxy (удобно прописать в .npmrc)
+npm install --registry="https://registry.example.com/repository/npm-proxy/" lodash @types/node</code></pre>
+          </div>
+
+          <!-- 6.6 Docker / OCI -->
+          <h3 id="fmt-oci">6.6. Формат <code>docker</code> / <code>oci</code> (контейнерные образы и Helm OCI)</h3>
+          <p><strong>Поддерживаемые типы:</strong> <span class="badge badge-blue">hosted</span> <span class="badge badge-amber">proxy</span></p>
+          <p>
+            Artifact Registry реализует единый реестр <strong>Docker Registry HTTP API v2 + OCI Distribution v1.1</strong>
+            (включая мультиархитектурные списки, <code>referrers</code>, cross-repo mount и <strong>Helm OCI-чарты</strong>).
+            Доступны два режима адресации:
+          </p>
+          <div class="grid-2">
+            <div class="card">
+              <h4>Режим 1: Path-routing (на основном порту)</h4>
+              <p>Имя репозитория указывается первым сегментом пути образа: <code>registry.example.com/&lt;repo&gt;/team/app:1.0</code>. Не требует открытия дополнительных портов в firewall.</p>
+            </div>
+            <div class="card">
+              <h4>Режим 2: Выделенный порт (<code>http_port</code>)</h4>
+              <p>В параметрах OCI-репозитория задаётся отдельный порт (например, <code>5000</code>). Тогда клиенты работают без префикса репозитория: <code>registry.example.com:5000/team/app:1.0</code>. Порт открывается динамически без рестарта сервера!</p>
+            </div>
+          </div>
+
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># Docker push / pull (Path-routing)
+echo "TOKEN" | docker login registry.example.com -u "USER" --password-stdin
+docker tag my-app:1.0 registry.example.com/oci-hosted/backend/my-app:1.0
+docker push registry.example.com/oci-hosted/backend/my-app:1.0
+docker pull registry.example.com/oci-hosted/backend/my-app:1.0
+
+# Проксирование Docker Hub (remote_url: https://registry-1.docker.io)
+docker pull registry.example.com/oci-dockerhub-proxy/library/nginx:1.27
+
+# Публикация и скачивание Helm OCI чарта
+echo "TOKEN" | helm registry login registry.example.com -u "USER" --password-stdin
+helm push ./my-chart-1.0.0.tgz oci://registry.example.com/oci-hosted/charts
+helm pull oci://registry.example.com/oci-hosted/charts/my-chart --version 1.0.0</code></pre>
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 7 ==================== -->
+        <section class="doc-section" id="mirroring">
+          <h2><span class="sec-num">7</span> Зеркалирование репозиториев (Mirroring RPM и APT)</h2>
+          <p>
+            Начиная с версии <strong>v1.1.0</strong> в Artifact Registry доступен отдельный тип репозитория
+            <span class="badge badge-green">mirroring</span> для форматов <strong><code>rpm</code></strong> и
+            <strong><code>apt</code></strong>. Он создаёт полноценную локальную копию удалённого репозитория ОС
+            по нажатию кнопки в Web UI, через REST API или по расписанию Cron.
+          </p>
+          <p>
+            В отличие от <code>proxy</code>, зеркало скачивает пакеты <strong>заранее</strong> и гарантирует, что
+            любой сервер в вашей сети сможет установить или обновить пакеты даже при полном отключении внешнего
+            интернета. Клиентская запись (<code>PUT</code>/<code>POST</code>/<code>DELETE</code>) в mirroring-репозиторий
+            строго заблокирована (<code>403 Forbidden</code>).
+          </p>
+
+          <figure class="diagram">
+            <img src="images/diagram-mirroring-flow.svg" alt="Конвейер синхронизации Mirroring RPM и APT" />
+            <figcaption>Рис. 7. Этапы работы движка Mirroring: Discovery, фильтрация, контроль места и SHA-256, выбор режима подписи и безопасный Prune</figcaption>
+          </figure>
+
+          <h3 id="mirror-modes">7.1. Два режима подписи метаданных</h3>
+          <div class="grid-2">
+            <div class="card">
+              <h4>Режим 1: <code>re_sign</code> — Свой индекс и своя GPG-подпись</h4>
+              <ul>
+                <li><strong>Когда использовать:</strong> когда нужно отфильтровать лишние пакеты (убрать <code>debuginfo</code>, <code>src.rpm</code>, ненужные архитектуры, оставить только последние <code>N</code> версий), контролировать очистку (<code>prune</code>) и подписывать репозиторий собственным корпоративным GPG-ключом.</li>
+                <li>После загрузки пакетов Artifact Registry пересобирает <code>repodata</code> (для RPM) или <code>Packages + Release</code> (для APT) и подписывает их локальным ключом этого репозитория.</li>
+                <li>На клиентских машинах ОС подключается публичный ключ <code>/api/v1/repositories/&lt;name&gt;/gpg-key</code> (готовая команда сразу видна в разделе <span class="ui-path">Обзор</span>).</li>
+              </ul>
+            </div>
+            <div class="card">
+              <h4>Режим 2: <code>upstream_verbatim</code> — Точное зеркало 1-в-1</h4>
+              <ul>
+                <li><strong>Когда использовать:</strong> когда на парке серверов ОС уже установлены стандартные GPG-ключи вендора (Debian, Rocky, AlmaLinux, РЕД ОС и т. д.) и вы хотите отдавать оригинальные метаданные вендора без переподписи.</li>
+                <li>Файлы <code>repomd.xml</code> / <code>repomd.xml.asc</code> или <code>InRelease</code> / <code>Release.gpg</code> копируются побайтово.</li>
+                <li><strong>Ограничение целостности:</strong> пакетные фильтры (regex, <code>exclude_debuginfo</code>, <code>keep_last_n_versions</code>) в этом режиме недоступны — иначе содержимое репозитория разошлось бы с хэшами в оригинальном подписанном индексе вендора.</li>
+              </ul>
+            </div>
+          </div>
+
+          <h3 id="mirror-setup">7.2. Пошаговое создание и настройка зеркала</h3>
+          <ol class="steps">
+            <li>Откройте <span class="ui-path">Администрирование → Репозитории</span> и нажмите <strong>Создать репозиторий</strong>.</li>
+            <li>Выберите формат <strong><code>rpm</code></strong> или <strong><code>apt</code></strong>, затем тип <strong><code>mirroring</code></strong>.</li>
+            <li>Укажите имя репозитория (например, <code>rocky9-baseos-mirror</code> или <code>debian12-docker-mirror</code>) и выберите <strong>BlobStore</strong> (для крупных зеркал ОС рекомендуется отдельный том/BlobStore).</li>
+            <li>Заполните основные параметры зеркала:
+              <ul>
+                <li><strong>Remote URL *</strong> — базовый URL удалённого репозитория (например, <code>https://download.docker.com/linux/centos/9/x86_64/stable</code> для RPM или <code>https://download.docker.com/linux/debian</code> для APT).</li>
+                <li><strong>Режим подписи:</strong> <code>re_sign</code> (переподпись своим ключом) или <code>upstream_verbatim</code> (1-в-1).</li>
+                <li><strong>Для APT:</strong> укажите <em>Дистрибутив</em> (например, <code>bookworm</code>), <em>Компоненты</em> (например, <code>main, contrib</code> или <code>stable</code>) и <em>Архитектуры</em> (например, <code>amd64</code>).</li>
+                <li><strong>Переключатель «Удалять устаревшие пакеты (Prune)»:</strong> по умолчанию <strong>выключен</strong>.</li>
+              </ul>
+            </li>
+            <li>При необходимости настройте дополнительные параметры:
+              <ul>
+                <li><strong>Производительность:</strong> число параллельных потоков скачивания (<code>Concurrency: 1..16</code>, по умолчанию 4) и ограничение скорости (<code>Bandwidth Limit, МБ/с</code> — <code>0</code> означает без лимита), чтобы синхронизация не забивала корпоративный интернет-канал.</li>
+                <li><strong>Аутентификация upstream:</strong> тип (<code>none</code> / <code>basic</code> / <code>bearer</code>), логин и пароль/токен (пароль шифруется в БД через AES-256-GCM).</li>
+                <li><strong>Проверка GPG upstream (опционально):</strong> вставьте ASCII-armored публичный GPG-ключ вендора — перед загрузкой пакетов система проверит подлинность <code>repomd.xml.asc</code> / <code>InRelease</code>.</li>
+                <li><strong>Фильтры (для режима <code>re_sign</code>):</strong> архитектуры (<code>x86_64, noarch</code>), чекбоксы <em>Исключить debuginfo</em> и <em>Исключить исходники (src.rpm)</em>, <code>Include Regex</code>, <code>Exclude Regex</code> и <em>Хранить последних версий (Keep last N)</em>.</li>
+              </ul>
+            </li>
+            <li>Нажмите <strong>Создать</strong>.</li>
+          </ol>
+
+          <h3 id="mirror-run">7.3. Предпросмотр Dry-Run, запуск, защита Prune и расписание Cron</h3>
+          <ol class="steps">
+            <li>Откройте карточку созданного mirroring-репозитория (клик по строке в списке репозиториев) — внизу отображается панель <strong>Синхронизация зеркала (Mirroring)</strong>.</li>
+            <li><strong>Обязательно перед первой загрузкой нажмите «Оценить (Dry-Run)»:</strong> система скачает только индекс upstream, применит ваши фильтры, сравнит с уже имеющимися локальными пакетами и покажет точный отчёт:
+              <ul>
+                <li>всего пакетов на upstream / прошло фильтры;</li>
+                <li>будет скачано (количество и объём в МБ/ГБ);</li>
+                <li>уже есть локально (будет пропущено);</li>
+                <li>кандидатов на удаление (если включён <code>prune</code>);</li>
+                <li>свободное место в BlobStore и индикатор достаточности диска.</li>
+              </ul>
+            </li>
+            <li>Если объём устраивает — нажмите <strong>Синхронизировать</strong>. На экране появится живой индикатор прогресса (обновляется в реальном времени по SSE): фаза, скачанные/пропущенные пакеты, объём трафика и число ошибок. При необходимости синхронизацию можно безопасно прервать кнопкой <strong>Остановить</strong>.</li>
+            <li>Повторные запуски работают <strong>инкрементально</strong>: уже загруженные пакеты с совпадающим <code>(path, sha256)</code> пропускаются без повторного скачивания.</li>
+            <li>Для автоматического регулярного обновления (например, каждую ночь в 03:00) перейдите в <span class="ui-path">Администрирование → Задачи (Cron)</span>, создайте задачу типа <strong><code>repository.mirror-sync</code></strong>, укажите имя репозитория (или оставьте пустым для всех mirroring-репозиториев) и cron-выражение <code>0 3 * * *</code>.</li>
+          </ol>
+
+          <div class="callout callout-tip">
+            <span class="callout-title">Как работает безопасный переключатель Prune</span>
+            Многие вендоры удаляют старые версии пакетов со своих серверов. Когда <strong>Prune выключен</strong> (по умолчанию),
+            ваше локальное зеркало накапливает историю и никогда не удаляет ранее скачанные пакеты — вы сами решаете, когда провести
+            чистку. Если вы <strong>включите Prune</strong>, система удалит исчезнувшие с upstream пакеты <strong>только при условии
+            полностью успешной синхронизации (0 ошибок)</strong>. При любом сетевом сбое локальные пакеты гарантированно сохранятся.
+          </div>
+
+          <h4>Управление зеркалированием через REST API (для скриптов)</h4>
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># 1. Предварительная оценка объёма (Dry-Run)
+curl -fsS -X POST -u "admin:TOKEN" \
+  "https://registry.example.com/api/v1/repositories/rocky9-baseos-mirror/mirror/dry-run" | jq .
+
+# 2. Запуск синхронизации в фоне
+curl -fsS -X POST -u "admin:TOKEN" \
+  "https://registry.example.com/api/v1/repositories/rocky9-baseos-mirror/mirror/sync" | jq .
+
+# 3. Просмотр истории запусков и текущего статуса
+curl -fsS -u "admin:TOKEN" \
+  "https://registry.example.com/api/v1/repositories/rocky9-baseos-mirror/mirror/runs" | jq .
+
+# 4. Принудительная остановка текущей синхронизации
+curl -fsS -X POST -u "admin:TOKEN" \
+  "https://registry.example.com/api/v1/repositories/rocky9-baseos-mirror/mirror/stop"</code></pre>
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 8 ==================== -->
+        <section class="doc-section" id="policies">
+          <h2><span class="sec-num">8</span> Политики управления контентом</h2>
+          <p>
+            Три инструмента в группе <span class="ui-path">Администрирование → Репозитории</span> позволяют
+            автоматизировать жизненный цикл артефактов, фильтровать внешний трафик и гибко разграничивать права на подкаталоги.
+          </p>
+
+          <h3>8.1. Политики очистки (Cleanup Policies)</h3>
+          <p>
+            Позволяют автоматически удалять устаревшие сборки и неиспользуемый кэш по набору критериев:
+          </p>
+          <ol class="steps">
+            <li>Откройте <span class="ui-path">Администрирование → Политики очистки</span> и задайте название, формат и критерии:
+              <ul>
+                <li><strong>Старше (дней с публикации)</strong> — например, <code>90</code>;</li>
+                <li><strong>Не скачивался (дней)</strong> — например, <code>60</code>;</li>
+                <li><strong>Удерживать последние N версий</strong> — защищает актуальные релизы (например, <code>5</code> последних версий каждого пакета всегда останутся нетронутыми);</li>
+                <li><strong>Regex пути ассета</strong> — например, <code>.*-rc\..*</code> (чистить только релиз-кандидаты).</li>
+              </ul>
+            </li>
+            <li>Перед сохранением обязательно нажмите <strong>Предпросмотр (Preview)</strong> или <strong>Скачать CSV Dry-Run</strong> — вы получите точный список файлов-кандидатов без реального удаления.</li>
+            <li>Привяжите политику к нужным репозиториям (через редактирование репозитория) и настройте регулярный запуск задачи <strong><code>repository.cleanup</code></strong> в <span class="ui-path">Задачи (Cron)</span> (а следом — <code>blobstore.compact</code> для возврата места на диске).</li>
+          </ol>
+
+          <h3>8.2. Правила маршрутизации (Routing Rules)</h3>
+          <p>
+            Защищают ваши <code>proxy</code>-репозитории от нежелательных запросов к upstream (например, блокировка
+            загрузки внутренних пакетов компании с публичного PyPI/npm — защита от <em>dependency confusion</em>).
+          </p>
+          <ol class="steps">
+            <li>Перейдите в <span class="ui-path">Администрирование → Правила маршрутизации</span>.</li>
+            <li>Выберите режим: <strong><code>BLOCK</code></strong> (блокировать совпадения с возвратом <code>403 Forbidden</code>) или <strong><code>ALLOW</code></strong> (разрешать только совпадения).</li>
+            <li>Добавьте одно или несколько регулярных выражений (RE2), например <code>^/company-internal-.*</code>, и проверьте работу правила встроенной кнопкой <strong>Проверить путь (Test)</strong>.</li>
+            <li>Привяжите созданное правило в настройках нужного <code>proxy</code>-репозитория.</li>
+          </ol>
+
+          <h3>8.3. Content Selectors (CSEL)</h3>
+          <p>
+            Язык <strong>CSEL</strong> позволяет выделить подмножество артефактов внутри репозитория (например, каталог
+            конкретной команды) и выдать на него отдельную привилегию RBAC. Выражения безопасно компилируются в
+            параметризованный SQL.
+          </p>
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># Примеры выражений CSEL (проверяются кнопкой «Предпросмотр» в UI):
+format == "raw" &amp;&amp; path =^ "/releases/team-a/"
+format == "pypi" &amp;&amp; path =~ ".*corp_sdk.*"
+format == "oci" &amp;&amp; (path =^ "/backend/" || path =^ "/shared/")</code></pre>
+          </div>
+          <p>Поддерживаемые операторы: <code>==</code> (равно), <code>!=</code> (не равно), <code>=^</code> (начинается с), <code>=~</code> (регулярное выражение), логические <code>&amp;&amp;</code> и <code>||</code>.</p>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 9 ==================== -->
+        <section class="doc-section" id="security">
+          <h2><span class="sec-num">9</span> Безопасность, RBAC и Журнал аудита</h2>
+
+          <figure class="diagram">
+            <img src="images/diagram-rbac-model.svg" alt="Модель безопасности, RBAC и аудита Artifact Registry" />
+            <figcaption>Рис. 8. Схема прохождения запроса через аутентификацию, роли RBAC, привилегии, CSEL и фиксацию в Журнале аудита</figcaption>
+          </figure>
+
+          <h3 id="sec-rbac">9.1. Пользователи, Роли и Привилегии (RBAC)</h3>
+          <p>
+            Доступ в Artifact Registry строится по принципу наименьших привилегий: <strong>Пользователь → Роль(и) → Привилегии</strong>.
+            Все пароли хранятся в виде хэшей <strong>Argon2id</strong>, а секретные ключи/пароли интеграций шифруются
+            <strong>AES-256-GCM</strong>.
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/RBAC-page.png" alt="Страница управления ролями RBAC" />
+            <figcaption>Рис. 9. Раздел «Безопасность → Роли»: прокручиваемые таблицы выбора привилегий и ролей с описанием назначения</figcaption>
+          </figure>
+
+          <figure class="screenshot">
+            <img src="images/Privelege-page.png" alt="Страница управления привилегиями RBAC" />
+            <figcaption>Рис. 10. Раздел «Безопасность → Привилегии»: маски прав доступа и их описание</figcaption>
+          </figure>
+
+          <h4>Пошаговое создание роли и пользователя для CI/CD (пример)</h4>
+          <ol class="steps">
+            <li>Откройте <span class="ui-path">Администрирование → Роли</span> и нажмите <strong>Создать роль</strong> (например, <code>ci-pypi-deployer</code>).</li>
+            <li>В таблице <strong>Привилегия / Назначение</strong> воспользуйтесь строкой поиска, отметьте права <code>browse</code>, <code>read</code> и <code>add</code> только на нужный репозиторий (например, <code>ar:repository-view:pypi:pypi-hosted:add</code>). Описание в правом столбце подскажет, что именно даёт каждая выбранная галочка.</li>
+            <li>Откройте <span class="ui-path">Администрирование → Пользователи</span>, создайте учётную запись (например, <code>gitlab-ci</code>) и назначьте ей роль <code>ci-pypi-deployer</code>.</li>
+            <li>Войдите под <code>gitlab-ci</code> (или выдайте токен) и создайте персональный <strong>API-токен (PAT)</strong> для пайплайна.</li>
+          </ol>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Формат маски привилегии</th>
+                  <th>Что разрешает</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>ar:*</code></td><td>Полные права супер-администратора системы (роль <code>ar-admin</code>).</td></tr>
+                <tr><td><code>ar:repository-view:&lt;format&gt;:&lt;repo&gt;:browse</code></td><td>Просмотр дерева каталогов и списка файлов репозитория в UI/поиске.</td></tr>
+                <tr><td><code>ar:repository-view:&lt;format&gt;:&lt;repo&gt;:read</code></td><td>Скачивание артефактов, индексов и GPG-ключа репозитория.</td></tr>
+                <tr><td><code>ar:repository-view:&lt;format&gt;:&lt;repo&gt;:add</code> / <code>edit</code></td><td>Публикация новых артефактов (<code>PUT</code>/<code>POST</code>/<code>docker push</code>) и перезапись.</td></tr>
+                <tr><td><code>ar:repository-view:&lt;format&gt;:&lt;repo&gt;:delete</code></td><td>Удаление артефактов из репозитория.</td></tr>
+                <tr><td><code>ar:repository-admin:&lt;format&gt;:&lt;repo&gt;:*</code></td><td>Администрирование настроек репозитория (включая запуск Mirroring).</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3 id="sec-anon">9.2. Строгий анонимный доступ (Anonymous Access)</h3>
+          <p>
+            По умолчанию анонимный доступ <strong>полностью отключён</strong> (любой запрос без авторизации получает <code>401 Unauthorized</code>).
+            Если вам нужно разрешить серверам ОС скачивать пакеты из выбранных локальных зеркал без логина и пароля:
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/anonymous_page.png" alt="Настройка строгого анонимного доступа" />
+            <figcaption>Рис. 11. Раздел «Безопасность → Анонимный доступ»: явный выбор репозиториев, открытых для гостевого чтения</figcaption>
+          </figure>
+
+          <ol class="steps">
+            <li>Откройте <span class="ui-path">Администрирование → Анонимный доступ</span>.</li>
+            <li>Включите переключатель <strong>Разрешить анонимный доступ</strong>.</li>
+            <li>В списке репозиториев галочками отметьте <strong>только те репозитории</strong>, которые должны быть доступны без аутентификации (например, <code>rocky9-baseos-mirror</code>), и нажмите <strong>Сохранить</strong>.</li>
+          </ol>
+
+          <div class="callout callout-info">
+            <span class="callout-title">Гарантии безопасности анонимного режима</span>
+            Даже если анонимный доступ включён, на уровне ядра действует неотключаемый фильтр
+            <code>FilterAnonymousReadOnlyPermissions</code>: гость получает <strong>только</strong> <code>browse</code> и <code>read</code>
+            исключительно к явно отмеченным репозиториям. Ему всегда закрыты: публикация, удаление, чужие репозитории,
+            чужие GPG-ключи, SSE-поток событий и все разделы администрирования.
+          </div>
+
+          <h3 id="sec-ssl-audit">9.3. Custom SSL TrustStore и Журнал аудита</h3>
+
+          <h4>Custom SSL TrustStore</h4>
+          <p>
+            Если ваши внешние или корпоративные upstream-репозитории (или прокси/зеркала) используют сертификаты,
+            выданные внутренним центром сертификации (CA), добавьте корневой сертификат в
+            <span class="ui-path">Администрирование → SSL TrustStore</span>:
+          </p>
+          <ul>
+            <li><strong>Вставка PEM:</strong> вставьте текст <code>-----BEGIN CERTIFICATE----- ...</code> и нажмите <strong>Добавить</strong>.</li>
+            <li><strong>Импорт напрямую с хоста:</strong> укажите <code>internal-mirror.corp.local:443</code> и нажмите <strong>Импортировать с хоста</strong> — система сама загрузит цепочку сертификатов.</li>
+            <li>Изменения применяются <strong>на лету (hot-reload)</strong> без перезапуска сервера!</li>
+          </ul>
+
+          <figure class="screenshot">
+            <img src="images/trustssl_page.png" alt="Страница Custom SSL TrustStore" />
+            <figcaption>Рис. 12. Раздел «Безопасность → SSL TrustStore»: управление доверенными корпоративными сертификатами</figcaption>
+          </figure>
+
+          <h4>Журнал аудита (Audit Log)</h4>
+          <p>
+            Раздел <span class="ui-path">Администрирование → Журнал аудита</span> фиксирует все значимые события
+            безопасности и администрирования (вход/выход, создание/изменение/удаление репозиториев, пользователей, ролей,
+            токенов, политик, запуск зеркалирования, переключение Read-Only). В таблице отображаются столбцы:
+            <strong>Дата / Время</strong>, <strong>Пользователь</strong>, <strong>IP</strong> (клиентский IP-адрес из
+            <code>X-Forwarded-For</code> / <code>X-Real-IP</code> / <code>RemoteAddr</code>), <strong>Действие</strong>,
+            <strong>Объект</strong> и <strong>Статус</strong>. Поддерживается фильтрация по пользователю и действию.
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/audit_journal.png" alt="Журнал аудита с IP-адресами клиентов" />
+            <figcaption>Рис. 13. Раздел «Безопасность → Журнал аудита»: полная трассировка действий с фиксацией IP-адреса</figcaption>
+          </figure>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 10 ==================== -->
+        <section class="doc-section" id="operations">
+          <h2><span class="sec-num">10</span> Планировщик задач (Cron), интеграции и диагностика</h2>
+
+          <h3>10.1. Планировщик задач (Cron Scheduler)</h3>
+          <p>
+            В разделе <span class="ui-path">Администрирование → Задачи (Cron)</span> настраиваются регулярные фоновые
+            операции обслуживания. Поддерживаются типы расписаний: <strong>вручную (manual)</strong>,
+            <strong>однократно (once)</strong>, <strong>по интервалу (interval)</strong> и <strong>Cron-выражение</strong>
+            (стандартный 5-польный формат, например <code>0 3 * * *</code> — ежедневно в 03:00). Любую задачу можно
+            запустить немедленно кнопкой <strong>Запустить</strong>, остановить во время работы и посмотреть историю логов.
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/cron_page.png" alt="Планировщик задач Cron" />
+            <figcaption>Рис. 14. Раздел «Система → Задачи (Cron)»: расписания, ручной запуск и история выполнения</figcaption>
+          </figure>
+
+          <h4>Все 11 встроенных задач обслуживания</h4>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Код задачи</th>
+                  <th>Назначение</th>
+                  <th>Рекомендуемое расписание</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>repository.mirror-sync</code></td><td>Автоматическая синхронизация <code>mirroring</code>-репозиториев (RPM / APT).</td><td>Ежедневно ночью (<code>0 2 * * *</code>)</td></tr>
+                <tr><td><code>repository.cleanup</code></td><td>Применение привязанных Политик очистки (Cleanup Policies).</td><td>Ежедневно (<code>0 3 * * *</code>)</td></tr>
+                <tr><td><code>blobstore.compact</code></td><td>Физическое удаление мягко удалённых блобов и освобождение места на диске.</td><td>Ежедневно после cleanup (<code>0 4 * * *</code>)</td></tr>
+                <tr><td><code>blobstore.recalculate</code></td><td>Пересчёт фактического числа блобов и занятого объёма BlobStore.</td><td>Еженедельно или по требованию</td></tr>
+                <tr><td><code>blobstore.cleanup-unused</code></td><td>Поиск и очистка «осиротевших» блобов, не имеющих ссылок в БД.</td><td>Еженедельно (воскресенье)</td></tr>
+                <tr><td><code>oci.gc-unreferenced-blobs</code></td><td>Сборка мусора неиспользуемых слоёв Docker/OCI (после удаления тегов).</td><td>Еженедельно до <code>blobstore.compact</code></td></tr>
+                <tr><td><code>apt.rebuild-metadata</code></td><td>Полная пересборка индексов APT (<code>Packages</code>, <code>Release</code>, GPG).</td><td>По требованию</td></tr>
+                <tr><td><code>rpm.rebuild-metadata</code></td><td>Полная пересборка индексов RPM (<code>repodata</code>, <code>repomd.xml.asc</code>).</td><td>По требованию</td></tr>
+                <tr><td><code>repository.browse-rebuild</code></td><td>Перестроение дерева обзора (<code>BrowseNode</code>).</td><td>По требованию</td></tr>
+                <tr><td><code>repository.search-rebuild</code></td><td>Перестроение полнотекстового поискового индекса (PostgreSQL FTS).</td><td>По требованию</td></tr>
+                <tr><td><code>logs.cleanup</code></td><td>Очистка устаревших записей истории задач и служебных логов.</td><td>Раз в неделю / месяц</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>10.2. Исходящий корпоративный HTTP/HTTPS Прокси</h3>
+          <p>
+            Если сервер Artifact Registry не имеет прямого выхода в интернет и должен обращаться к внешним upstream
+            (для <code>proxy</code> и <code>mirroring</code>) через корпоративный шлюз, настройте параметры в
+            <span class="ui-path">Администрирование → HTTP Прокси</span>: адрес и порт прокси для HTTP/HTTPS, опциональную
+            аутентификацию (пароль шифруется) и список исключений <strong><code>Non-Proxy Hosts</code></strong>
+            (например, <code>localhost, 127.0.0.1, *.corp.local</code>), которые должны опрашиваться напрямую.
+          </p>
+
+          <figure class="screenshot">
+            <img src="images/proxy_page.png" alt="Настройка исходящего HTTP прокси" />
+            <figcaption>Рис. 15. Раздел «Система → HTTP Прокси»: корпоративный шлюз и список исключений Non-Proxy Hosts</figcaption>
+          </figure>
+
+          <h3>10.3. Почта (SMTP) и Вебхуки (Webhooks)</h3>
+          <div class="grid-2">
+            <div class="card">
+              <h4>Почта (SMTP)</h4>
+              <p>В разделе <span class="ui-path">Администрирование → Почта (SMTP)</span> задайте SMTP-хост, порт (<code>587</code> / <code>465</code> / <code>25</code>), логин/пароль, адрес отправителя и режим TLS/STARTTLS. Нажмите <strong>Отправить тестовое письмо</strong> для мгновенной проверки доставки.</p>
+            </div>
+            <div class="card">
+              <h4>Вебхуки (HMAC-SHA256)</h4>
+              <p>В разделе <span class="ui-path">Администрирование → Вебхуки</span> настройте URL приёмника, секретный ключ и список событий (например, <code>asset.created</code>, <code>asset.deleted</code>, <code>repository.created</code>). Каждый запрос подписывается заголовком <code>X-ArtifactRegistry-Signature-256</code> для проверки подлинности на стороне CI/CD или SIEM.</p>
+            </div>
+          </div>
+
+          <figure class="screenshot">
+            <img src="images/postoffice_page.png" alt="Настройка почтовых уведомлений SMTP" />
+            <figcaption>Рис. 16. Раздел «Система → Почта (SMTP)»: параметры почтового сервера и тестовая отправка</figcaption>
+          </figure>
+
+          <h3>10.4. Системные логи в реальном времени, динамический <code>slog</code> и Support ZIP</h3>
+          <p>
+            В разделе <span class="ui-path">Администрирование → Логи и Support ZIP</span> администратор получает
+            инструменты мгновенной диагностики без SSH-доступа к серверу:
+          </p>
+          <ul>
+            <li><strong>Live Logs:</strong> потоковый просмотр системного журнала сервера в реальном времени по SSE.</li>
+            <li><strong>Динамический уровень логирования:</strong> переключение <code>debug</code> / <code>info</code> / <code>warn</code> / <code>error</code> применяется <strong>мгновенно без перезапуска</strong> (удобно кратковременно включить <code>debug</code> для разбора проблемы с прокси или зеркалом, а затем вернуть <code>info</code>).</li>
+            <li><strong>Support ZIP:</strong> одним кликом формирует диагностический архив (<code>config.json</code>, <code>sysinfo.json</code>, <code>goroutines.txt</code>, <code>blobstores.json</code>, <code>repositories.json</code>, <code>recent.log</code>). Все пароли, DSN БД, мастер-ключи и токены автоматически заменяются на <code>***REDACTED***</code>.</li>
+          </ul>
+
+          <figure class="screenshot">
+            <img src="images/diagnostic_log.png" alt="Системные логи в реальном времени и Support ZIP" />
+            <figcaption>Рис. 17. Раздел «Система → Логи и Support ZIP»: живой журнал, переключение уровня логирования и экспорт диагностики</figcaption>
+          </figure>
+
+          <h3>10.5. Режим Read-Only Freeze и REST API (OpenAPI 3.1)</h3>
+          <div class="grid-2">
+            <div class="card">
+              <h4>Режим «Только чтение» (Read-Only Freeze)</h4>
+              <p>Раздел <span class="ui-path">Администрирование → Режим Read-Only</span>. Включайте перед созданием консистентного резервного копирования БД + BlobStore или на время миграции дисков. Все операции записи возвращают <code>503 Service Unavailable</code>, а скачивание артефактов клиентами (<code>GET</code>, <code>docker pull</code>) продолжает работать в штатном режиме.</p>
+            </div>
+            <div class="card">
+              <h4>Интерактивный REST API (OpenAPI 3.1)</h4>
+              <p>Раздел <span class="ui-path">Администрирование → REST API (OpenAPI)</span> (или напрямую <code>/api/docs</code> и схема <code>/api/openapi.json</code>) предоставляет полную документацию всех эндпоинтов с описанием схем JSON и ошибок в стандарте RFC 7807.</p>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== РАЗДЕЛ 11 ==================== -->
+        <section class="doc-section" id="server-ops">
+          <h2><span class="sec-num">11</span> Администрирование на уровне сервера (CLI, бэкапы, FAQ)</h2>
+
+          <h3>11.1. Команды CLI и управление службой systemd</h3>
+          <div class="code-wrap">
+            <button type="button" class="copy-btn">Копировать</button>
+<pre><code># Команды бинарного файла artifact-registry
+artifact-registry serve -c /etc/artifact-registry/config.yaml           # Запуск сервера
+artifact-registry migrate -c /etc/artifact-registry/config.yaml         # Применение миграций БД
+artifact-registry reset-password -c /etc/artifact-registry/config.yaml  # Сброс пароля admin
+artifact-registry version                                               # Вывод текущей версии
+
+# Управление systemd-сервисом на Linux
+sudo systemctl status artifact-registry
+sudo systemctl restart artifact-registry
+sudo journalctl -u artifact-registry -f</code></pre>
+          </div>
+
+          <h3>11.2. Мониторинг состояния и метрики Prometheus</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Эндпоинт</th>
+                  <th>Назначение</th>
+                  <th>Ожидаемый ответ</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr><td><code>GET /healthz</code></td><td>Liveness-проба (процесс жив)</td><td><code>200 OK</code> · <code>{"status":"ok"}</code></td></tr>
+                <tr><td><code>GET /readyz</code></td><td>Readiness-проба (проверка соединения с PostgreSQL)</td><td><code>200 OK</code> · <code>{"status":"ready"}</code></td></tr>
+                <tr><td><code>GET /metrics</code></td><td>Метрики Prometheus (HTTP, Go runtime, БД, очереди)</td><td><code>200 OK</code> (формат OpenMetrics/Prometheus)</td></tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>11.3. Резервное копирование и восстановление (Backup &amp; Restore)</h3>
+          <div class="callout callout-danger">
+            <span class="callout-title">Критически важно: сохраняйте <code>master.key</code>!</span>
+            Файл <code>&lt;data_dir&gt;/master.key</code> (или переменная <code>AR_SECURITY__MASTER_KEY</code>) используется для
+            расшифровки всех GPG-ключей репозиториев, паролей прокси/зеркал и SMTP в базе данных. Без него после
+            восстановления БД зашифрованные секреты невозможно будет прочитать — храните резервную копию
+            <code>master.key</code> в корпоративном хранилище секретов (Vault / KeePass).
+          </div>
+
+          <ol class="steps">
+            <li><strong>Включите Read-Only Freeze</strong> в Web UI (<span class="ui-path">Администрирование → Режим Read-Only</span>), чтобы зафиксировать консистентное состояние между БД и диском.</li>
+            <li>Сделайте дамп PostgreSQL:
+              <code>pg_dump -Fc -U registry -h 127.0.0.1 artifact_registry &gt; /backup/ar-db-$(date +%F).dump</code></li>
+            <li>Скопируйте каталоги BlobStore и файл <code>master.key</code> + <code>/etc/artifact-registry/config.yaml</code> (через <code>rsync -a</code> или снапшот LVM/ZFS).</li>
+            <li><strong>Отключите Read-Only Freeze</strong> в Web UI.</li>
+          </ol>
+
+          <h3>11.4. Типовые ситуации и быстрое решение (FAQ / Troubleshooting)</h3>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Симптом / Ошибка</th>
+                  <th>Вероятная причина</th>
+                  <th>Как исправить</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>403 Forbidden</code> при попытке <code>PUT</code> в mirroring-репозиторий</td>
+                  <td>Репозитории типа <code>mirroring</code> строго «только для чтения» со стороны клиентов.</td>
+                  <td>Для публикации собственных пакетов используйте отдельный <code>hosted</code>-репозиторий; зеркало наполняется только через Sync/Cron.</td>
+                </tr>
+                <tr>
+                  <td>Proxy или Mirroring возвращает ошибку подключения к локальному IP (<code>10.x</code>, <code>192.168.x</code>, <code>127.0.0.1</code>)</td>
+                  <td>Сработала встроенная защита <strong>Anti-SSRF</strong>.</td>
+                  <td>Добавьте доверенную подсеть в <code>outbound.allow_private_cidrs</code> в <code>config.yaml</code> (адрес <code>169.254.169.254</code> заблокирован всегда).</td>
+                </tr>
+                <tr>
+                  <td>Ошибка TLS / <code>x509: certificate signed by unknown authority</code> при работе с корпоративным upstream</td>
+                  <td>Сервер не доверяет внутреннему центру сертификации.</td>
+                  <td>Импортируйте корневой CA в <span class="ui-path">Безопасность → SSL TrustStore</span> (поддерживается импорт прямо с <code>host:443</code>, рестарт не нужен).</td>
+                </tr>
+                <tr>
+                  <td>После массового удаления артефактов свободное место на диске не увеличилось</td>
+                  <td>Блоки помечены как <em>soft-delete</em> и ждут сборки мусора.</td>
+                  <td>Запустите задачу <code>blobstore.compact</code> (а для OCI сначала <code>oci.gc-unreferenced-blobs</code>) в <span class="ui-path">Задачи (Cron)</span>.</td>
+                </tr>
+                <tr>
+                  <td><code>409 Conflict</code> при повторной загрузке файла в <code>hosted</code></td>
+                  <td>Включена политика записи <code>allow_once</code> (защита релизов от перезаписи).</td>
+                  <td>Публикуйте новую версию файла или (если перезапись допустима, например для dev-сборок) переключите <code>write_policy</code> на <code>allow</code> в редактировании репозитория.</td>
+                </tr>
+                <tr>
+                  <td><code>503 Service Unavailable</code> на все операции записи</td>
+                  <td>Активен режим <strong>Read-Only Freeze</strong> (оранжевый баннер вверху Web UI).</td>
+                  <td>Отключите заморозку в <span class="ui-path">Администрирование → Режим Read-Only</span>.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <footer class="doc-footer">
+          Artifact Registry v1.1.0 · Инструкция администратора · Автономное HTML-руководство (поддерживает печать в PDF)
+        </footer>
+      </div>
+    </main>
+  </div>
+
+  <!-- Модальное окно увеличения изображений (Lightbox) -->
+  <div class="lightbox" id="lightbox" role="dialog" aria-modal="true" aria-label="Увеличенное изображение">
+    <img id="lightboxImg" src="" alt="" />
+    <div class="lightbox-caption" id="lightboxCaption"></div>
+  </div>
+
+  <script>
+    (function () {
+      // 1. Светлая / тёмная тема
+      const themeBtn = document.getElementById('themeToggle');
+      const savedTheme = localStorage.getItem('ar_manual_theme');
+      if (savedTheme === 'dark') {
+        document.documentElement.classList.add('dark');
+        themeBtn.textContent = '☀️ Тема';
+      }
+      themeBtn.addEventListener('click', () => {
+        const isDark = document.documentElement.classList.toggle('dark');
+        localStorage.setItem('ar_manual_theme', isDark ? 'dark' : 'light');
+        themeBtn.textContent = isDark ? '☀️ Тема' : '🌙 Тема';
+      });
+
+      // 2. Мобильное меню
+      const sidebar = document.getElementById('sidebar');
+      const mobileBtn = document.getElementById('mobileMenuBtn');
+      mobileBtn.addEventListener('click', () => sidebar.classList.toggle('open'));
+
+      // 3. Поиск по оглавлению
+      const tocFilter = document.getElementById('tocFilter');
+      const tocLinks = Array.from(document.querySelectorAll('#tocNav a'));
+      tocFilter.addEventListener('input', () => {
+        const q = tocFilter.value.trim().toLowerCase();
+        tocLinks.forEach((a) => {
+          const match = !q || a.textContent.toLowerCase().includes(q);
+          a.style.display = match ? 'block' : 'none';
+        });
+      });
+
+      // Закрытие мобильного меню при переходе по ссылке
+      tocLinks.forEach((a) => {
+        a.addEventListener('click', () => sidebar.classList.remove('open'));
+      });
+
+      // 4. Подсветка активного раздела при прокрутке
+      const targets = tocLinks
+        .map((a) => document.querySelector(a.getAttribute('href')))
+        .filter(Boolean);
+
+      const observer = new IntersectionObserver(
+        (entries) => {
+          entries.forEach((entry) => {
+            if (entry.isIntersecting) {
+              const id = '#' + entry.target.id;
+              tocLinks.forEach((a) => a.classList.toggle('active', a.getAttribute('href') === id));
+            }
+          });
+        },
+        { rootMargin: '-12% 0px -75% 0px', threshold: 0 }
+      );
+      targets.forEach((el) => observer.observe(el));
+
+      // 5. Кнопки копирования кода
+      document.querySelectorAll('.copy-btn').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const code = btn.parentElement.querySelector('pre code')?.textContent || '';
+          try {
+            await navigator.clipboard.writeText(code);
+            btn.textContent = 'Скопировано ✓';
+            btn.classList.add('copied');
+            setTimeout(() => {
+              btn.textContent = 'Копировать';
+              btn.classList.remove('copied');
+            }, 1600);
+          } catch {
+            btn.textContent = 'Выделите вручную';
+            setTimeout(() => (btn.textContent = 'Копировать'), 1600);
+          }
+        });
+      });
+
+      // 6. Увеличение скриншотов и схем по клику (Lightbox)
+      const lightbox = document.getElementById('lightbox');
+      const lightboxImg = document.getElementById('lightboxImg');
+      const lightboxCaption = document.getElementById('lightboxCaption');
+
+      document.querySelectorAll('figure img').forEach((img) => {
+        img.addEventListener('click', () => {
+          lightboxImg.src = img.src;
+          lightboxImg.alt = img.alt;
+          const cap = img.closest('figure')?.querySelector('figcaption')?.textContent || img.alt;
+          lightboxCaption.textContent = cap + '  (нажмите в любом месте или Esc, чтобы закрыть)';
+          lightbox.classList.add('open');
+        });
+      });
+
+      const closeLightbox = () => lightbox.classList.remove('open');
+      lightbox.addEventListener('click', closeLightbox);
+      document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape') closeLightbox();
+      });
+    })();
+  </script>
+</body>
+</html>

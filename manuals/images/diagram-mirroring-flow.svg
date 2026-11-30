@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 430" width="980" height="430" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#1B365D"/>
+    </marker>
+    <filter id="sh" x="-4%" y="-4%" width="108%" height="110%">
+      <feDropShadow dx="0" dy="2" stdDeviation="2.5" flood-color="#14213D" flood-opacity="0.08"/>
+    </filter>
+  </defs>
+
+  <rect width="980" height="430" rx="14" fill="#F7F3EC" stroke="#DDD4C4" stroke-width="1.5"/>
+  <text x="28" y="34" font-size="16" font-weight="700" fill="#14213D">Конвейер синхронизации Mirroring (RPM и APT)</text>
+  <text x="28" y="53" font-size="12" fill="#5C564C">Запуск вручную из карточки репозитория или по расписанию через Cron-задачу repository.mirror-sync</text>
+
+  <!-- Step 1 -->
+  <rect x="24" y="76" width="206" height="106" rx="10" fill="#FFFFFF" stroke="#1B365D" stroke-width="1.5" filter="url(#sh)"/>
+  <circle cx="46" cy="98" r="12" fill="#1B365D"/>
+  <text x="46" y="102" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">1</text>
+  <text x="66" y="102" font-size="12.5" font-weight="700" fill="#1B365D">Discovery &amp; GPG</text>
+  <text x="38" y="124" font-size="11" fill="#14213D">• RPM: repomd.xml + primary</text>
+  <text x="38" y="140" font-size="11" fill="#14213D">• APT: InRelease + Packages</text>
+  <text x="38" y="156" font-size="11" fill="#5C564C">• Проверка GPG upstream</text>
+  <text x="38" y="172" font-size="11" fill="#5C564C">• Авторизация Basic/Bearer</text>
+
+  <line x1="230" y1="129" x2="256" y2="129" stroke="#1B365D" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Step 2 -->
+  <rect x="260" y="76" width="214" height="106" rx="10" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.5" filter="url(#sh)"/>
+  <circle cx="282" cy="98" r="12" fill="#1D4ED8"/>
+  <text x="282" y="102" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">2</text>
+  <text x="302" y="102" font-size="12.5" font-weight="700" fill="#1D4ED8">Фильтры и Diff</text>
+  <text x="274" y="124" font-size="11" fill="#14213D">• Архитектуры, компоненты</text>
+  <text x="274" y="140" font-size="11" fill="#14213D">• Без debuginfo / src.rpm</text>
+  <text x="274" y="156" font-size="11" fill="#14213D">• Include/Exclude Regex, last N</text>
+  <text x="274" y="172" font-size="11" fill="#15803D" font-weight="600">• Пропуск уже скачанных SHA256</text>
+
+  <line x1="474" y1="129" x2="500" y2="129" stroke="#1B365D" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Step 3 -->
+  <rect x="504" y="76" width="214" height="106" rx="10" fill="#FFFFFF" stroke="#B45309" stroke-width="1.5" filter="url(#sh)"/>
+  <circle cx="526" cy="98" r="12" fill="#B45309"/>
+  <text x="526" y="102" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">3</text>
+  <text x="546" y="102" font-size="12.5" font-weight="700" fill="#B45309">Контроль и Загрузка</text>
+  <text x="518" y="124" font-size="11" fill="#14213D">• Проверка места и квот диска</text>
+  <text x="518" y="140" font-size="11" fill="#14213D">• Worker Pool (1..16 потоков)</text>
+  <text x="518" y="156" font-size="11" fill="#14213D">• Лимит скорости (МБ/с) + Retry</text>
+  <text x="518" y="172" font-size="11" fill="#14213D">• Потоковый контроль SHA-256</text>
+
+  <line x1="718" y1="129" x2="744" y2="129" stroke="#1B365D" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Step 4 -->
+  <rect x="748" y="76" width="208" height="106" rx="10" fill="#FFFFFF" stroke="#15803D" stroke-width="1.5" filter="url(#sh)"/>
+  <circle cx="770" cy="98" r="12" fill="#15803D"/>
+  <text x="770" y="102" font-size="11" font-weight="700" fill="#FFFFFF" text-anchor="middle">4</text>
+  <text x="790" y="102" font-size="12.5" font-weight="700" fill="#15803D">Prune и Запись</text>
+  <text x="762" y="124" font-size="11" fill="#14213D">• Сохранение в BlobStore + БД</text>
+  <text x="762" y="140" font-size="11" fill="#14213D">• Обновление Browse + Search</text>
+  <text x="762" y="156" font-size="11" fill="#14213D">• Prune = OFF: старые хранятся</text>
+  <text x="762" y="172" font-size="11" fill="#B91C1C">• Prune = ON: только при 0 ошибок</text>
+
+  <!-- Branch down from Step 4 to Step 5 (Two Signing Modes) -->
+  <line x1="852" y1="182" x2="852" y2="210" stroke="#1B365D" stroke-width="2"/>
+  <line x1="258" y1="210" x2="852" y2="210" stroke="#1B365D" stroke-width="2"/>
+  <line x1="258" y1="210" x2="258" y2="232" stroke="#1B365D" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="726" y1="210" x2="726" y2="232" stroke="#1B365D" stroke-width="2" marker-end="url(#arr)"/>
+
+  <!-- Mode A: re_sign -->
+  <rect x="24" y="236" width="450" height="118" rx="10" fill="#FFFFFF" stroke="#1D4ED8" stroke-width="1.6" filter="url(#sh)"/>
+  <rect x="24" y="236" width="450" height="32" rx="10" fill="#DBEAFE"/>
+  <rect x="24" y="256" width="450" height="12" fill="#DBEAFE"/>
+  <text x="42" y="257" font-size="12.5" font-weight="700" fill="#1B365D">Режим A: re_sign — Свой индекс и своя GPG-подпись</text>
+  <text x="42" y="286" font-size="11.5" fill="#14213D">• Разрешены любые фильтры пакетов и безопасный Prune.</text>
+  <text x="42" y="304" font-size="11.5" fill="#14213D">• Artifact Registry пересобирает repodata / Packages + Release.</text>
+  <text x="42" y="322" font-size="11.5" fill="#14213D">• Индекс подписывается локальным GPG-ключом этого репозитория.</text>
+  <text x="42" y="340" font-size="11" font-weight="600" fill="#1D4ED8">Рекомендуется: когда нужно вычистить зеркало и подписывать своим ключом.</text>
+
+  <!-- Mode B: upstream_verbatim -->
+  <rect x="506" y="236" width="450" height="118" rx="10" fill="#FFFFFF" stroke="#15803D" stroke-width="1.6" filter="url(#sh)"/>
+  <rect x="506" y="236" width="450" height="32" rx="10" fill="#DCFCE7"/>
+  <rect x="506" y="256" width="450" height="12" fill="#DCFCE7"/>
+  <text x="524" y="257" font-size="12.5" font-weight="700" fill="#14532D">Режим B: upstream_verbatim — Точное зеркало 1-в-1</text>
+  <text x="524" y="286" font-size="11.5" fill="#14213D">• Пакетные фильтры отключены (чтобы не сломать хэши метаданных).</text>
+  <text x="524" y="304" font-size="11.5" fill="#14213D">• Оригинальные repomd.xml / InRelease / .asc копируются побайтово.</text>
+  <text x="524" y="322" font-size="11.5" fill="#14213D">• На клиентах ОС продолжают работать стандартные GPG-ключи вендора.</text>
+  <text x="524" y="340" font-size="11" font-weight="600" fill="#15803D">Рекомендуется: когда серверы ОС не должны перенастраивать GPG-ключи.</text>
+
+  <!-- Footer status bar -->
+  <rect x="24" y="370" width="932" height="40" rx="8" fill="#1B365D"/>
+  <text x="490" y="395" font-size="12" font-weight="600" fill="#F2EAE0" text-anchor="middle">Live-прогресс в Web UI по SSE (mirror.sync) · История запусков в БД (mirror_sync_runs) · Мгновенная остановка (Stop)</text>
+</svg>
