@@ -27,7 +27,8 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-const AppVersion = "1.1.0"
+// AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
+var AppVersion = "1.1.0"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {

@@ -1,0 +1,158 @@
+name: Release (Linux x86_64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег версии для ручного запуска (например, v1.1.0)'
+        required: false
+        default: ''
+
+jobs:
+  build-and-release:
+    name: Build & Publish Linux amd64 Binary
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag and version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ gitea.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${{ gitea.ref_name }}"
+          fi
+          VERSION="${TAG#v}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Сборка релиза: tag=${TAG}, version=${VERSION}"
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'web/package-lock.json'
+
+      - name: Build Frontend SPA (React 19 + Vite)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci
+          npm run build
+          touch dist/.gitkeep
+
+      - name: Setup Go (from go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Run go vet and unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -race -count=1 ./...
+
+      - name: Build static Linux x86_64 binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${{ steps.meta.outputs.version }}"
+          OUT="dist/artifact-registry-linux-amd64"
+
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath \
+            -ldflags="-s -w -X artifact-registry/internal/api.AppVersion=${VERSION}" \
+            -o "${OUT}" ./cmd/artifact-registry
+
+          chmod +x "${OUT}"
+          "${OUT}" version
+
+          (cd dist && sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256)
+          ls -lh dist/
+          cat dist/artifact-registry-linux-amd64.sha256
+
+      - name: Create or update Gitea Release and upload binary
+        shell: bash
+        env:
+          GITEA_API: ${{ gitea.api_url }}
+          REPO: ${{ gitea.repository }}
+          TOKEN: ${{ gitea.token }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          # Извлекаем описание версии из CHANGELOG.md (если раздел найден)
+          NOTES=""
+          if [ -f CHANGELOG.md ]; then
+            NOTES=$(awk -v ver="${VERSION}" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md | sed -e '/./,$!d')
+          fi
+          if [ -z "${NOTES}" ]; then
+            NOTES="Релиз **Artifact Registry ${TAG}** (статический бинарник Linux x86_64 со встроенным Web UI)."
+          fi
+
+          # Проверяем, существует ли уже релиз с таким тегом
+          RELEASE_ID=$(curl -fsS -H "Authorization: token ${TOKEN}" \
+            "${GITEA_API}/repos/${REPO}/releases/tags/${TAG}" 2>/dev/null | jq -r '.id // empty' || true)
+
+          if [ -z "${RELEASE_ID}" ]; then
+            PAYLOAD=$(jq -n \
+              --arg tag "${TAG}" \
+              --arg name "Artifact Registry ${TAG}" \
+              --arg body "${NOTES}" \
+              '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: false}')
+
+            RELEASE_ID=$(curl -fsS -X POST \
+              -H "Authorization: token ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}" \
+              "${GITEA_API}/repos/${REPO}/releases" | jq -r '.id')
+            echo "Создан новый релиз ID=${RELEASE_ID} для тега ${TAG}"
+          else
+            echo "Используем существующий релиз ID=${RELEASE_ID} для тега ${TAG}"
+          fi
+
+          # Загружаем артефакты (если файл с таким именем уже есть — пересоздаём)
+          upload_asset() {
+            local filepath="$1"
+            local filename
+            filename="$(basename "${filepath}")"
+
+            local existing_id
+            existing_id=$(curl -fsS -H "Authorization: token ${TOKEN}" \
+              "${GITEA_API}/repos/${REPO}/releases/${RELEASE_ID}/assets" \
+              | jq -r --arg n "${filename}" '.[] | select(.name == $n) | .id' | head -n 1 || true)
+
+            if [ -n "${existing_id}" ]; then
+              curl -fsS -X DELETE \
+                -H "Authorization: token ${TOKEN}" \
+                "${GITEA_API}/repos/${REPO}/releases/${RELEASE_ID}/assets/${existing_id}"
+            fi
+
+            curl -fsS -X POST \
+              -H "Authorization: token ${TOKEN}" \
+              -F "attachment=@${filepath}" \
+              "${GITEA_API}/repos/${REPO}/releases/${RELEASE_ID}/assets?name=${filename}" >/dev/null
+
+            echo "Загружен артефакт: ${filename}"
+          }
+
+          upload_asset "dist/artifact-registry-linux-amd64"
+          upload_asset "dist/artifact-registry-linux-amd64.sha256"
