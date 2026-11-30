@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, FolderTree, Upload as UploadIcon } from 'lucide-react';
-import { api, ApiError, hasPermission, type AssetRecord, type MeResponse } from '../../api/client';
+import { api, ApiError, hasAnyRepoAdmin, hasPermission, type AssetRecord, type MeResponse } from '../../api/client';
 
 export function UploadPage({ me }: { me: MeResponse }) {
   const { data: repos = [], isLoading } = useQuery({
@@ -67,11 +67,19 @@ export function UploadPage({ me }: { me: MeResponse }) {
         <div className="text-sm text-[var(--ar-text-muted)]">Загрузка доступных репозиториев...</div>
       ) : hostedRepos.length === 0 ? (
         <div className="p-6 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm text-[var(--ar-text-muted)]">
-          Нет доступных активных `hosted`-репозиториев с правами на загрузку. Создайте репозиторий в разделе{' '}
-          <Link to="/admin/repositories" className="text-[var(--ar-primary)] underline">
-            Администрирование → Репозитории
-          </Link>
-          .
+          Нет доступных активных `hosted`-репозиториев с правами на загрузку.
+          {hasAnyRepoAdmin(me.user) ? (
+            <>
+              {' '}
+              Создайте репозиторий в разделе{' '}
+              <Link to="/admin/repositories" className="text-[var(--ar-primary)] underline">
+                Администрирование → Репозитории
+              </Link>
+              .
+            </>
+          ) : (
+            ' Обратитесь к администратору для выдачи прав публикации.'
+          )}
         </div>
       ) : (
         <form

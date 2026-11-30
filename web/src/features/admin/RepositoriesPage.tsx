@@ -9,17 +9,26 @@ import {
   Download,
   FolderTree,
   KeyRound,
+  Pencil,
   Plus,
   Power,
   RefreshCw,
   RotateCcw,
+  Save,
   Trash2,
   X,
 } from 'lucide-react';
-import { api, ApiError, type RepositoryConfig, type RepositoryRecord } from '../../api/client';
+import { api, ApiError, hasPermission, type MeResponse, type RepositoryConfig, type RepositoryRecord } from '../../api/client';
 
-export function RepositoriesPage() {
+export function RepositoriesPage({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
+  const canCreateRepo =
+    me.authenticated &&
+    !me.user?.anonymous &&
+    (hasPermission(me.user, 'ar:repository-admin:*:*:add') ||
+      ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci'].some((f) =>
+        hasPermission(me.user, `ar:repository-admin:${f}:*:add`)
+      ));
   const { data: repos = [], isLoading, error } = useQuery({
     queryKey: ['repositories'],
     queryFn: api.listRepositories,
@@ -27,14 +36,22 @@ export function RepositoriesPage() {
   const { data: stores = [] } = useQuery({
     queryKey: ['blobstores'],
     queryFn: api.listBlobStores,
+    enabled: me.authenticated && hasPermission(me.user, 'ar:blobstores:read'),
+  });
+  const { data: routingRules = [] } = useQuery({
+    queryKey: ['routing-rules'],
+    queryFn: api.listRoutingRules,
+    enabled: me.authenticated && hasPermission(me.user, 'ar:settings:read'),
   });
 
-  // Состояние формы создания
+  // Состояние формы создания / редактирования
   const [showForm, setShowForm] = useState(false);
+  const [editingRepo, setEditingRepo] = useState<RepositoryRecord | null>(null);
   const [name, setName] = useState('');
   const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci'>('raw');
   const [repoType, setRepoType] = useState<'hosted' | 'proxy'>('hosted');
   const [blobStore, setBlobStore] = useState('default');
+  const [routingRuleID, setRoutingRuleID] = useState('');
   const [online, setOnline] = useState(true);
   const [strictMime, setStrictMime] = useState(true);
   const [writePolicy, setWritePolicy] = useState('ALLOW');
@@ -79,16 +96,74 @@ export function RepositoriesPage() {
   });
 
   const resetForm = () => {
+    setEditingRepo(null);
     setName('');
+    setFormat('raw');
+    setRepoType('hosted');
+    setBlobStore('default');
+    setRoutingRuleID('');
+    setOnline(true);
+    setStrictMime(true);
+    setWritePolicy('ALLOW');
+    setRawDisposition('INLINE');
+    setRawRedirectIndex(false);
     setRemoteURL('');
+    setContentMaxAge('1440');
+    setMetadataMaxAge('1440');
+    setNegCache(true);
+    setAutoBlock(true);
+    setProxyAuthType('');
     setProxyUsername('');
     setProxyPassword('');
+    setAptDist('stable');
+    setAptComp('main');
+    setAptFlat(false);
+    setRpmDepth('0');
+    setRpmGpgSign(true);
     setGpgPrivateKey('');
     setGpgPassphrase('');
+    setOciHTTPPort('');
+    setOciForceBasic(false);
+    setOciIndexType('REGISTRY');
     setFormErr('');
   };
 
-  const createMut = useMutation({
+  const startEdit = (r: RepositoryRecord) => {
+    setEditingRepo(r);
+    setName(r.name);
+    setFormat(r.format as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci');
+    setRepoType(r.type);
+    setBlobStore(r.blob_store_name || 'default');
+    setRoutingRuleID(r.routing_rule_id ?? '');
+    setOnline(r.online);
+    setStrictMime(Boolean(r.config.strict_content_type_validation));
+    setWritePolicy(r.config.write_policy || 'ALLOW');
+    setRawDisposition(r.config.raw?.content_disposition || 'INLINE');
+    setRawRedirectIndex(Boolean(r.config.raw?.redirect_index));
+    setRemoteURL(r.config.proxy?.remote_url || '');
+    setContentMaxAge(String(r.config.proxy?.content_max_age_minutes ?? 1440));
+    setMetadataMaxAge(String(r.config.proxy?.metadata_max_age_minutes ?? 1440));
+    setNegCache(r.config.proxy?.negative_cache_enabled ?? true);
+    setAutoBlock(r.config.proxy?.auto_block ?? true);
+    setProxyAuthType(r.config.proxy?.auth_type || '');
+    setProxyUsername(r.config.proxy?.username || '');
+    setProxyPassword('');
+    setAptDist(r.config.apt?.distribution || 'stable');
+    setAptComp(r.config.apt?.component || 'main');
+    setAptFlat(Boolean(r.config.apt?.flat));
+    setRpmDepth(String(r.config.rpm?.repodata_depth ?? 0));
+    setRpmGpgSign(r.config.rpm?.gpg_sign ?? true);
+    setGpgPrivateKey('');
+    setGpgPassphrase('');
+    setOciHTTPPort(r.config.oci?.http_port ? String(r.config.oci.http_port) : '');
+    setOciForceBasic(Boolean(r.config.oci?.force_basic_auth));
+    setOciIndexType(r.config.oci?.index_type || 'REGISTRY');
+    setFormErr('');
+    setShowForm(true);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const saveMut = useMutation({
     mutationFn: () => {
       const cfg: RepositoryConfig = {
         strict_content_type_validation: strictMime,
@@ -96,14 +171,16 @@ export function RepositoriesPage() {
       if (repoType === 'hosted') {
         cfg.write_policy = writePolicy;
       } else {
+        const parsedContentMaxAge = Number(contentMaxAge);
+        const parsedMetadataMaxAge = Number(metadataMaxAge);
         cfg.proxy = {
           remote_url: remoteURL.trim(),
-          content_max_age_minutes: Number(contentMaxAge) || 1440,
-          metadata_max_age_minutes: Number(metadataMaxAge) || 1440,
+          content_max_age_minutes: Number.isNaN(parsedContentMaxAge) ? 1440 : parsedContentMaxAge,
+          metadata_max_age_minutes: Number.isNaN(parsedMetadataMaxAge) ? 1440 : parsedMetadataMaxAge,
           negative_cache_enabled: negCache,
-          negative_cache_ttl_minutes: 1440,
+          negative_cache_ttl_minutes: editingRepo?.config.proxy?.negative_cache_ttl_minutes ?? 1440,
           auto_block: autoBlock,
-          blocked: false,
+          blocked: editingRepo?.config.proxy?.blocked ?? false,
           auth_type: proxyAuthType || undefined,
           username: proxyUsername || undefined,
         };
@@ -132,25 +209,51 @@ export function RepositoriesPage() {
         };
       }
 
+      if (editingRepo) {
+        return api.updateRepository(editingRepo.name, {
+          online,
+          routing_rule_id: repoType === 'proxy' && routingRuleID ? routingRuleID : undefined,
+          clear_routing: repoType === 'proxy' && !routingRuleID,
+          config: cfg,
+          proxy_password: proxyPassword || undefined,
+          gpg_private_key: gpgPrivateKey.trim() || undefined,
+          gpg_passphrase: gpgPassphrase || undefined,
+        });
+      }
+
       return api.createRepository({
         name: name.trim(),
         format,
         type: repoType,
         online,
         blob_store_name: blobStore || 'default',
+        routing_rule_id: repoType === 'proxy' && routingRuleID ? routingRuleID : undefined,
         config: cfg,
         proxy_password: proxyPassword || undefined,
         gpg_private_key: gpgPrivateKey.trim() || undefined,
         gpg_passphrase: gpgPassphrase || undefined,
       });
     },
-    onSuccess: (created) => {
+    onSuccess: (saved) => {
+      const wasEditing = Boolean(editingRepo);
       resetForm();
       setShowForm(false);
-      setNotice(`Репозиторий «${created.name}» (${created.format}/${created.type}) успешно создан.`);
+      setNotice(
+        wasEditing
+          ? `Настройки репозитория «${saved.name}» успешно сохранены.`
+          : `Репозиторий «${saved.name}» (${saved.format}/${saved.type}) успешно создан.`
+      );
       qc.invalidateQueries({ queryKey: ['repositories'] });
+      qc.invalidateQueries({ queryKey: ['repository-detail', saved.name] });
     },
-    onError: (e) => setFormErr(e instanceof ApiError ? e.message : 'Ошибка создания репозитория'),
+    onError: (e) =>
+      setFormErr(
+        e instanceof ApiError
+          ? e.message
+          : editingRepo
+          ? 'Ошибка сохранения настроек репозитория'
+          : 'Ошибка создания репозитория'
+      ),
   });
 
   const toggleOnlineMut = useMutation({
@@ -212,17 +315,24 @@ export function RepositoriesPage() {
             Управление локальными (`hosted`) и кэширующими прокси (`proxy`) репозиториями для всех 6 форматов v1 (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`).
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setShowForm((v) => !v);
-            setFormErr('');
-          }}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-sm font-semibold cursor-pointer"
-        >
-          {showForm ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
-          <span>{showForm ? 'Скрыть форму' : 'Создать репозиторий'}</span>
-        </button>
+        {canCreateRepo && (
+          <button
+            type="button"
+            onClick={() => {
+              if (showForm) {
+                resetForm();
+                setShowForm(false);
+              } else {
+                resetForm();
+                setShowForm(true);
+              }
+            }}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-sm font-semibold cursor-pointer"
+          >
+            {showForm && !editingRepo ? <X className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            <span>{showForm && !editingRepo ? 'Скрыть форму' : 'Создать репозиторий'}</span>
+          </button>
+        )}
       </div>
 
       {notice && (
@@ -240,17 +350,32 @@ export function RepositoriesPage() {
         </div>
       )}
 
-      {/* Мастер создания репозитория */}
-      {showForm && (
+      {/* Мастер создания / редактирования репозитория */}
+      {showForm && (editingRepo || canCreateRepo) && (
         <form
           onSubmit={(e) => {
             e.preventDefault();
             setFormErr('');
-            createMut.mutate();
+            saveMut.mutate();
           }}
           className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-5"
         >
-          <h2 className="text-base font-semibold">Новый репозиторий</h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-base font-semibold">
+              {editingRepo ? `Редактирование репозитория «${editingRepo.name}»` : 'Новый репозиторий'}
+            </h2>
+            <button
+              type="button"
+              onClick={() => {
+                resetForm();
+                setShowForm(false);
+              }}
+              className="p-1 rounded hover:bg-[var(--ar-hover)] cursor-pointer"
+              title="Закрыть форму"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
           {formErr && (
             <div className="p-3 rounded-lg border border-[var(--ar-danger)] text-[var(--ar-danger)] text-sm">
               {formErr}
@@ -262,9 +387,10 @@ export function RepositoriesPage() {
             <div>
               <label className="block text-xs font-medium mb-1">Формат *</label>
               <select
+                disabled={Boolean(editingRepo)}
                 value={format}
                 onChange={(e) => setFormat(e.target.value as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci')}
-                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
               >
                 <option value="raw">Raw (произвольные файлы)</option>
                 <option value="apt">APT / DEB (Debian, Ubuntu, Kali)</option>
@@ -277,9 +403,10 @@ export function RepositoriesPage() {
             <div>
               <label className="block text-xs font-medium mb-1">Тип репозитория *</label>
               <select
+                disabled={Boolean(editingRepo)}
                 value={repoType}
                 onChange={(e) => setRepoType(e.target.value as 'hosted' | 'proxy')}
-                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
               >
                 <option value="hosted">Hosted (внутреннее хранение)</option>
                 <option value="proxy">Proxy (кэширующий прокси)</option>
@@ -289,18 +416,20 @@ export function RepositoriesPage() {
               <label className="block text-xs font-medium mb-1">Имя репозитория *</label>
               <input
                 required
+                disabled={Boolean(editingRepo)}
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder={`например: ${format}-${repoType}`}
-                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
               />
             </div>
             <div>
               <label className="block text-xs font-medium mb-1">Хранилище BlobStore *</label>
               <select
+                disabled={Boolean(editingRepo)}
                 value={blobStore}
                 onChange={(e) => setBlobStore(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
               >
                 {stores.length > 0 ? (
                   stores.map((s) => (
@@ -309,7 +438,7 @@ export function RepositoriesPage() {
                     </option>
                   ))
                 ) : (
-                  <option value="default">default</option>
+                  <option value={blobStore || 'default'}>{blobStore || 'default'}</option>
                 )}
               </select>
             </div>
@@ -589,6 +718,23 @@ export function RepositoriesPage() {
                   />
                 </div>
               )}
+              {routingRules.length > 0 && (
+                <div>
+                  <label className="block text-xs font-medium mb-1">Правило маршрутизации (Routing Rule)</label>
+                  <select
+                    value={routingRuleID}
+                    onChange={(e) => setRoutingRuleID(e.target.value)}
+                    className="w-full max-w-md px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+                  >
+                    <option value="">Без правила маршрутизации</option>
+                    {routingRules.map((rr) => (
+                      <option key={rr.id} value={rr.id}>
+                        {rr.name} ({rr.mode})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex flex-wrap gap-6 text-sm">
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input type="checkbox" checked={negCache} onChange={(e) => setNegCache(e.target.checked)} />
@@ -605,15 +751,24 @@ export function RepositoriesPage() {
           <div className="flex items-center gap-3">
             <button
               type="submit"
-              disabled={createMut.isPending}
+              disabled={saveMut.isPending}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
             >
-              <Plus className="w-4 h-4" />
-              <span>{createMut.isPending ? 'Создание...' : 'Создать репозиторий'}</span>
+              {editingRepo ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+              <span>
+                {saveMut.isPending
+                  ? 'Сохранение...'
+                  : editingRepo
+                  ? 'Сохранить изменения'
+                  : 'Создать репозиторий'}
+              </span>
             </button>
             <button
               type="button"
-              onClick={() => setShowForm(false)}
+              onClick={() => {
+                resetForm();
+                setShowForm(false);
+              }}
               className="px-4 py-2 rounded-lg border border-[var(--ar-border)] text-sm cursor-pointer"
             >
               Отмена
@@ -732,44 +887,59 @@ export function RepositoriesPage() {
                             <KeyRound className="w-4 h-4" />
                           </a>
                         )}
-                        {r.type === 'proxy' && (
+                        {r.type === 'proxy' &&
+                          hasPermission(me.user, `ar:repository-admin:${r.format}:${r.name}:edit`) && (
+                            <button
+                              type="button"
+                              onClick={() => invalidateMut.mutate(r.name)}
+                              title="Invalidate Cache (сбросить кэш и Auto-Block)"
+                              className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-warning)] cursor-pointer"
+                            >
+                              <RotateCcw className="w-4 h-4" />
+                            </button>
+                          )}
+                        {hasPermission(me.user, `ar:repository-admin:${r.format}:${r.name}:edit`) && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startEdit(r)}
+                              title="Редактировать настройки репозитория"
+                              className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-primary)] cursor-pointer"
+                            >
+                              <Pencil className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => rebuildMut.mutate(r.name)}
+                              title="Rebuild Index (метаданные, BrowseNode, Search)"
+                              className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-text)] cursor-pointer"
+                            >
+                              <RefreshCw className="w-4 h-4" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => toggleOnlineMut.mutate(r)}
+                              title={r.online ? 'Перевести в Offline' : 'Включить Online'}
+                              className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-text)] cursor-pointer"
+                            >
+                              <Power className="w-4 h-4" />
+                            </button>
+                          </>
+                        )}
+                        {hasPermission(me.user, `ar:repository-admin:${r.format}:${r.name}:delete`) && (
                           <button
                             type="button"
-                            onClick={() => invalidateMut.mutate(r.name)}
-                            title="Invalidate Cache (сбросить кэш и Auto-Block)"
-                            className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-warning)] cursor-pointer"
+                            onClick={() => {
+                              if (confirm(`Удалить репозиторий «${r.name}» и все его артефакты?`)) {
+                                deleteMut.mutate(r.name);
+                              }
+                            }}
+                            title="Удалить репозиторий"
+                            className="p-1.5 rounded hover:bg-red-100 dark:hover:bg-red-950 text-[var(--ar-danger)] cursor-pointer"
                           >
-                            <RotateCcw className="w-4 h-4" />
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => rebuildMut.mutate(r.name)}
-                          title="Rebuild Index (метаданные, BrowseNode, Search)"
-                          className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-text)] cursor-pointer"
-                        >
-                          <RefreshCw className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => toggleOnlineMut.mutate(r)}
-                          title={r.online ? 'Перевести в Offline' : 'Включить Online'}
-                          className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-text)] cursor-pointer"
-                        >
-                          <Power className="w-4 h-4" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (confirm(`Удалить репозиторий «${r.name}» и все его артефакты?`)) {
-                              deleteMut.mutate(r.name);
-                            }
-                          }}
-                          title="Удалить репозиторий"
-                          className="p-1.5 rounded hover:bg-red-100 dark:hover:bg-red-950 text-[var(--ar-danger)] cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
                       </div>
                     </td>
                   </tr>
@@ -799,13 +969,28 @@ export function RepositoriesPage() {
                 )}
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => setSelectedRepoName(null)}
-              className="p-1.5 rounded hover:bg-[var(--ar-hover)] cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            <div className="flex items-center gap-2">
+              {hasPermission(
+                me.user,
+                `ar:repository-admin:${detailData.repository.format}:${detailData.repository.name}:edit`
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => startEdit(detailData.repository)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] text-xs font-semibold cursor-pointer"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-[var(--ar-primary)]" />
+                  <span>Редактировать</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setSelectedRepoName(null)}
+                className="p-1.5 rounded hover:bg-[var(--ar-hover)] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
           </div>
 
           {(detailData.repository.config.apt?.gpg_key_fingerprint ||

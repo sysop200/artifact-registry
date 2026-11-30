@@ -488,6 +488,11 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 	}
 	out := []repository.Snippet{
 		{
+			Title:    "Настройка pip в ОС (~/.config/pip/pip.conf)",
+			Language: "ini",
+			Command:  fmt.Sprintf("[global]\nindex-url = %s/simple/", repoURL),
+		},
+		{
 			Title:    "Установить пакет через pip",
 			Language: "bash",
 			Command:  fmt.Sprintf("pip install --index-url %s/simple/ %s", repoURL, pkgName),

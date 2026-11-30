@@ -611,12 +611,19 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 		gpgLine = fmt.Sprintf("repo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s/api/v1/repositories/%s/gpg-key", base, repo.Name)
 	}
 
+	repoFileBody := fmt.Sprintf("[%s]\nname=Artifact Registry - %s\nbaseurl=%s/\nenabled=1\n%s",
+		repo.Name, repo.Name, repoURL, gpgLine)
 	out := []repository.Snippet{
 		{
-			Title:    "Конфигурация YUM / DNF (/etc/yum.repos.d/" + repo.Name + ".repo)",
+			Title:    "Подключить RPM-репозиторий в ОС (YUM / DNF)",
+			Language: "bash",
+			Command: fmt.Sprintf("sudo tee /etc/yum.repos.d/%s.repo <<'EOF'\n%s\nEOF\nsudo dnf makecache",
+				repo.Name, repoFileBody),
+		},
+		{
+			Title:    "Содержимое файла /etc/yum.repos.d/" + repo.Name + ".repo",
 			Language: "ini",
-			Command: fmt.Sprintf("[%s]\nname=Artifact Registry - %s\nbaseurl=%s/\nenabled=1\n%s",
-				repo.Name, repo.Name, repoURL, gpgLine),
+			Command:  repoFileBody,
 		},
 	}
 	if repo.Type == repository.TypeHosted {

@@ -194,6 +194,12 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 			Language: "bash",
 			Command:  fmt.Sprintf("curl -fLO %s/%s", repoURL, asset.Path),
 		})
+	} else {
+		out = append(out, repository.Snippet{
+			Title:    "Скачать артефакт из Raw-репозитория (curl)",
+			Language: "bash",
+			Command:  fmt.Sprintf("curl -fLO %s/<path/to/file>", repoURL),
+		})
 	}
 	if repo.Type == repository.TypeHosted {
 		examplePath := "releases/app-1.0.0.tar.gz"

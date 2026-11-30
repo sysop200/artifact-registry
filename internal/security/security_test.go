@@ -75,3 +75,35 @@ func TestRBACPermissionsAndCycleDetection(t *testing.T) {
 		t.Fatalf("unexpected cycle error for valid roleD -> roleA: %v", err)
 	}
 }
+
+func TestFilterAnonymousReadOnlyPermissions(t *testing.T) {
+	raw := []string{
+		"ar:*",
+		"*",
+		"ar:repository-admin:*:*:add",
+		"ar:repository-view:rpm:mirror.yandex.ru:browse",
+		"ar:repository-view:rpm:mirror.yandex.ru:read",
+		"ar:repository-view:rpm:mirror.yandex.ru:add",
+		"ar:repository-view:rpm:mirror.yandex.ru:delete",
+		"ar:repository-view:rpm:mirror.yandex.ru:*",
+		"ar:search:read",
+		"ar:users:read",
+		"ar:settings:update",
+	}
+	got := security.FilterAnonymousReadOnlyPermissions(raw)
+	if len(got) != 3 {
+		t.Fatalf("expected 3 read-only anonymous permissions, got %d: %v", len(got), got)
+	}
+	if security.HasPermission(got, "ar:repository-admin:rpm:*:add") {
+		t.Fatalf("anonymous must never have repository-admin:add")
+	}
+	if security.HasPermission(got, "ar:repository-view:rpm:mirror.yandex.ru:add") {
+		t.Fatalf("anonymous must never have repository-view:add")
+	}
+	if !security.HasPermission(got, "ar:repository-view:rpm:mirror.yandex.ru:read") {
+		t.Fatalf("anonymous should retain explicit repository-view:read")
+	}
+	if security.HasPermission(got, "ar:repository-view:raw:private-repo:read") {
+		t.Fatalf("anonymous should not have read access to ungranted repo")
+	}
+}

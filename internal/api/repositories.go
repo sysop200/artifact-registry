@@ -115,16 +115,34 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 			return nil, mapDomainErr(err)
 		}
 		p := PrincipalFromContext(ctx)
-		if p == nil || (!p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name)) &&
-			!p.HasPermission(fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name))) {
+		if p == nil {
+			return nil, huma.Error401Unauthorized("требуется аутентификация")
+		}
+		isAdmin := p.HasPermission(fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name))
+		canView := isAdmin ||
+			p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name)) ||
+			p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:browse", repo.Format, repo.Name))
+		if !canView {
+			if p.Anonymous {
+				return nil, huma.Error401Unauthorized("требуется аутентификация")
+			}
 			return nil, huma.Error403Forbidden("недостаточно прав для просмотра репозитория")
 		}
 		var snippets []repository.Snippet
 		if plug, ok := s.repoRT.Manager.Registry().Get(repo.Format); ok {
 			snippets = plug.BuildSnippets(s.cfg.Server.BaseURL, repo, nil)
 		}
+		repoCopy := *repo
+		if !isAdmin && repoCopy.Config.Proxy != nil {
+			proxyCopy := *repoCopy.Config.Proxy
+			proxyCopy.AuthType = ""
+			proxyCopy.Username = ""
+			proxyCopy.PasswordSecretID = ""
+			proxyCopy.HasPassword = false
+			repoCopy.Config.Proxy = &proxyCopy
+		}
 		return &struct{ Body repoDetailResponse }{
-			Body: repoDetailResponse{Repository: repo, Snippets: snippets},
+			Body: repoDetailResponse{Repository: &repoCopy, Snippets: snippets},
 		}, nil
 	})
 
@@ -572,6 +590,17 @@ func (s *Server) handleGetGPGKey(w http.ResponseWriter, r *http.Request) {
 	repo, err := s.repoRT.Manager.Get(name)
 	if err != nil {
 		http.NotFound(w, r)
+		return
+	}
+	p := PrincipalFromContext(r.Context())
+	if p == nil || (!p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name)) &&
+		!p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:browse", repo.Format, repo.Name)) &&
+		!p.HasPermission(fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name))) {
+		if p == nil || p.Anonymous {
+			http.Error(w, "требуется аутентификация", http.StatusUnauthorized)
+			return
+		}
+		http.Error(w, "недостаточно прав для просмотра репозитория", http.StatusForbidden)
 		return
 	}
 	pub, err := s.repoRT.Manager.GetGPGPublicKey(repo)

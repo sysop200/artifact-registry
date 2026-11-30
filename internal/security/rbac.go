@@ -175,6 +175,33 @@ func HasPermission(permissions []string, required string) bool {
 	return false
 }
 
+// FilterAnonymousReadOnlyPermissions оставляет для анонимного субъекта исключительно права
+// на просмотр/чтение репозиториев (browse, read) и поиск (ar:search:read).
+// Любые административные права, wildcard ar:* и права записи (add/edit/delete) отбрасываются.
+func FilterAnonymousReadOnlyPermissions(permissions []string) []string {
+	out := make([]string, 0, len(permissions))
+	for _, perm := range permissions {
+		if perm == "ar:search:read" {
+			out = append(out, perm)
+			continue
+		}
+		parts := strings.Split(perm, ":")
+		if len(parts) == 5 && parts[0] == "ar" && parts[1] == "repository-view" {
+			if parts[4] == "browse" || parts[4] == "read" {
+				out = append(out, perm)
+			}
+			continue
+		}
+		if len(parts) == 6 && parts[0] == "ar" && parts[1] == "repository-content-selector" {
+			if parts[5] == "browse" || parts[5] == "read" {
+				out = append(out, perm)
+			}
+			continue
+		}
+	}
+	return out
+}
+
 // DetectRoleCycle проверяет, создаст ли добавление childNames в роль roleName цикл в графе ролей.
 func DetectRoleCycle(roleName string, newChildren []string, graph map[string][]string) error {
 	visited := make(map[string]bool)

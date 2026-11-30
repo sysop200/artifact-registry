@@ -237,19 +237,31 @@ export function AuditLogPage() {
         </div>
       </div>
 
-      <div className="rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] overflow-x-auto">
+      <div className="rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] max-h-[600px] overflow-auto">
         <table className="w-full text-xs text-left border-collapse">
-          <thead className="bg-[var(--ar-surface-alt)] uppercase text-[var(--ar-text-muted)] border-b border-[var(--ar-border)]">
-            <tr><th className="px-4 py-3">Время</th><th className="px-4 py-3">Пользователь</th><th className="px-4 py-3">Домен / Действие</th><th className="px-4 py-3">Объект</th><th className="px-4 py-3">Статус</th></tr>
+          <thead className="bg-[var(--ar-surface-alt)] uppercase text-[var(--ar-text-muted)] border-b border-[var(--ar-border)] sticky top-0 z-10">
+            <tr>
+              <th className="px-4 py-3 whitespace-nowrap">Дата / Время</th>
+              <th className="px-4 py-3 whitespace-nowrap">Пользователь</th>
+              <th className="px-4 py-3 whitespace-nowrap">IP</th>
+              <th className="px-4 py-3 whitespace-nowrap">Действие</th>
+              <th className="px-4 py-3">Объект действия</th>
+              <th className="px-4 py-3 whitespace-nowrap">Статус</th>
+            </tr>
           </thead>
           <tbody className="divide-y divide-[var(--ar-border)]">
             {logs.map((l) => (
-              <tr key={l.id}>
+              <tr key={l.id} className="hover:bg-[var(--ar-hover)]/30">
                 <td className="px-4 py-2.5 font-mono whitespace-nowrap">{new Date(l.occurred_at).toLocaleString('ru-RU')}</td>
-                <td className="px-4 py-2.5 font-semibold">{l.actor_username}</td>
-                <td className="px-4 py-2.5 font-mono">{l.domain}:{l.action}</td>
+                <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{l.actor_username}</td>
+                <td className="px-4 py-2.5 font-mono whitespace-nowrap text-[var(--ar-text-muted)]">{l.actor_ip || '—'}</td>
+                <td className="px-4 py-2.5 font-mono whitespace-nowrap">{l.domain}:{l.action}</td>
                 <td className="px-4 py-2.5 font-mono break-all">{l.target}</td>
-                <td className="px-4 py-2.5"><span className={l.outcome === 'success' ? 'text-[var(--ar-success)] font-semibold' : 'text-[var(--ar-danger)] font-semibold'}>{l.outcome}</span></td>
+                <td className="px-4 py-2.5 whitespace-nowrap">
+                  <span className={l.outcome === 'success' ? 'text-[var(--ar-success)] font-semibold' : 'text-[var(--ar-danger)] font-semibold'}>
+                    {l.outcome}
+                  </span>
+                </td>
               </tr>
             ))}
           </tbody>

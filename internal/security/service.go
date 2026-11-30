@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,7 +167,13 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 	if err := s.seedRole(ctx, "admin", "Администратор системы", true, []string{"ar-all"}); err != nil {
 		return err
 	}
-	if err := s.seedRole(ctx, "anonymous", "Анонимный доступ (чтение и поиск)", true, []string{"ar-search-read", "ar-repository-view-all-read"}); err != nil {
+	// Роль anonymous редактируема (read_only=false, удаление запрещено в DeleteRole) и по умолчанию
+	// НЕ даёт wildcard-доступ ко всем репозиториям — администратор явно выдаёт просмотр на нужные репозитории.
+	if err := s.seedRole(ctx, "anonymous", "Анонимный доступ (только просмотр разрешённых репозиториев)", false, []string{"ar-search-read"}); err != nil {
+		return err
+	}
+	// Однократная миграция существующих БД, где роль anonymous ранее создавалась как read_only=TRUE с wildcard на все репозитории
+	if err := s.migrateLegacyAnonymousRole(ctx); err != nil {
 		return err
 	}
 	if err := s.seedRole(ctx, "developer", "Разработчик (чтение и публикация артефактов)", false, []string{"ar-search-read", "ar-repository-view-all-write"}); err != nil {
@@ -248,15 +255,21 @@ func (s *Service) Bootstrap(ctx context.Context) error {
 }
 
 func (s *Service) seedRole(ctx context.Context, name, desc string, readOnly bool, privNames []string) error {
-	var roleID uuid.UUID
+	var (
+		roleID  uuid.UUID
+		created bool
+	)
 	err := s.db.Pool.QueryRow(ctx, `
 		INSERT INTO roles (name, description, source, read_only)
 		VALUES ($1, $2, 'local', $3)
 		ON CONFLICT (name) DO UPDATE SET description = roles.description
-		RETURNING id
-	`, name, desc, readOnly).Scan(&roleID)
+		RETURNING id, (xmax = 0)
+	`, name, desc, readOnly).Scan(&roleID, &created)
 	if err != nil {
 		return fmt.Errorf("seed role %s: %w", name, err)
+	}
+	if !created && !readOnly {
+		return nil
 	}
 	for _, pn := range privNames {
 		_, err := s.db.Pool.Exec(ctx, `
@@ -269,6 +282,36 @@ func (s *Service) seedRole(ctx context.Context, name, desc string, readOnly bool
 		}
 	}
 	return nil
+}
+
+// migrateLegacyAnonymousRole переводит роль anonymous со старого read_only=TRUE + wildcard-доступа
+// на редактируемую модель с явной выдачей прав на конкретные репозитории (выполняется однократно).
+func (s *Service) migrateLegacyAnonymousRole(ctx context.Context) error {
+	var (
+		roleID   uuid.UUID
+		readOnly bool
+	)
+	err := s.db.Pool.QueryRow(ctx, `SELECT id, read_only FROM roles WHERE name = 'anonymous'`).Scan(&roleID, &readOnly)
+	if err != nil || !readOnly {
+		return nil
+	}
+	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			UPDATE roles
+			SET read_only = FALSE,
+			    description = 'Анонимный доступ (только просмотр разрешённых репозиториев)',
+			    updated_at = NOW()
+			WHERE id = $1
+		`, roleID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			DELETE FROM role_privileges
+			WHERE role_id = $1
+			  AND privilege_id IN (SELECT id FROM privileges WHERE name = 'ar-repository-view-all-read')
+		`, roleID)
+		return err
+	})
 }
 
 // --- Authentication & Realms ---
@@ -379,6 +422,8 @@ func (s *Service) AnonymousPrincipal(ctx context.Context) (*Principal, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Жёсткая защита: анонимному субъекту разрешены исключительно права просмотра/чтения и поиска
+	perms = FilterAnonymousReadOnlyPermissions(perms)
 	return &Principal{
 		Username:    st.Username,
 		Source:      "anonymous",
@@ -932,6 +977,9 @@ func (s *Service) DeleteRole(ctx context.Context, name string) error {
 	if err := s.db.Freeze.CheckWritable(); err != nil {
 		return err
 	}
+	if name == "admin" || name == "anonymous" {
+		return ErrReadOnlyEntity
+	}
 	var ro bool
 	if err := s.db.Pool.QueryRow(ctx, `SELECT read_only FROM roles WHERE name = $1`, name).Scan(&ro); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -944,6 +992,94 @@ func (s *Service) DeleteRole(ctx context.Context, name string) error {
 	}
 	_, err := s.db.Pool.Exec(ctx, `DELETE FROM roles WHERE name = $1`, name)
 	return err
+}
+
+// AnonymousRepoGrant описывает репозиторий для управления анонимными привилегиями просмотра.
+type AnonymousRepoGrant struct {
+	Name   string `json:"name"`
+	Format string `json:"format"`
+}
+
+// GetAnonymousRepositoryNames возвращает список имён репозиториев из allRepos,
+// на которые у роли anonymous есть право просмотра (browse или read).
+func (s *Service) GetAnonymousRepositoryNames(ctx context.Context, allRepos []AnonymousRepoGrant) ([]string, error) {
+	perms, err := s.resolveRolePermissions(ctx, []string{"anonymous"})
+	if err != nil {
+		return nil, err
+	}
+	perms = FilterAnonymousReadOnlyPermissions(perms)
+	allowed := make([]string, 0, len(allRepos))
+	for _, repo := range allRepos {
+		if HasPermission(perms, fmt.Sprintf("ar:repository-view:%s:%s:browse", repo.Format, repo.Name)) ||
+			HasPermission(perms, fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name)) {
+			allowed = append(allowed, repo.Name)
+		}
+	}
+	return allowed, nil
+}
+
+// SetAnonymousRepositories назначает роли anonymous привилегии просмотра (browse, read)
+// строго для указанного списка репозиториев, снимая wildcard-доступ ко всем репозиториям.
+func (s *Service) SetAnonymousRepositories(ctx context.Context, selected []AnonymousRepoGrant) error {
+	if err := s.db.Freeze.CheckWritable(); err != nil {
+		return err
+	}
+	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var roleID uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE name = 'anonymous'`).Scan(&roleID); err != nil {
+			return err
+		}
+
+		// Удаляем у роли anonymous wildcard-привилегию на все репозитории и все ранее выданные repository-view привилегии
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM role_privileges
+			WHERE role_id = $1
+			  AND privilege_id IN (
+				SELECT id FROM privileges
+				WHERE name = 'ar-repository-view-all-read'
+				   OR type = 'repository-view'
+			  )
+		`, roleID); err != nil {
+			return err
+		}
+
+		// Гарантируем наличие ar-search-read
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO role_privileges (role_id, privilege_id)
+			SELECT $1, id FROM privileges WHERE name = 'ar-search-read'
+			ON CONFLICT DO NOTHING
+		`, roleID); err != nil {
+			return err
+		}
+
+		// Создаём/обновляем именную привилегию просмотра для каждого выбранного репозитория и назначаем роли anonymous
+		for _, r := range selected {
+			privName := fmt.Sprintf("ar-anon-view-%s-%s", r.Format, r.Name)
+			desc := fmt.Sprintf("Анонимный просмотр и скачивание из репозитория %s (%s)", r.Name, r.Format)
+			propsJSON, _ := json.Marshal(map[string]string{
+				"format":     r.Format,
+				"repository": r.Name,
+				"actions":    "browse,read",
+			})
+			var privID uuid.UUID
+			if err := tx.QueryRow(ctx, `
+				INSERT INTO privileges (name, description, type, properties, read_only)
+				VALUES ($1, $2, 'repository-view', $3, FALSE)
+				ON CONFLICT (name) DO UPDATE SET description = EXCLUDED.description, properties = EXCLUDED.properties
+				RETURNING id
+			`, privName, desc, propsJSON).Scan(&privID); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `
+				INSERT INTO role_privileges (role_id, privilege_id)
+				VALUES ($1, $2)
+				ON CONFLICT DO NOTHING
+			`, roleID, privID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // --- Privileges CRUD ---
@@ -1093,6 +1229,27 @@ func (s *Service) DeleteToken(ctx context.Context, userID, tokenID string) error
 
 // --- Audit Logging ---
 
+type clientIPCtxKey struct{}
+
+// WithClientIP сохраняет IP-адрес клиента в контексте запроса для автоматической записи в аудит.
+func WithClientIP(ctx context.Context, ip string) context.Context {
+	if strings.TrimSpace(ip) == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, clientIPCtxKey{}, strings.TrimSpace(ip))
+}
+
+// ClientIPFromContext извлекает IP-адрес клиента из контекста запроса.
+func ClientIPFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	if v, ok := ctx.Value(clientIPCtxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 // AuditRecord — запись журнала аудита из таблицы audit_logs.
 type AuditRecord struct {
 	ID            int64          `json:"id"`
@@ -1111,7 +1268,7 @@ func (s *Service) ListAuditLogs(ctx context.Context, domain, actor string, limit
 		limit = 100
 	}
 	rows, err := s.db.Pool.Query(ctx, `
-		SELECT id, occurred_at, actor_username, COALESCE(actor_ip::text, ''), domain, action, target, outcome, details
+		SELECT id, occurred_at, actor_username, COALESCE(host(actor_ip), ''), domain, action, target, outcome, details
 		FROM audit_logs
 		WHERE ($1 = '' OR domain = $1)
 		  AND ($2 = '' OR actor_username ILIKE '%' || $2 || '%')
@@ -1145,9 +1302,14 @@ func (s *Service) ListAuditLogs(ctx context.Context, domain, actor string, limit
 
 func (s *Service) RecordAudit(ctx context.Context, actor, ip, domain, action, target, outcome string, details map[string]any) {
 	raw, _ := json.Marshal(details)
+	ipStr := strings.TrimSpace(ip)
+	if ipStr == "" {
+		ipStr = ClientIPFromContext(ctx)
+	}
+	ipStr = strings.TrimPrefix(strings.TrimSuffix(ipStr, "]"), "[")
 	var ipVal any
-	if strings.TrimSpace(ip) != "" {
-		ipVal = ip
+	if parsed := net.ParseIP(ipStr); parsed != nil {
+		ipVal = parsed.String()
 	}
 	_, err := s.db.Pool.Exec(ctx, `
 		INSERT INTO audit_logs (actor_username, actor_ip, domain, action, target, outcome, details)

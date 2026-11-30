@@ -1,7 +1,7 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { api } from './api/client';
+import { api, canAccessAdmin, canUploadAny, hasAnyRepoAdmin, hasPermission } from './api/client';
 import { Layout } from './components/Layout';
 import { LoginPage, OnboardingPage } from './features/auth/AuthPages';
 import { WelcomePage } from './features/welcome/WelcomePage';
@@ -38,17 +38,21 @@ export function App() {
     retry: false,
   });
 
+  const canEnterApp = Boolean(me && (me.authenticated || me.anonymous.enabled));
+
   // Подписка на SSE для мгновенного обновления статуса Read-Only, BlobStore и Repositories
   useEffect(() => {
+    if (!canEnterApp) return;
     const es = new EventSource('/api/v1/events/stream');
     es.addEventListener('system', () => {
       qc.invalidateQueries({ queryKey: ['me'] });
       qc.invalidateQueries({ queryKey: ['blobstores'] });
       qc.invalidateQueries({ queryKey: ['repositories'] });
       qc.invalidateQueries({ queryKey: ['read-only'] });
+      qc.invalidateQueries({ queryKey: ['anonymous-repos'] });
     });
     return () => es.close();
-  }, [qc]);
+  }, [qc, canEnterApp]);
 
   if (isLoading || !me) {
     return (
@@ -58,7 +62,11 @@ export function App() {
     );
   }
 
-  const canEnterApp = me.authenticated || me.anonymous.enabled;
+  const guard = (allowed: boolean, element: React.ReactElement) =>
+    allowed ? element : <Navigate to={me.authenticated ? '/welcome' : '/login'} replace />;
+
+  const isAuth = me.authenticated && Boolean(me.user) && !me.user?.anonymous;
+  const canAdmin = canAccessAdmin(me);
 
   return (
     <BrowserRouter>
@@ -66,14 +74,14 @@ export function App() {
         <Route path="/login" element={<LoginPage me={me} />} />
         <Route
           path="/onboarding"
-          element={me.authenticated ? <OnboardingPage /> : <Navigate to="/login" replace />}
+          element={isAuth ? <OnboardingPage /> : <Navigate to="/login" replace />}
         />
 
         <Route
           element={
             !canEnterApp ? (
               <Navigate to="/login" replace />
-            ) : me.authenticated && me.user?.must_change_password ? (
+            ) : isAuth && me.user?.must_change_password ? (
               <Navigate to="/onboarding" replace />
             ) : (
               <Layout me={me} />
@@ -85,29 +93,80 @@ export function App() {
           <Route path="/search" element={<SearchPage />} />
           <Route path="/browse" element={<BrowsePage me={me} />} />
           <Route path="/browse/:repo" element={<BrowsePage me={me} />} />
-          <Route path="/upload" element={<UploadPage me={me} />} />
+          <Route path="/upload" element={guard(isAuth && canUploadAny(me.user), <UploadPage me={me} />)} />
 
-          <Route path="/admin/repositories" element={<RepositoriesPage />} />
-          <Route path="/admin/blobstores" element={<BlobStoresPage />} />
-          <Route path="/admin/cleanup-policies" element={<CleanupPoliciesPage />} />
-          <Route path="/admin/routing-rules" element={<RoutingRulesPage />} />
-          <Route path="/admin/content-selectors" element={<ContentSelectorsPage />} />
-          <Route path="/admin/security/users" element={<UsersPage />} />
-          <Route path="/admin/security/roles" element={<RolesPage />} />
-          <Route path="/admin/security/privileges" element={<PrivilegesPage />} />
-          <Route path="/admin/security/anonymous" element={<AnonymousPage />} />
-          <Route path="/admin/security/ssl-certificates" element={<SSLCertificatesPage />} />
-          <Route path="/admin/security/audit" element={<AuditLogPage />} />
-          <Route path="/admin/system/tasks" element={<TasksPage />} />
-          <Route path="/admin/system/http" element={<HTTPProxyPage />} />
-          <Route path="/admin/system/email" element={<EmailSMTPPage />} />
-          <Route path="/admin/system/webhooks" element={<WebhooksPage />} />
-          <Route path="/admin/support/logs" element={<SupportLogsPage />} />
-          <Route path="/admin/system/api" element={<ApiDocsPage />} />
-          <Route path="/admin/system/read-only" element={<ReadOnlyPage />} />
+          <Route
+            path="/admin/repositories"
+            element={guard(isAuth && hasAnyRepoAdmin(me.user), <RepositoriesPage me={me} />)}
+          />
+          <Route
+            path="/admin/blobstores"
+            element={guard(isAuth && hasPermission(me.user, 'ar:blobstores:read'), <BlobStoresPage />)}
+          />
+          <Route
+            path="/admin/cleanup-policies"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <CleanupPoliciesPage />)}
+          />
+          <Route
+            path="/admin/routing-rules"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <RoutingRulesPage />)}
+          />
+          <Route
+            path="/admin/content-selectors"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <ContentSelectorsPage />)}
+          />
+          <Route
+            path="/admin/security/users"
+            element={guard(isAuth && hasPermission(me.user, 'ar:users:read'), <UsersPage />)}
+          />
+          <Route
+            path="/admin/security/roles"
+            element={guard(isAuth && hasPermission(me.user, 'ar:roles:read'), <RolesPage />)}
+          />
+          <Route
+            path="/admin/security/privileges"
+            element={guard(isAuth && hasPermission(me.user, 'ar:privileges:read'), <PrivilegesPage />)}
+          />
+          <Route
+            path="/admin/security/anonymous"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <AnonymousPage />)}
+          />
+          <Route
+            path="/admin/security/ssl-certificates"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <SSLCertificatesPage />)}
+          />
+          <Route
+            path="/admin/security/audit"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <AuditLogPage />)}
+          />
+          <Route
+            path="/admin/system/tasks"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <TasksPage />)}
+          />
+          <Route
+            path="/admin/system/http"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <HTTPProxyPage />)}
+          />
+          <Route
+            path="/admin/system/email"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <EmailSMTPPage />)}
+          />
+          <Route
+            path="/admin/system/webhooks"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <WebhooksPage />)}
+          />
+          <Route
+            path="/admin/support/logs"
+            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <SupportLogsPage />)}
+          />
+          <Route path="/admin/system/api" element={guard(canAdmin, <ApiDocsPage />)} />
+          <Route
+            path="/admin/system/read-only"
+            element={guard(isAuth && hasPermission(me.user, 'ar:*'), <ReadOnlyPage />)}
+          />
 
-          <Route path="/user/profile" element={<ProfilePage me={me} />} />
-          <Route path="/user/tokens" element={<TokensPage />} />
+          <Route path="/user/profile" element={guard(isAuth, <ProfilePage me={me} />)} />
+          <Route path="/user/tokens" element={guard(isAuth, <TokensPage />)} />
         </Route>
 
         <Route path="*" element={<Navigate to="/welcome" replace />} />

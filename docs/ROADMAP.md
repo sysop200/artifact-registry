@@ -47,8 +47,9 @@
   - `internal/support` — кольцевой буфер логов `LogHub` + динамическая смена `slog.LevelVar` (`/api/v1/system/logging`, `/api/v1/system/logs`) + генератор санитизированного **Support ZIP** (`/api/v1/system/support-zip`).
   - `GET /api/v1/security/audit` — API журнала аудита.
 - [x] **Frontend UI Фазы 4 и верификация v1.0.0:**
-  - Реализованы экраны `Cleanup Policies` (+ Preview/CSV Dry-Run), `Routing Rules` (+ тестер), `Content Selectors` (+ SQL Preview), `Tasks` (+ Run/Stop/Logs), `SSL TrustStore`, `Audit Log`, `HTTP Proxy`, `SMTP`, `Webhooks`, `Логи и Support ZIP`.
-  - Пройдены `go vet ./...`, `go test -race -count=1 ./...` (PASS по всем 13 пакетам), `tsc` + `vite build` (`145.3 КБ` gzip JS), сборка статического бинарника `bin/artifact-registry` (`21 МБ`, `v1.0.0`), live PostgreSQL E2E (Webhooks HMAC-SHA256, Routing Rules 403, CSEL Preview, Cleanup Preview + CSV + Cron Task, SSL TrustStore, HTTP Proxy, SMTP, dynamic `slog`, Audit Log, Support ZIP с маскированием секретов).
+  - Реализованы экраны `Cleanup Policies` (+ Preview/CSV Dry-Run), `Routing Rules` (+ тестер), `Content Selectors` (+ SQL Preview), `Tasks` (+ Run/Stop/Logs), `SSL TrustStore`, `Audit Log` (с фиксацией клиентского `IP`), `HTTP Proxy`, `SMTP`, `Webhooks`, `Логи и Support ZIP`.
+  - Доработки по итогам локального тестирования (2026-11-30): строгие RBAC route guards во фронтенде, гранулярный анонимный доступ только к явно разрешённым репозиториям (`FilterAnonymousReadOnlyPermissions` + `/api/v1/security/anonymous/repositories`), мгновенный показ OS-конфигурации подключения в `BrowsePage`, редактирование репозиториев в UI, таблицы «Привилегия/Роль — Назначение» со скроллингом и поиском, оформление `readme.md` с галереей скриншотов (`docs/images/`).
+  - Пройдены `go vet ./...`, `go test -race -count=1 ./...` (PASS по всем 13 пакетам), `tsc` + `vite build`, сборка статического бинарника `bin/artifact-registry` (`21 МБ`, `v1.0.0`), live PostgreSQL E2E (Webhooks HMAC-SHA256, Routing Rules 403, CSEL Preview, Cleanup Preview + CSV + Cron Task, SSL TrustStore, HTTP Proxy, SMTP, dynamic `slog`, Audit Log с IP, Support ZIP с маскированием секретов).
 
 ---
 

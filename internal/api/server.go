@@ -166,6 +166,10 @@ func (s *Server) buildRouter() {
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
+	if PrincipalFromContext(r.Context()) == nil {
+		http.Error(w, "требуется аутентификация", http.StatusUnauthorized)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
@@ -815,6 +819,7 @@ func (s *Server) registerSecurityRoutes(api huma.API) {
 			return nil, mapDomainErr(err)
 		}
 		s.sec.RecordAudit(ctx, p.Username, "", "security", "role-update", in.Name, "success", nil)
+		s.bus.Publish("security.role_updated", map[string]any{"name": in.Name})
 		return &struct{ Body *security.Role }{Body: out}, nil
 	})
 
@@ -1027,6 +1032,93 @@ func (s *Server) registerSecurityRoutes(api huma.API) {
 		s.sec.RecordAudit(ctx, p.Username, "", "security", "anonymous-update", "anonymous", "success", map[string]any{"enabled": st.Enabled})
 		s.bus.Publish("settings.anonymous", st)
 		return &struct{ Body *security.AnonymousSettings }{Body: st}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "anonymous-repositories-get",
+		Method:      http.MethodGet,
+		Path:        "/api/v1/security/anonymous/repositories",
+		Summary:     "Список репозиториев, открытых для анонимного просмотра",
+		Tags:        []string{"Security"},
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body struct {
+			Repositories []string `json:"repositories"`
+		}
+	}, error) {
+		if _, err := requirePerm(ctx, "ar:settings:read"); err != nil {
+			return nil, err
+		}
+		var grants []security.AnonymousRepoGrant
+		if s.repoRT != nil {
+			for _, repo := range s.repoRT.Manager.List() {
+				grants = append(grants, security.AnonymousRepoGrant{Name: repo.Name, Format: repo.Format})
+			}
+		}
+		allowed, err := s.sec.GetAnonymousRepositoryNames(ctx, grants)
+		if err != nil {
+			return nil, huma.Error500InternalServerError(err.Error())
+		}
+		out := &struct {
+			Body struct {
+				Repositories []string `json:"repositories"`
+			}
+		}{}
+		out.Body.Repositories = allowed
+		return out, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "anonymous-repositories-set",
+		Method:      http.MethodPut,
+		Path:        "/api/v1/security/anonymous/repositories",
+		Summary:     "Задать список репозиториев, доступных анонимным пользователям на просмотр",
+		Tags:        []string{"Security"},
+	}, func(ctx context.Context, in *struct {
+		Body struct {
+			Repositories []string `json:"repositories"`
+		}
+	}) (*struct {
+		Body struct {
+			Repositories []string `json:"repositories"`
+		}
+	}, error) {
+		p, err := requirePerm(ctx, "ar:settings:update")
+		if err != nil {
+			return nil, err
+		}
+		grants := make([]security.AnonymousRepoGrant, 0, len(in.Body.Repositories))
+		names := make([]string, 0, len(in.Body.Repositories))
+		seen := make(map[string]struct{}, len(in.Body.Repositories))
+		if s.repoRT != nil {
+			for _, rawName := range in.Body.Repositories {
+				name := strings.TrimSpace(rawName)
+				if name == "" {
+					continue
+				}
+				if _, dup := seen[name]; dup {
+					continue
+				}
+				repo, err := s.repoRT.Manager.Get(name)
+				if err != nil {
+					return nil, mapDomainErr(err)
+				}
+				seen[name] = struct{}{}
+				grants = append(grants, security.AnonymousRepoGrant{Name: repo.Name, Format: repo.Format})
+				names = append(names, repo.Name)
+			}
+		}
+		if err := s.sec.SetAnonymousRepositories(ctx, grants); err != nil {
+			return nil, mapDomainErr(err)
+		}
+		s.sec.RecordAudit(ctx, p.Username, "", "security", "anonymous-repos-update", "anonymous", "success", map[string]any{"repositories": names})
+		s.bus.Publish("settings.anonymous", map[string]any{"repositories": names})
+		out := &struct {
+			Body struct {
+				Repositories []string `json:"repositories"`
+			}
+		}{}
+		out.Body.Repositories = names
+		return out, nil
 	})
 }
 

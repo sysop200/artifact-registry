@@ -1,11 +1,11 @@
 # Срез состояния разработки (Session Handoff) — Artifact Registry
 
-> **Дата среза:** 2026-11-27  
+> **Дата среза:** 2026-11-30  
 > **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия MIT)  
 > **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git`  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя).  
-> **Текущая точка:** **Релиз `v1.0.0` (Фазы 0–4) + эксплуатационная документация, план препрод-тестирования и скрипт автоустановки/очистки полностью готовы и зафиксированы.**  
-> **Следующая задача (завтра):** старт **Фазы 5 — Расширения версии `v2.0`** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`).
+> **Текущая точка:** **Релиз `v1.0.0` (Фазы 0–4) + `readme.md` со скриншотами, эксплуатационная документация, скрипт автоустановки/очистки и доработки безопасности/UX по итогам локального приёмочного тестирования полностью готовы и зафиксированы.**  
+> **Следующая задача:** старт **Фазы 5 — Расширения версии `v2.0`** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`).
 
 ---
 
@@ -31,7 +31,9 @@
 | `c71ed84` | **Фаза 2** | **Движок `hosted`/`proxy`, `raw`/`apt`/`rpm`, `BrowseNode` и Search:** `internal/repository/{types,plugin,manager,content,proxy,browse,bridge}.go`, `ProxyEngine` (`singleflight`, TTL/ETag `304`, `otter` Negative Cache, Auto-Block + stale fallback), `internal/httpclient` (Anti-SSRF `DialContext`), `internal/gpg` (`gopenpgp/v3`), `internal/mime`, форматы `internal/formats/{raw,apt,rpm}` (GPG-подпись `InRelease`/`Release.gpg` и `repomd.xml.asc`), `internal/search` (PostgreSQL `TSVECTOR` + `pg_trgm` + RBAC в SQL), SPA экраны `RepositoriesPage`, `BrowsePage`, `SearchPage`, `UploadPage`. Проверено unit `-race` + live E2E (`curl`, `dpkg-deb`, `rpmbuild`, `gpg --verify`). |
 | `372f4fe` | **Фаза 3** | **Форматы `pypi`, `npm` и единый `docker / oci`:** `internal/formats/pypi` (PEP 503 HTML, PEP 691 JSON, `twine upload`, `.whl`/`.tar.gz` парсер, proxy с перезаписью ссылок), `internal/formats/npm` (обычные и `@scope/pkg`, packument, `dist-tags`, `npm login`/`publish`/`unpublish`, search, proxy), `internal/formats/oci` (единый Docker Registry v2 + OCI Distribution v1.1: Path-routing на основном порту + динамические выделенные порты `OCIListenerManager`, `/v2/token` Bearer JWT, chunked upload, cross-repo mount, OCI 1.1 `referrers`, Helm OCI, Docker Hub/GHCR proxy). Обновлён SPA UI. Проверено unit `-race` + live E2E (`twine`, `npm`, `docker`/OCI v2, порт `:18500`). |
 | `16360bc` | **Фаза 4 (`v1.0.0`)** | **Политики, Планировщик и Эксплуатация — Релиз `v1.0.0`:** Content Selectors CSEL→SQL + Preview (`internal/selector`), Routing Rules `ALLOW`/`BLOCK` RE2 + 403 в `HTTPBridge` (`internal/repository/routing`), Cleanup Policies + Preview + CSV Dry-Run (`internal/cleanup`), Cron Scheduler `robfig/cron/v3` + `pg_try_advisory_lock` + 10 встроенных задач v1 + live-логи (`internal/scheduler`), Custom SSL TrustStore с hot-reload `RootCAs` (`internal/ssl`), Outbound HTTP Proxy (`internal/httpclient`), SMTP (`internal/email`), Webhooks HMAC-SHA256 (`internal/webhook`), `LogHub` + динамический `slog.LevelVar` + Support ZIP с маскированием `***REDACTED***` (`internal/support`), Audit Log API/UI, SPA экраны `PoliciesPages.tsx` и `OperationsPages.tsx`. Проверено: `go test -race` (все 13 пакетов PASS), `tsc + vite build`, `make build-backend` (`21 МБ`, `v1.0.0`), live PostgreSQL E2E по всем подсистемам Фазы 4. |
-| *(текущий коммит)* | **Документация и DevOps** | Созданы: [docs/INSTALLATION.md](INSTALLATION.md) (полная инструкция по установке, systemd, Nginx TLS/OCI/SSE, бэкапы), [docs/PREPROD_TESTING_PLAN.md](PREPROD_TESTING_PLAN.md) (план приёмочного тестирования всех 6 форматов на реальных upstream-репозиториях и эксплуатации), [docs/install-artifact-registry.sh](install-artifact-registry.sh) (автоустановка, `upgrade`, полная очистка `clean --drop-db`, `reinstall`, `status`), а также обновлён текущий `SESSION_HANDOFF.md`. |
+| `aedbebb` | **Документация и DevOps** | Созданы: [docs/INSTALLATION.md](INSTALLATION.md) (полная инструкция по установке, systemd, Nginx TLS/OCI/SSE, бэкапы), [docs/PREPROD_TESTING_PLAN.md](PREPROD_TESTING_PLAN.md) (план приёмочного тестирования всех 6 форматов на реальных upstream-репозиториях и эксплуатации), [docs/install-artifact-registry.sh](install-artifact-registry.sh) (автоустановка, `upgrade`, полная очистка `clean --drop-db`, `reinstall`, `status`). |
+| `90f1770`, `f068cd3` | **Оформление репозитория** | Создан подробный [readme.md](../readme.md) (описание продукта, Mermaid-архитектура, автоматическая и локальная developer-установка, smoke-проверка); в `docs/images/` добавлены 13 скриншотов веб-интерфейса. |
+| *(текущий коммит)* | **Hardening v1.0.1 / UX и `readme.md`** | По итогам локального тестирования на `.pgdata-dev`: 1) жёсткое разграничение анонимного доступа (`FilterAnonymousReadOnlyPermissions`, редактируемая роль `anonymous` без автоматического wildcard `*:*`, `GET/PUT /api/v1/security/anonymous/repositories`, чекбоксы разрешённых репозиториев в `AnonymousPage`, route guards в `App.tsx`, `queryClient.clear()` при logout, проверка прав в `handleGetGPGKey` и `handleSSE`, скрытие proxy-кредов от не-админов); 2) мгновенный показ конфигурации подключения репозитория в ОС в правом окне `BrowsePage.tsx` (+ улучшенные сниппеты `rpm`, `raw`, `pypi`, `npm`); 3) форма редактирования существующих репозиториев (`PUT /api/v1/repositories/{name}`, выбор `RoutingRule`) в `RepositoriesPage.tsx`; 4) прокручиваемые таблицы «Привилегия / Назначение» и «Роль / Назначение» с поиском и автоописаниями в `RolesPage` / `PrivilegesPage`; 5) автоматический захват IP-адреса клиента (`security.WithClientIP` в `authMiddleware` + `RecordAudit` + `COALESCE(host(actor_ip), '')`) и колонка `IP` в `AuditLogPage`; 6) раздел скриншотов (все 13 изображений `docs/images/`) в `readme.md` и обновление `docs/SESSION_HANDOFF.md` / `docs/ROADMAP.md`. |
 
 ---
 
@@ -43,12 +45,14 @@ configs/config.example.yaml            — Пример конфигурации
 deploy/dev/docker-compose.yml          — PostgreSQL 16 + MinIO (уже готов для тестов S3BlobStore в Фазе 5!)
 deploy/systemd/artifact-registry.service — systemd unit
 docs/
+  images/                              — 13 скриншотов Web UI для readme.md
   TECHNICAL_SPEC_GO.md                 — Полное ТЗ (v2.0)
   ROADMAP.md                           — Дорожная карта (Фазы 0–4 ✅, Фаза 5 🟡)
   SESSION_HANDOFF.md                   — Этот файл
   INSTALLATION.md                      — Инструкция по инсталляции
   PREPROD_TESTING_PLAN.md              — План тестирования в препрод-среде
   install-artifact-registry.sh         — Скрипт автоустановки/обновления/полной очистки
+readme.md                              — Главная страница Git-репозитория (описание, скриншоты, архитектура, установка)
 internal/
   api/                                 — server.go (AppVersion="1.0.0"), middleware.go, repositories.go, operations.go
   app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)

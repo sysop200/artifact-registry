@@ -181,6 +181,7 @@ export interface RepositoryRecord {
   online: boolean;
   blob_store_id: string;
   blob_store_name: string;
+  routing_rule_id?: string | null;
   config: RepositoryConfig;
   cache_token: string;
   url: string;
@@ -456,6 +457,39 @@ export function hasPermission(user: Principal | undefined, required: string): bo
   });
 }
 
+export function canUploadAny(user: Principal | undefined): boolean {
+  if (!user || user.anonymous) return false;
+  return user.permissions.some((granted) => {
+    if (granted === '*' || granted === 'ar:*') return true;
+    const parts = granted.split(':');
+    if (parts.length === 5 && parts[0] === 'ar' && parts[1] === 'repository-view') {
+      const actions = parts[4].split(',').map((s) => s.trim());
+      return actions.includes('*') || actions.includes('add');
+    }
+    return false;
+  });
+}
+
+export function hasAnyRepoAdmin(user: Principal | undefined): boolean {
+  if (!user || user.anonymous) return false;
+  return user.permissions.some((granted) => {
+    if (granted === '*' || granted === 'ar:*') return true;
+    return granted.startsWith('ar:repository-admin:');
+  });
+}
+
+export function canAccessAdmin(me: MeResponse | undefined): boolean {
+  if (!me?.authenticated || !me.user || me.user.anonymous) return false;
+  return (
+    hasAnyRepoAdmin(me.user) ||
+    hasPermission(me.user, 'ar:blobstores:read') ||
+    hasPermission(me.user, 'ar:users:read') ||
+    hasPermission(me.user, 'ar:roles:read') ||
+    hasPermission(me.user, 'ar:privileges:read') ||
+    hasPermission(me.user, 'ar:settings:read')
+  );
+}
+
 export const api = {
   me: () => request<MeResponse>('/api/v1/auth/me'),
   login: (username: string, password: string) =>
@@ -511,6 +545,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  updateRole: (
+    name: string,
+    payload: {
+      description?: string;
+      privileges: string[];
+      roles: string[];
+    }
+  ) =>
+    request<RoleRecord>(`/api/v1/security/roles/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
   deleteRole: (name: string) =>
     request<void>(`/api/v1/security/roles/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
@@ -545,6 +591,13 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
+  getAnonymousRepositories: () =>
+    request<{ repositories: string[] }>('/api/v1/security/anonymous/repositories'),
+  setAnonymousRepositories: (repositories: string[]) =>
+    request<{ repositories: string[] }>('/api/v1/security/anonymous/repositories', {
+      method: 'PUT',
+      body: JSON.stringify({ repositories }),
+    }),
 
   getReadOnly: () => request<{ frozen: boolean }>('/api/v1/system/read-only'),
   setReadOnly: (frozen: boolean, reason: string) =>
@@ -567,6 +620,7 @@ export const api = {
     type: 'hosted' | 'proxy';
     online?: boolean;
     blob_store_name: string;
+    routing_rule_id?: string;
     config: RepositoryConfig;
     proxy_password?: string;
     gpg_private_key?: string;
@@ -580,6 +634,8 @@ export const api = {
     name: string,
     payload: {
       online?: boolean;
+      routing_rule_id?: string;
+      clear_routing?: boolean;
       config: RepositoryConfig;
       proxy_password?: string;
       gpg_private_key?: string;

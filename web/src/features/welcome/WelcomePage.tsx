@@ -130,7 +130,19 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         <div className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3">
           <h2 className="text-base font-semibold">Быстрые переходы</h2>
           <div className="flex flex-col gap-2 text-sm">
-            {canReadBlobs && (
+            <Link
+              to="/browse"
+              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+            >
+              Обзор доступных репозиториев →
+            </Link>
+            <Link
+              to="/search"
+              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+            >
+              Поиск пакетов и артефактов →
+            </Link>
+            {me.authenticated && canReadBlobs && (
               <Link
                 to="/admin/blobstores"
                 className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
@@ -138,7 +150,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
                 Управление файловыми BlobStore →
               </Link>
             )}
-            {hasPermission(me.user, 'ar:users:read') && (
+            {me.authenticated && hasPermission(me.user, 'ar:users:read') && (
               <Link
                 to="/admin/security/users"
                 className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
@@ -146,20 +158,24 @@ export function WelcomePage({ me }: { me: MeResponse }) {
                 Пользователи, роли и привилегии →
               </Link>
             )}
-            <Link
-              to="/user/tokens"
-              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
-            >
-              Выпустить Personal Access Token →
-            </Link>
-            <a
-              href="/api/docs"
-              target="_blank"
-              rel="noreferrer"
-              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-primary)] no-underline"
-            >
-              Открыть интерактивную OpenAPI 3.1 документацию ↗
-            </a>
+            {me.authenticated && (
+              <>
+                <Link
+                  to="/user/tokens"
+                  className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+                >
+                  Выпустить Personal Access Token →
+                </Link>
+                <a
+                  href="/api/docs"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-primary)] no-underline"
+                >
+                  Открыть интерактивную OpenAPI 3.1 документацию ↗
+                </a>
+              </>
+            )}
           </div>
         </div>
       </div>

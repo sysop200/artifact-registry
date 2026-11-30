@@ -2,16 +2,20 @@ import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
+  ArrowLeft,
   Check,
   ChevronDown,
   ChevronRight,
   Copy,
+  Database,
   Download,
   File,
   Folder,
   FolderOpen,
   FolderTree,
+  KeyRound,
   RefreshCw,
+  Terminal,
   Trash2,
 } from 'lucide-react';
 import { api, ApiError, hasPermission, type BrowseNode, type MeResponse } from '../../api/client';
@@ -146,14 +150,28 @@ export function BrowsePage({ me }: { me: MeResponse }) {
 
   useEffect(() => {
     if (repoParam) {
-      setSelectedRepo(repoParam);
+      if (repos.length === 0 || repos.some((r) => r.name === repoParam)) {
+        setSelectedRepo(repoParam);
+      } else {
+        setSelectedRepo(repos[0]?.name ?? '');
+      }
       setSelectedAssetId(null);
-    } else if (!selectedRepo && repos.length > 0) {
+    } else if ((!selectedRepo || !repos.some((r) => r.name === selectedRepo)) && repos.length > 0) {
       setSelectedRepo(repos[0].name);
+      setSelectedAssetId(null);
+    } else if (repos.length === 0 && selectedRepo) {
+      setSelectedRepo('');
+      setSelectedAssetId(null);
     }
   }, [repoParam, repos, selectedRepo]);
 
   const currentRepo = repos.find((r) => r.name === selectedRepo);
+
+  const { data: repoDetail, isLoading: repoDetailLoading } = useQuery({
+    queryKey: ['repository-detail', selectedRepo],
+    queryFn: () => api.getRepository(selectedRepo),
+    enabled: Boolean(selectedRepo && currentRepo),
+  });
 
   const { data: assetDetail, isLoading: assetLoading } = useQuery({
     queryKey: ['asset-detail', selectedAssetId],
@@ -237,18 +255,30 @@ export function BrowsePage({ me }: { me: MeResponse }) {
         <div className="p-6 text-sm text-[var(--ar-text-muted)]">Загрузка репозиториев...</div>
       ) : !selectedRepo ? (
         <div className="p-8 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm text-[var(--ar-text-muted)]">
-          Выберите или создайте репозиторий, чтобы просмотреть его содержимое.
+          Нет репозиториев, доступных для просмотра. Обратитесь к администратору для выдачи прав или войдите в систему.
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Левая колонка: дерево BrowseNode */}
           <div className="lg:col-span-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] p-3 min-h-[420px] max-h-[75vh] overflow-y-auto">
-            <div className="px-2 pb-2 mb-2 border-b border-[var(--ar-border)] flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
-              <span className="font-semibold text-[var(--ar-text)]">{selectedRepo}</span>
-              <span className="font-mono">
+            <button
+              type="button"
+              onClick={() => setSelectedAssetId(null)}
+              title="Показать конфигурацию подключения репозитория"
+              className={`w-full px-2.5 py-2 mb-2 border-b border-[var(--ar-border)] flex items-center justify-between text-xs rounded-md transition-colors cursor-pointer ${
+                !selectedAssetId
+                  ? 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] font-semibold'
+                  : 'text-[var(--ar-text-muted)] hover:bg-[var(--ar-hover)]'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 font-semibold truncate">
+                <Database className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{selectedRepo}</span>
+              </span>
+              <span className="font-mono shrink-0">
                 {currentRepo?.format} / {currentRepo?.type}
               </span>
-            </div>
+            </button>
             <TreeBranch
               repoName={selectedRepo}
               path=""
@@ -259,17 +289,148 @@ export function BrowsePage({ me }: { me: MeResponse }) {
             />
           </div>
 
-          {/* Правая колонка: детали выбранного ассета */}
+          {/* Правая колонка: конфигурация репозитория в ОС либо детали выбранного ассета */}
           <div className="lg:col-span-7 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] p-5 min-h-[420px]">
             {!selectedAssetId ? (
-              <div className="h-full flex flex-col items-center justify-center py-16 text-center text-sm text-[var(--ar-text-muted)] space-y-2">
-                <FolderTree className="w-8 h-8 opacity-40" />
-                <div>Выберите файл в дереве слева, чтобы увидеть метаданные, хэши и команды скачивания.</div>
-              </div>
+              repoDetailLoading || !repoDetail ? (
+                <div className="text-sm text-[var(--ar-text-muted)]">
+                  Загрузка конфигурации подключения репозитория...
+                </div>
+              ) : (
+                <div className="space-y-5">
+                  <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[var(--ar-border)]">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 text-xs text-[var(--ar-text-muted)] font-mono">
+                        <span className="uppercase font-semibold text-[var(--ar-primary)]">
+                          {repoDetail.repository.format}
+                        </span>
+                        <span>·</span>
+                        <span>{repoDetail.repository.type}</span>
+                        <span>·</span>
+                        <span
+                          className={
+                            repoDetail.repository.online
+                              ? 'text-[var(--ar-success)] font-semibold'
+                              : 'text-[var(--ar-text-muted)]'
+                          }
+                        >
+                          {repoDetail.repository.online ? 'Online' : 'Offline'}
+                        </span>
+                      </div>
+                      <h2 className="text-base font-bold mt-0.5 flex items-center gap-2">
+                        <Terminal className="w-4 h-4 text-[var(--ar-primary)] shrink-0" />
+                        <span>Подключение репозитория «{repoDetail.repository.name}» в ОС</span>
+                      </h2>
+                    </div>
+                  </div>
+
+                  {/* Прямой URL репозитория */}
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-semibold uppercase text-[var(--ar-text-muted)]">
+                      URL репозитория
+                    </div>
+                    <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg bg-[var(--ar-bg)] border border-[var(--ar-border)] text-xs">
+                      <span className="font-mono truncate flex-1">{repoDetail.repository.url}</span>
+                      <button
+                        type="button"
+                        onClick={() => copyVal('repo-url', repoDetail.repository.url)}
+                        className="inline-flex items-center gap-1 text-[var(--ar-primary)] hover:underline cursor-pointer shrink-0"
+                      >
+                        {copied === 'repo-url' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[var(--ar-success)]" /> Скопировано
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" /> Копировать
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* GPG-ключ, если настроен для hosted APT/RPM */}
+                  {(repoDetail.repository.config.apt?.gpg_key_fingerprint ||
+                    repoDetail.repository.config.rpm?.gpg_key_fingerprint) && (
+                    <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] flex flex-wrap items-center justify-between gap-3">
+                      <div className="text-xs space-y-0.5">
+                        <div className="font-semibold flex items-center gap-1.5">
+                          <KeyRound className="w-3.5 h-3.5 text-[var(--ar-primary)]" />
+                          <span>Публичный GPG-ключ подписи</span>
+                        </div>
+                        <div className="font-mono text-[var(--ar-text-muted)]">
+                          {repoDetail.repository.config.apt?.gpg_key_fingerprint ||
+                            repoDetail.repository.config.rpm?.gpg_key_fingerprint}
+                        </div>
+                      </div>
+                      <a
+                        href={`/api/v1/repositories/${encodeURIComponent(repoDetail.repository.name)}/gpg-key`}
+                        download={`${repoDetail.repository.name}-public.asc`}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-xs font-medium no-underline"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Скачать ключ (.asc)</span>
+                      </a>
+                    </div>
+                  )}
+
+                  {/* Сниппеты настройки ОС / клиента */}
+                  {repoDetail.snippets && repoDetail.snippets.length > 0 ? (
+                    <div className="space-y-3">
+                      <h3 className="text-xs font-semibold uppercase text-[var(--ar-text-muted)]">
+                        Конфигурация настройки в ОС и пакетных менеджерах
+                      </h3>
+                      {repoDetail.snippets.map((sn, idx) => (
+                        <div key={idx} className="space-y-1">
+                          <div className="flex items-center justify-between text-xs">
+                            <span className="font-medium">{sn.title}</span>
+                            <button
+                              type="button"
+                              onClick={() => copyVal('repo-snip-' + idx, sn.command)}
+                              className="inline-flex items-center gap-1 text-[var(--ar-primary)] hover:underline cursor-pointer"
+                            >
+                              {copied === 'repo-snip-' + idx ? (
+                                <>
+                                  <Check className="w-3.5 h-3.5 text-[var(--ar-success)]" /> Скопировано
+                                </>
+                              ) : (
+                                <>
+                                  <Copy className="w-3.5 h-3.5" /> Копировать
+                                </>
+                              )}
+                            </button>
+                          </div>
+                          <pre className="p-3 rounded-lg bg-[var(--ar-bg)] border border-[var(--ar-border)] text-xs font-mono overflow-x-auto whitespace-pre-wrap">
+                            {sn.command}
+                          </pre>
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-xs text-[var(--ar-text-muted)]">
+                      Выберите файл в дереве слева, чтобы увидеть метаданные и хэши.
+                    </div>
+                  )}
+
+                  <div className="pt-2 border-t border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+                    Подсказка: выберите любой файл в дереве слева, чтобы просмотреть его контрольные суммы, метаданные и прямую ссылку на скачивание.
+                  </div>
+                </div>
+              )
             ) : assetLoading || !assetDetail ? (
               <div className="text-sm text-[var(--ar-text-muted)]">Загрузка карточки ассета...</div>
             ) : (
               <div className="space-y-5">
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedAssetId(null)}
+                    className="inline-flex items-center gap-1 text-xs text-[var(--ar-primary)] hover:underline cursor-pointer mb-2"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Конфигурация репозитория «{selectedRepo}»</span>
+                  </button>
+                </div>
                 <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-[var(--ar-border)]">
                   <div className="min-w-0">
                     <div className="text-xs text-[var(--ar-text-muted)] font-mono">

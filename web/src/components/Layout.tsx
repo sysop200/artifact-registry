@@ -37,7 +37,7 @@ import {
   Users,
   Webhook,
 } from 'lucide-react';
-import { api, hasPermission, type MeResponse } from '../api/client';
+import { api, canAccessAdmin, canUploadAny, hasAnyRepoAdmin, hasPermission, type MeResponse } from '../api/client';
 
 interface LayoutProps {
   me: MeResponse;
@@ -61,19 +61,16 @@ export function Layout({ me }: LayoutProps) {
   const logoutMut = useMutation({
     mutationFn: api.logout,
     onSuccess: async () => {
+      queryClient.clear();
       await queryClient.invalidateQueries({ queryKey: ['me'] });
       navigate('/login');
     },
   });
 
   const isAdminArea = location.pathname.startsWith('/admin');
-  const canAdmin =
-    hasPermission(me.user, 'ar:repository-admin:*:*:read') ||
-    hasPermission(me.user, 'ar:blobstores:read') ||
-    hasPermission(me.user, 'ar:users:read') ||
-    hasPermission(me.user, 'ar:roles:read') ||
-    hasPermission(me.user, 'ar:privileges:read') ||
-    hasPermission(me.user, 'ar:settings:read');
+  const canAdmin = canAccessAdmin(me);
+  const canUpload = me.authenticated && canUploadAny(me.user);
+  const canRepoAdmin = me.authenticated && hasAnyRepoAdmin(me.user);
 
   const navLinkClass = ({ isActive }: { isActive: boolean }) =>
     `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
@@ -201,10 +198,12 @@ export function Layout({ me }: LayoutProps) {
               <FolderTree className="w-4 h-4 shrink-0" />
               {!collapsed && <span>{t('nav.browse')}</span>}
             </NavLink>
-            <NavLink to="/upload" className={navLinkClass}>
-              <Upload className="w-4 h-4 shrink-0" />
-              {!collapsed && <span>{t('nav.upload')}</span>}
-            </NavLink>
+            {canUpload && (
+              <NavLink to="/upload" className={navLinkClass}>
+                <Upload className="w-4 h-4 shrink-0" />
+                {!collapsed && <span>{t('nav.upload')}</span>}
+              </NavLink>
+            )}
 
             {canAdmin && (
               <>
@@ -246,10 +245,12 @@ export function Layout({ me }: LayoutProps) {
                 {t('nav.repoGroup')}
               </div>
               <div className="space-y-0.5">
-                <NavLink to="/admin/repositories" className={subLinkClass}>
-                  <Database className="w-4 h-4" />
-                  <span>{t('nav.repositories')}</span>
-                </NavLink>
+                {canRepoAdmin && (
+                  <NavLink to="/admin/repositories" className={subLinkClass}>
+                    <Database className="w-4 h-4" />
+                    <span>{t('nav.repositories')}</span>
+                  </NavLink>
+                )}
                 {hasPermission(me.user, 'ar:blobstores:read') && (
                   <NavLink to="/admin/blobstores" className={subLinkClass}>
                     <HardDrive className="w-4 h-4" />

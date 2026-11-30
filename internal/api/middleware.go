@@ -124,7 +124,7 @@ func metricsMiddleware(next http.Handler) http.Handler {
 func authMiddleware(sec *security.Service, cfg config.SecurityConfig) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			ctx := r.Context()
+			ctx := security.WithClientIP(r.Context(), clientIP(r))
 			var (
 				principal *security.Principal
 				authType  string
@@ -218,11 +218,28 @@ func generateCSRFToken() string {
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		first, _, _ := strings.Cut(xff, ",")
-		return strings.TrimSpace(first)
+		if ip := cleanIPString(first); ip != "" {
+			return ip
+		}
+	}
+	if xri := r.Header.Get("X-Real-IP"); xri != "" {
+		if ip := cleanIPString(xri); ip != "" {
+			return ip
+		}
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		return cleanIPString(r.RemoteAddr)
 	}
-	return host
+	return cleanIPString(host)
+}
+
+func cleanIPString(raw string) string {
+	s := strings.TrimSpace(raw)
+	s = strings.TrimPrefix(s, "[")
+	s = strings.TrimSuffix(s, "]")
+	if parsed := net.ParseIP(s); parsed != nil {
+		return parsed.String()
+	}
+	return ""
 }

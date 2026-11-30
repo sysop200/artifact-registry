@@ -786,6 +786,11 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 	}
 	out := []repository.Snippet{
 		{
+			Title:    "Настройка npm в ОС (~/.npmrc)",
+			Language: "bash",
+			Command:  fmt.Sprintf("npm config set registry %s", repoURL),
+		},
+		{
 			Title:    "Установить пакет через npm",
 			Language: "bash",
 			Command:  fmt.Sprintf("npm install %s --registry=%s", pkgName, repoURL),
