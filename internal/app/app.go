@@ -20,8 +20,11 @@ import (
 	"artifact-registry/internal/email"
 	"artifact-registry/internal/events"
 	"artifact-registry/internal/formats"
+	"artifact-registry/internal/formats/apt"
 	"artifact-registry/internal/formats/oci"
+	"artifact-registry/internal/formats/rpm"
 	"artifact-registry/internal/httpclient"
+	"artifact-registry/internal/mirror"
 	"artifact-registry/internal/repository"
 	"artifact-registry/internal/repository/routing"
 	"artifact-registry/internal/scheduler"
@@ -344,8 +347,51 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 				return fmt.Errorf("load webhooks: %w", err)
 			}
 
+			mirrorSvc := mirror.NewService(a.DB, a.RepoRT, a.BlobMgr, a.RepoRT.HTTPClient, a.SearchSvc, a.Bus, logger)
+			mirrorSvc.RegisterDriver(rpm.NewMirrorDriver(a.RepoRT))
+			mirrorSvc.RegisterDriver(apt.NewMirrorDriver(a.RepoRT))
+			mirrorSvc.RecoverInterruptedRuns(ctx)
+
 			sched := scheduler.New(a.DB, a.Bus, cfg.Storage.DataDir, logger)
 			scheduler.RegisterBuiltinTasksV1(sched, a.DB, a.BlobMgr, a.RepoRT, a.SearchSvc, cleanupSvc, cfg.Storage.DataDir)
+			sched.RegisterTaskType(scheduler.TaskTypeInfo{
+				Type:        "repository.mirror-sync",
+				DisplayName: "Синхронизация зеркала (Mirroring Sync)",
+				Description: "Выполняет инкрементальную синхронизацию указанного mirroring-репозитория (properties.repository) или всех активных зеркал (*).",
+			}, func(tctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+				target, _ := props["repository"].(string)
+				target = strings.TrimSpace(target)
+				repos := a.RepoRT.Manager.List()
+				var synced, failed int
+				for _, r := range repos {
+					if r.Type != repository.TypeMirroring || !r.Online {
+						continue
+					}
+					if target != "" && target != "*" && r.Name != target {
+						continue
+					}
+					logf("запуск синхронизации mirroring-репозитория %q (%s)...", r.Name, r.Format)
+					run, err := mirrorSvc.RunSyncBlocking(tctx, r.Name, "cron", "scheduler")
+					if err != nil {
+						failed++
+						logf("ошибка синхронизации %q: %v", r.Name, err)
+						continue
+					}
+					if run != nil {
+						logf("репозиторий %q: status=%s downloaded=%d skipped=%d pruned=%d failed=%d",
+							r.Name, run.Status, run.Downloaded, run.Skipped, run.Pruned, run.FailedCount)
+						if run.Status == mirror.StatusFailed {
+							failed++
+						} else {
+							synced++
+						}
+					}
+				}
+				if failed > 0 {
+					return fmt.Sprintf("синхронизировано: %d, с ошибками: %d", synced, failed), fmt.Errorf("%d mirroring repos failed", failed)
+				}
+				return fmt.Sprintf("синхронизировано зеркал: %d", synced), nil
+			})
 			if err := sched.Start(ctx); err != nil {
 				whSvc.Close()
 				return fmt.Errorf("start scheduler: %w", err)
@@ -356,6 +402,7 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 				Routing:   routingSvc,
 				Cleanup:   cleanupSvc,
 				Scheduler: sched,
+				Mirror:    mirrorSvc,
 				SSL:       sslSvc,
 				Email:     emailSvc,
 				Webhook:   whSvc,
@@ -365,6 +412,9 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 		},
 		Stop: func(ctx context.Context) error {
 			if a.Ops != nil {
+				if a.Ops.Mirror != nil {
+					a.Ops.Mirror.StopAll(ctx)
+				}
 				if a.Ops.Scheduler != nil {
 					_ = a.Ops.Scheduler.Stop(ctx)
 				}

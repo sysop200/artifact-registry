@@ -1,7 +1,7 @@
 # Дорожная карта разработки (Roadmap) — Artifact Registry
 
-> **Текущий статус:** **Релиз v1.0.0 полностью завершён и проверен (Фазы 0–4 ✅; 13 пакетов unit `-race` + live PostgreSQL E2E по всем форматам и подсистемам + единый статический бинарник 21 МБ с React 19 SPA).**  
-> **Следующая фаза (v2.0):** **Фаза 5 — OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA, форматы `maven2`, `helm` (classic `index.yaml`), `nuget`**  
+> **Текущий статус:** **Релиз v1.1.0 полностью завершён и проверен (Фазы 0–4.5 ✅; 14 пакетов unit `-race` + live PostgreSQL E2E по всем форматам, Mirroring RPM/APT и подсистемам + единый статический бинарник с React 19 SPA).**  
+> **Следующая фаза (v2.0):** **Фаза 5 — OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA, форматы `maven2`, `helm` (classic `index.yaml`), `nuget` и Air-Gap Transfer**  
 > **Техническое задание:** [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md) (Редакция v2.0)  
 > **Целевой стек:** Go 1.27+, PostgreSQL 16+, `chi`, `huma/v2` (OpenAPI 3.1), `pgx/v5` + `goose`, `FileBlobStore`, React 19 + TS + Vite 6 + Tailwind v4 (`//go:embed`, сине-бежевая палитра, RU)
 
@@ -16,11 +16,12 @@
 | **Фаза 2** | Движок `Hosted`/`Proxy`, форматы `raw`, `apt`, `rpm`, `BrowseNode` и Search | ✅ Завершена | Единый `format.Plugin`, `ProxyEngine` (`singleflight`, TTL, `304`, `otter` Negative Cache, Auto-Block, Anti-SSRF), `raw`, `apt` (GPG), `rpm` (GPG), `BrowseNode`, PostgreSQL FTS + UI (`Repositories`, `Browse`, `Search`, `Upload`). |
 | **Фаза 3** | Приоритетные форматы `pypi`, `npm`, единый `docker / oci` | ✅ Завершена | Все 6 форматов v1 готовы: `pypi` (PEP 503/691 + `twine` + proxy), `npm` (`@scope/pkg`, packument, `dist-tags`, `npm login`/`publish`, proxy), единый `docker / oci` (Path-routing + выделенные порты, chunked uploads, `/v2/token` Bearer Auth, OCI Artifacts / `referrers`, Docker Hub/GHCR proxy). |
 | **Фаза 4** | Политики, Планировщик и Эксплуатация (**Релиз v1.0.0**) | ✅ Завершена | CSEL Content Selectors, Routing Rules (`ALLOW`/`BLOCK`), Cleanup Policies (+ Preview & CSV Dry-Run), Cron Scheduler + 10 задач v1 + SSE live-логи, SSL TrustStore, Outbound HTTP Proxy, SMTP, Webhooks (HMAC-SHA256), Audit Log UI, Support ZIP, Log Viewer + динамический `slog`. |
-| **Фаза 5** | Расширения версии **v2.0** | 🟡 Бэклог v2 | OpenLDAP / LDAPv3 Realm, `S3BlobStore` (MinIO/AWS/Ceph/Yandex OS), кластерный HA (`LISTEN/NOTIFY`), форматы `maven2`, `helm` (classic `index.yaml`), `nuget`. |
+| **Фаза 4.5** | **Mirroring репозиториев ОС (`rpm`, `apt`) — `v1.1.0`** | ✅ Завершена | Самостоятельный тип `mirroring` (только чтение для клиентов), режимы `upstream_verbatim` (1-в-1 с подписями вендора) и `re_sign` (фильтры + локальная переподпись GPG), переключатель `prune`, Dry-Run оценка объёма, пул воркеров + лимит скорости + проверка SHA-256 и квот, SSE live-прогресс, Cron-задача `repository.mirror-sync`. |
+| **Фаза 5** | Расширения версии **v2.0** + **Air-Gap Transfer** | 🟡 Бэклог v2 | OpenLDAP / LDAPv3 Realm, `S3BlobStore` (MinIO/AWS/Ceph/Yandex OS), кластерный HA (`LISTEN/NOTIFY`), форматы `maven2`, `helm` (classic `index.yaml`), `nuget`, **а также Air-Gap Transfer (перенос ПО и обновлений репозиториев в закрытые контура)**. |
 
 ---
 
-## Журнал выполненных фаз (Релиз v1.0.0)
+## Журнал выполненных фаз (Релиз v1.0.0 → v1.1.0)
 
 ### ✅ Фаза 0 — Подготовка и инициализация (Завершена)
 - [x] Аудит и очистка прототипа, перенос согласованного ТЗ (`docs/TECHNICAL_SPEC_GO.md`), `LICENSE` (MIT), `.gitignore`.
@@ -53,8 +54,24 @@
 
 ---
 
+## ✅ Фаза 4.5 (`v1.1.0`) — Mirroring репозиториев ОС (`rpm`, `apt`) (Завершена)
+
+- [x] Миграция `00005_mirroring.sql` (`type = 'mirroring'`, таблица `mirror_sync_runs`).
+- [x] Ядро синхронизации `internal/mirror/` (lock по репозиторию, отмена `context.CancelFunc`, пул воркеров `concurrency`, ограничение скорости МБ/с, retry, верификация SHA-256, контроль свободного места и квот `BlobStore`, оценка объёма **Dry-Run**, SSE live-прогресс).
+- [x] Драйверы `rpm` (`repomd.xml` + потоковый `primary.xml`) и `apt` (`InRelease`/`Release` + потоковый `Packages`): оба режима подписи (`upstream_verbatim` 1-в-1 и `re_sign` с локальной переподписью GPG), переключатель `prune`, фильтры (архитектуры, компоненты, исключение `debuginfo`/`dbgsym`/`src.rpm`, regex, `keep_last_n_versions`).
+- [x] REST API (`/mirror/dry-run`, `/mirror/sync`, `/mirror/stop`, `/mirror/runs`), Cron-задача `repository.mirror-sync`, Web UI (мастер создания/редактирования `mirroring`, Dry-Run, Синхронизировать/Стоп, live прогресс-бар и история запусков, OS-сниппеты в `Browse`). Пройдены `go test -race` (все 14 пакетов) и live PostgreSQL E2E (RPM & APT `re_sign` + `upstream_verbatim` + Dry-Run + Prune + PUT 403 + incremental re-sync).
+
+---
+
 ## 🟡 Бэклог следующей версии: Фаза 5 (v2.0)
 
 - [ ] **OpenLDAP / LDAPv3 Realm:** подключение к OpenLDAP / FreeIPA / Active Directory (Simple/StartTLS/LDAPS, маппинг групп на роли, тест соединения и логина в UI).
 - [ ] **`S3BlobStore` (`internal/blobstore/s3`):** AWS S3, MinIO, Ceph RGW, Yandex Object Storage (multipart upload, SSE-S3/KMS, batch `DeleteObjects`) + кластерный HA-режим через PostgreSQL `LISTEN/NOTIFY`.
 - [ ] **Дополнительные форматы v2:** `maven2` (GAV/SNAPSHOT, `maven-metadata.xml`, `Remove Snapshots`), `helm` *(классический `index.yaml`; Helm OCI уже работает в v1)*, `nuget` (NuGet v3 Service Index + `X-NuGet-ApiKey`).
+- [ ] **ToDo — Перенос Artifact Registry и обновлений репозиториев в закрытые / Air-Gapped контура предприятий:**
+  - **Топология:** внешний узел AR в DMZ (`mirroring` синхронизация с интернетом → проверка ИБ/АВ → экспорт бандла) → перенос через сменные носители (USB/HDD/DVD), буферный шлюз или однонаправленный оптический диод (Data Diode) → изолированный внутренний узел AR без выхода в интернет.
+  - **Глобальная изоляция:** параметр `outbound.air_gapped: true` в `config.yaml` (жёсткий программный запрет всех исходящих соединений) + режим автономного `mirroring`-репозитория без `remote_url` (наполняется исключительно импортом).
+  - **Транспортный пакет (`.arbundle.tar` + `manifest.json` + GPG `manifest.json.asc`):** потоковый несжатый `.tar` (опционально `.tar.zst`) с content-addressed дедупликацией `blobs/<sha256>`, метаданными, списком удалений (`prune`), опциональной нарезкой на тома (`--split-size`, например `4G`/`20G`) и обязательной проверкой GPG-подписи манифеста и `SHA-256` каждого файла до записи в `FileBlobStore` и БД.
+  - **3 режима экспорта:** `FULL` (полный), `DELTA` по дате/прошлому снапшоту `--since` (совместим со строго однонаправленным оптическим диодом), `DELTA` по лёгкому `inventory.json` (~1–2 МБ путей и `SHA-256`, выгружаемому с закрытого узла для точного расчёта недостающих пакетов).
+  - **3 способа импорта + контроль:** CLI (`artifact-registry export / import / inventory` для пакетов 10–200 ГБ), серверный каталог обмена (`/var/lib/artifact-registry/transfer/`) в Web UI с кнопкой **Dry-Run проверки** (подпись, новые/дубликаты, свободное место) и live-прогрессом по SSE, браузерная загрузка для небольших дельт; полная запись всех операций в Журнал аудита.
+  - **Офлайн-доставка самого ПО (`make release-offline`):** сборка самодостаточного архива (статический бинарник со встроенным SPA и миграциями + `install-artifact-registry.sh` + конфиг + `systemd`-юнит + `SHA256SUMS`).

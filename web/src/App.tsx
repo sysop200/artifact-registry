@@ -50,6 +50,7 @@ export function App() {
       qc.invalidateQueries({ queryKey: ['repositories'] });
       qc.invalidateQueries({ queryKey: ['read-only'] });
       qc.invalidateQueries({ queryKey: ['anonymous-repos'] });
+      qc.invalidateQueries({ queryKey: ['mirror-runs'] });
     });
     return () => es.close();
   }, [qc, canEnterApp]);

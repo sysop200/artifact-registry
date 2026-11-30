@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"artifact-registry/internal/formats/oci"
+	"artifact-registry/internal/mirror"
 	"artifact-registry/internal/repository"
 	"artifact-registry/internal/search"
 	"artifact-registry/internal/security"
@@ -140,6 +141,14 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 			proxyCopy.PasswordSecretID = ""
 			proxyCopy.HasPassword = false
 			repoCopy.Config.Proxy = &proxyCopy
+		}
+		if !isAdmin && repoCopy.Config.Mirroring != nil {
+			mirrorCopy := *repoCopy.Config.Mirroring
+			mirrorCopy.AuthType = ""
+			mirrorCopy.Username = ""
+			mirrorCopy.PasswordSecretID = ""
+			mirrorCopy.HasPassword = false
+			repoCopy.Config.Mirroring = &mirrorCopy
 		}
 		return &struct{ Body repoDetailResponse }{
 			Body: repoDetailResponse{Repository: &repoCopy, Snippets: snippets},
@@ -304,6 +313,122 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 		out.Body.OK = true
 		return out, nil
 	})
+
+	// Mirroring API: Dry-Run оценка объёма, запуск синхронизации, остановка и история запусков
+	if s.ops != nil && s.ops.Mirror != nil {
+		huma.Register(api, huma.Operation{
+			OperationID: "repositories-mirror-dry-run",
+			Method:      http.MethodPost,
+			Path:        "/api/v1/repositories/{name}/mirror/dry-run",
+			Summary:     "Оценить объём синхронизации mirroring-репозитория (Dry-Run без скачивания пакетов)",
+			Tags:        []string{"Repositories"},
+		}, func(ctx context.Context, in *struct {
+			Name string `path:"name"`
+		}) (*struct{ Body *mirror.DryRunResult }, error) {
+			repo, err := s.repoRT.Manager.Get(in.Name)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			p, err := requirePerm(ctx, fmt.Sprintf("ar:repository-admin:%s:%s:edit", repo.Format, repo.Name))
+			if err != nil {
+				return nil, err
+			}
+			res, err := s.ops.Mirror.DryRun(ctx, repo.Name, p.Username)
+			if err != nil {
+				return nil, mapOpsErr(err)
+			}
+			s.sec.RecordAudit(ctx, p.Username, "", "repository", "mirror-dry-run", repo.Name, "success", map[string]any{
+				"to_download": res.ToDownloadCount, "bytes": res.ToDownloadBytes, "enough_space": res.EnoughSpace,
+			})
+			return &struct{ Body *mirror.DryRunResult }{Body: res}, nil
+		})
+
+		huma.Register(api, huma.Operation{
+			OperationID:   "repositories-mirror-sync",
+			Method:        http.MethodPost,
+			Path:          "/api/v1/repositories/{name}/mirror/sync",
+			Summary:       "Запустить полную/инкрементальную синхронизацию mirroring-репозитория",
+			DefaultStatus: http.StatusAccepted,
+			Tags:          []string{"Repositories"},
+		}, func(ctx context.Context, in *struct {
+			Name string `path:"name"`
+		}) (*struct{ Body *mirror.SyncRun }, error) {
+			repo, err := s.repoRT.Manager.Get(in.Name)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			p, err := requirePerm(ctx, fmt.Sprintf("ar:repository-admin:%s:%s:edit", repo.Format, repo.Name))
+			if err != nil {
+				return nil, err
+			}
+			run, err := s.ops.Mirror.StartSync(ctx, repo.Name, "manual", p.Username)
+			if err != nil {
+				return nil, mapOpsErr(err)
+			}
+			s.sec.RecordAudit(ctx, p.Username, "", "repository", "mirror-sync", repo.Name, "success", map[string]any{
+				"run_id": run.ID.String(),
+			})
+			return &struct{ Body *mirror.SyncRun }{Body: run}, nil
+		})
+
+		huma.Register(api, huma.Operation{
+			OperationID: "repositories-mirror-stop",
+			Method:      http.MethodPost,
+			Path:        "/api/v1/repositories/{name}/mirror/stop",
+			Summary:     "Остановить выполняющуюся синхронизацию mirroring-репозитория",
+			Tags:        []string{"Repositories"},
+		}, func(ctx context.Context, in *struct {
+			Name string `path:"name"`
+		}) (*struct {
+			Body struct {
+				Stopped bool `json:"stopped"`
+			}
+		}, error) {
+			repo, err := s.repoRT.Manager.Get(in.Name)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			p, err := requirePerm(ctx, fmt.Sprintf("ar:repository-admin:%s:%s:edit", repo.Format, repo.Name))
+			if err != nil {
+				return nil, err
+			}
+			if err := s.ops.Mirror.StopSync(repo.Name); err != nil {
+				return nil, mapOpsErr(err)
+			}
+			s.sec.RecordAudit(ctx, p.Username, "", "repository", "mirror-stop", repo.Name, "success", nil)
+			out := &struct {
+				Body struct {
+					Stopped bool `json:"stopped"`
+				}
+			}{}
+			out.Body.Stopped = true
+			return out, nil
+		})
+
+		huma.Register(api, huma.Operation{
+			OperationID: "repositories-mirror-runs",
+			Method:      http.MethodGet,
+			Path:        "/api/v1/repositories/{name}/mirror/runs",
+			Summary:     "История и текущий прогресс синхронизаций mirroring-репозитория",
+			Tags:        []string{"Repositories"},
+		}, func(ctx context.Context, in *struct {
+			Name  string `path:"name"`
+			Limit int    `query:"limit"`
+		}) (*struct{ Body []mirror.SyncRun }, error) {
+			repo, err := s.repoRT.Manager.Get(in.Name)
+			if err != nil {
+				return nil, mapDomainErr(err)
+			}
+			if _, err := requirePerm(ctx, fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name)); err != nil {
+				return nil, err
+			}
+			runs, err := s.ops.Mirror.ListRuns(ctx, repo.Name, in.Limit)
+			if err != nil {
+				return nil, huma.Error500InternalServerError(err.Error())
+			}
+			return &struct{ Body []mirror.SyncRun }{Body: runs}, nil
+		})
+	}
 
 	// Дерево обзора BrowseNode
 	huma.Register(api, huma.Operation{

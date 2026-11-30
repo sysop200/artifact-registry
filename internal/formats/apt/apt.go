@@ -65,7 +65,7 @@ func (p *Plugin) Info() repository.FormatInfo {
 	return repository.FormatInfo{
 		Name:          FormatName,
 		DisplayName:   "APT / DEB (Debian, Ubuntu, Kali)",
-		SupportedType: []string{repository.TypeHosted, repository.TypeProxy},
+		SupportedType: []string{repository.TypeHosted, repository.TypeProxy, repository.TypeMirroring},
 		SupportsGPG:   true,
 	}
 }
@@ -74,7 +74,7 @@ func (p *Plugin) ValidateConfig(repoType string, cfg *repository.RepositoryConfi
 	if cfg.APT == nil {
 		cfg.APT = &repository.APTConfig{}
 	}
-	if repoType == repository.TypeHosted {
+	if repoType == repository.TypeHosted || repoType == repository.TypeMirroring {
 		if strings.TrimSpace(cfg.APT.Distribution) == "" {
 			cfg.APT.Distribution = "stable"
 		}
@@ -116,9 +116,9 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			return
 		}
 
-		// Hosted GET/HEAD
+		// Hosted / Mirroring GET/HEAD
 		ab, err := rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)
-		if err != nil && isAPTMetadataPath(assetPath) {
+		if err != nil && isAPTMetadataPath(assetPath) && repo.Type == repository.TypeHosted {
 			// Автоматическая первичная генерация индексов, если репозиторий ещё пустой
 			if rbErr := p.RebuildIndex(r.Context(), repo, rt); rbErr == nil {
 				ab, err = rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)
@@ -131,6 +131,10 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 		repository.ServeAsset(w, r, rt, ab, repository.ServeOptions{})
 
 	case http.MethodPost:
+		if repo.Type == repository.TypeMirroring {
+			http.Error(w, "запись запрещена: mirroring-репозиторий обновляется только синхронизацией", http.StatusForbidden)
+			return
+		}
 		if repo.Type != repository.TypeHosted {
 			http.Error(w, "POST не поддерживается для proxy-репозитория", http.StatusMethodNotAllowed)
 			return
@@ -348,7 +352,9 @@ type releaseFileEntry struct {
 
 // RebuildIndex пересобирает Packages{,.gz,.bz2}, Release, Release.gpg и InRelease из кэша format_kv.
 func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, rt *repository.PluginRuntime) error {
-	if repo.Type != repository.TypeHosted {
+	canRebuild := repo.Type == repository.TypeHosted ||
+		(repo.Type == repository.TypeMirroring && repo.Config.Mirroring != nil && repo.Config.Mirroring.SigningMode == repository.MirrorSignReSign)
+	if !canRebuild {
 		return nil
 	}
 	mu := p.lockRepo(repo.ID)
@@ -589,7 +595,14 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 	}
 
 	var out []repository.Snippet
-	if repo.Type == repository.TypeHosted {
+	compLine := comp
+	if repo.Type == repository.TypeMirroring && repo.Config.Mirroring != nil && len(repo.Config.Mirroring.Components) > 0 {
+		compLine = strings.Join(repo.Config.Mirroring.Components, " ")
+	}
+	hasLocalGPG := repo.Type == repository.TypeHosted ||
+		(repo.Type == repository.TypeMirroring && repo.Config.Mirroring != nil && repo.Config.Mirroring.SigningMode == repository.MirrorSignReSign)
+
+	if hasLocalGPG {
 		out = append(out, repository.Snippet{
 			Title:    "Подключить APT-репозиторий (с GPG-ключом)",
 			Language: "bash",
@@ -597,19 +610,25 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 				"curl -fsSL %s/api/v1/repositories/%s/gpg-key | sudo gpg --dearmor -o /usr/share/keyrings/%s.gpg\n"+
 					"echo \"deb [signed-by=/usr/share/keyrings/%s.gpg] %s %s %s\" | sudo tee /etc/apt/sources.list.d/%s.list\n"+
 					"sudo apt-get update",
-				base, repo.Name, repo.Name, repo.Name, repoURL, dist, comp, repo.Name,
+				base, repo.Name, repo.Name, repo.Name, repoURL, dist, compLine, repo.Name,
 			),
 		})
-		out = append(out, repository.Snippet{
-			Title:    "Загрузить .deb-пакет (curl POST)",
-			Language: "bash",
-			Command:  fmt.Sprintf("curl -u <user>:<token> -X POST --data-binary @package.deb %s/", repoURL),
-		})
+		if repo.Type == repository.TypeHosted {
+			out = append(out, repository.Snippet{
+				Title:    "Загрузить .deb-пакет (curl POST)",
+				Language: "bash",
+				Command:  fmt.Sprintf("curl -u <user>:<token> -X POST --data-binary @package.deb %s/", repoURL),
+			})
+		}
 	} else {
+		title := "Подключить APT Proxy"
+		if repo.Type == repository.TypeMirroring {
+			title = "Подключить локальное APT-зеркало (оригинальная подпись upstream)"
+		}
 		out = append(out, repository.Snippet{
-			Title:    "Подключить APT Proxy",
+			Title:    title,
 			Language: "bash",
-			Command:  fmt.Sprintf("echo \"deb %s %s %s\" | sudo tee /etc/apt/sources.list.d/%s.list && sudo apt-get update", repoURL, dist, comp, repo.Name),
+			Command:  fmt.Sprintf("echo \"deb %s %s %s\" | sudo tee /etc/apt/sources.list.d/%s.list && sudo apt-get update", repoURL, dist, compLine, repo.Name),
 		})
 	}
 	if asset != nil && strings.HasSuffix(asset.Path, ".deb") {

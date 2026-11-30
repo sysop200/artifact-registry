@@ -4,9 +4,9 @@
 
 Поставляется в виде **единого статического бинарного файла** (`CGO_ENABLED=0`, ~21 МБ) без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.0.0` (реализованы Фазы 0–4 дорожной карты)  
+> **Текущая версия:** `v1.1.0` (реализованы Фазы 0–4.5 дорожной карты, включая Mirroring RPM/APT)  
 > **Лицензия:** [MIT](LICENSE)  
-> **Документация:** [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Инструкция по установке](docs/INSTALLATION.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
+> **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Инструкция по установке](docs/INSTALLATION.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
 
 ---
 
@@ -32,37 +32,39 @@
 - **Единый бинарник со встроенным UI:** фронтенд (React 19 + TypeScript + Vite 6 + Tailwind v4) компилируется и встраивается прямо в Go-исполняемый файл через `//go:embed`. Для запуска на сервере требуется только сам бинарник и доступ к PostgreSQL 16+.
 - **Поддерживаемые типы репозиториев:**
   - `hosted` — собственные приватные/корпоративные репозитории для публикации артефактов;
-  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/RHEL-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream и отдачей stale-кэша.
-- **Поддерживаемые форматы артефактов (`v1.0.0`):**
+  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/RHEL-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream и отдачей stale-кэша;
+  - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron): поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора), переключатель очистки устаревших пакетов (**`prune`**), предварительная оценка объёма (**Dry-Run**), пул воркеров (`1..16`), ограничение скорости (МБ/с), проверка `SHA-256` и квот диска, live-прогресс по SSE.
+- **Поддерживаемые форматы артефактов (`v1.1.0`):**
 
-| Формат | Возможности (`hosted` и `proxy`) |
+| Формат | Возможности (`hosted`, `proxy`, `mirroring`) |
 |---|---|
-| **`raw`** | Произвольные файлы и иерархические каталоги, `PUT`/`GET`/`HEAD`/`DELETE`, HTTP `Range` (`206`), `ETag`/`304`, `?describe=json`. |
-| **`apt`** | Пакеты `.deb`, автоматическая генерация индексов `Packages` (`.gz`/`.xz`), `Release`, криптографическая подпись **GPG** (`InRelease`, `Release.gpg`), проксирование upstream-зеркал Debian/Ubuntu. |
-| **`rpm`** | Пакеты `.rpm`, генерация `repodata` (`repomd.xml`, `primary.xml.gz`, `filelists.xml.gz`, `other.xml.gz`), подпись **GPG** (`repomd.xml.asc`), проксирование RHEL/Rocky/AlmaLinux. |
-| **`pypi`** | Совместимость с **PEP 503** (Simple HTML) и **PEP 691** (Simple JSON), публикация через `twine upload`, разбор метаданных `.whl` и `.tar.gz`, проксирование PyPI с перезаписью ссылок на локальный реестр. |
-| **`npm`** | Обычные и `@scope/package` пакеты, packument JSON, `dist-tags`, `npm login` / `npm publish` / `npm unpublish`, поиск, кэширующее проксирование `registry.npmjs.org`. |
-| **`docker` / `oci`** | Единый реестр **Docker Registry v2 + OCI Distribution v1.1**: path-routing на основном порту и динамические выделенные порты (`OCIListenerManager`), встроенный Bearer JWT-эндпоинт `/v2/token`, chunked uploads, cross-repo mount, OCI Artifacts / **Helm OCI** / `referrers`, проксирование Docker Hub / GHCR. |
+| **`raw`** | `hosted` / `proxy`: произвольные файлы и иерархические каталоги, `PUT`/`GET`/`HEAD`/`DELETE`, HTTP `Range` (`206`), `ETag`/`304`, `?describe=json`. |
+| **`apt`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.deb`, автоматическая генерация индексов `Packages` (`.gz`/`.xz`), `Release`, криптографическая подпись **GPG** (`InRelease`, `Release.gpg`), проксирование и полное локальное зеркалирование Debian/Ubuntu/Astra/Kali. |
+| **`rpm`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.rpm`, генерация `repodata` (`repomd.xml`, `primary.xml.gz`, `filelists.xml.gz`, `other.xml.gz`), подпись **GPG** (`repomd.xml.asc`), проксирование и полное локальное зеркалирование RHEL/Rocky/AlmaLinux/RED OS. |
+| **`pypi`** | `hosted` / `proxy`: совместимость с **PEP 503** (Simple HTML) и **PEP 691** (Simple JSON), публикация через `twine upload`, разбор метаданных `.whl` и `.tar.gz`, проксирование PyPI с перезаписью ссылок на локальный реестр. |
+| **`npm`** | `hosted` / `proxy`: обычные и `@scope/package` пакеты, packument JSON, `dist-tags`, `npm login` / `npm publish` / `npm unpublish`, поиск, кэширующее проксирование `registry.npmjs.org`. |
+| **`docker` / `oci`** | `hosted` / `proxy`: единый реестр **Docker Registry v2 + OCI Distribution v1.1**: path-routing на основном порту и динамические выделенные порты (`OCIListenerManager`), встроенный Bearer JWT-эндпоинт `/v2/token`, chunked uploads, cross-repo mount, OCI Artifacts / **Helm OCI** / `referrers`, проксирование Docker Hub / GHCR. |
 
 - **Безопасность и разграничение доступа:**
   - Пароли хэшируются алгоритмом **Argon2id**;
-  - Все конфиденциальные данные в БД (GPG-ключи, пароли upstream-прокси, SMTP-пароли и др.) шифруются **AES-256-GCM** (`SecretBox`, мастер-ключ `master.key`);
-  - Ролевая модель **RBAC** с гранулярными правами `ar:<domain>:<format>:<repo>:<action>` и **Content Selectors (CSEL)**;
+  - Все конфиденциальные данные в БД (GPG-ключи, пароли upstream-прокси/зеркал, SMTP-пароли и др.) шифруются **AES-256-GCM** (`SecretBox`, мастер-ключ `master.key`);
+  - Ролевая модель **RBAC** с гранулярными правами `ar:<domain>:<format>:<repo>:<action>`, описанием назначения каждой привилегии/роли и **Content Selectors (CSEL)**;
+  - Строгий **анонимный доступ**: по умолчанию выключен; при включении открывает **только просмотр и скачивание из явно отмеченных репозиториев** (`FilterAnonymousReadOnlyPermissions`), без какого-либо доступа к созданию/редактированию/администрированию;
   - Аутентификация через JWT-сессии (HttpOnly Cookie + таблица отозванных токенов `revoked_jwts`), CSRF-защита, персональные **User Tokens / PAT** для CI/CD, обязательная смена начального пароля `admin` (Onboarding);
   - **Anti-SSRF** на уровне `DialContext` (адрес облачных метаданных `169.254.169.254` заблокирован всегда; приватные подсети открываются только явным белым списком CIDR);
-  - Полный журнал аудита действий (`audit_logs`).
+  - Полный журнал аудита действий (`audit_logs`) с автоматической фиксацией **IP-адреса клиента**.
 - **Политики управления контентом и автоматизация:**
   - **Content Selectors (CSEL):** язык фильтрации (`format`, `path`, `coordinate.*`, операторы `==`, `!=`, `=^`, `=~`, `&&`, `||`) с безопасной компиляцией в параметризованный SQL и предпросмотром;
   - **Routing Rules:** правила `ALLOW` / `BLOCK` на базе RE2-выражений для фильтрации запросов к proxy-репозиториям (`403 Forbidden`);
   - **Cleanup Policies:** автоматическая очистка по возрасту публикации, давности скачивания, regex пути и удержанию последних `N` версий (`retain_last_n`), с предпросмотром и CSV Dry-Run;
-  - **Cron-планировщик задач:** `robfig/cron/v3` + распределённая блокировка `pg_try_advisory_lock`, расписания `manual`/`once`/`interval`/`cron`, отмена выполняемых задач, live-логи по SSE и **10 встроенных задач обслуживания** (`blobstore.compact`, `blobstore.recalculate`, `blobstore.cleanup-unused`, `repository.cleanup`, `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `oci.gc-unreferenced-blobs`, `logs.cleanup`).
+  - **Cron-планировщик задач:** `robfig/cron/v3` + распределённая блокировка `pg_try_advisory_lock`, расписания `manual`/`once`/`interval`/`cron`, отмена выполняемых задач, live-логи по SSE и **11 встроенных задач обслуживания** (`blobstore.compact`, `blobstore.recalculate`, `blobstore.cleanup-unused`, `repository.cleanup`, `repository.mirror-sync`, `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `oci.gc-unreferenced-blobs`, `logs.cleanup`).
 - **Корпоративные интеграции и наблюдаемость:**
   - **Custom SSL TrustStore** (загрузка PEM и импорт сертификатов с `host:port`, горячее обновление `RootCAs`);
   - **Outbound HTTP/HTTPS Proxy** с `nonProxyHosts` и горячим применением без рестарта;
   - **SMTP-уведомления** (`none`/`starttls`/`tls`) и **Webhooks** (асинхронная очередь с ретраями и подписью `X-ArtifactRegistry-Signature-256` HMAC-SHA256);
   - **REST API OpenAPI 3.1** (`/api/docs`, `/api/openapi.json`, ошибки RFC 7807), **Prometheus** (`/metrics`), пробы `/healthz` и `/readyz`, события реального времени **SSE** (`/api/v1/events/stream`);
   - **Log Viewer** с динамическим переключением уровня `slog` на лету и генератор санитизированного **Support ZIP** (с автоматическим маскированием секретов `***REDACTED***`);
-  - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, древовидный просмотр (`BrowseNode`), полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов и полное администрирование.
+  - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, древовидный просмотр (`BrowseNode`) с **мгновенной генерацией конфигурации подключения репозитория в ОС**, полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов, редактирование репозиториев и полное администрирование.
 
 ---
 
@@ -167,7 +169,8 @@ flowchart TB
             RULES["Routing Rules (RE2) · Content Selectors (CSEL->SQL) · Cleanup Policies"]
             SEARCH["Search Service (PG TSVECTOR + pg_trgm + RBAC) & BrowseNode"]
             SEC["Security Service (RBAC · Argon2id · SecretBox AES-256-GCM · Audit)"]
-            SCHED["Cron Scheduler (robfig/cron + pg_try_advisory_lock + 10 задач)"]
+            SCHED["Cron Scheduler (robfig/cron + pg_try_advisory_lock + 11 задач)"]
+            MIRROR["Mirror Engine (RPM/APT · Dry-Run · Worker Pool · Rate Limit · SHA-256 · Prune)"]
             SUPP["Integrations: SSL TrustStore · Outbound HTTP Client (Anti-SSRF) · SMTP · Webhooks · LogHub · Support ZIP"]
         end
 
@@ -193,10 +196,10 @@ flowchart TB
     OCIL --> REPO
     REPO --> FORMATS
     REPO --> PROXY
-    PROXY --> SUPP --> UP
-    REST --> REPO & SEARCH & SEC & SCHED & SUPP
-    REPO & SEARCH & SEC & SCHED --> DBMOD --> PG
-    REPO & SCHED --> BLOB --> FS
+    PROXY & MIRROR --> SUPP --> UP
+    REST --> REPO & MIRROR & SEARCH & SEC & SCHED & SUPP
+    REPO & MIRROR & SEARCH & SEC & SCHED --> DBMOD --> PG
+    REPO & MIRROR & SCHED --> BLOB --> FS
 ```
 
 ### 3.2. Технологический стек
@@ -204,7 +207,7 @@ flowchart TB
 | Слой | Технологии и библиотеки |
 |---|---|
 | **Backend** | Go `1.24+` (сборка `CGO_ENABLED=0`), `chi/v5`, `huma/v2` (OpenAPI 3.1, RFC 7807), `koanf/v2` (YAML + ENV) |
-| **База данных** | PostgreSQL `16+`, драйвер `pgx/v5`, встроенные SQL-миграции `goose/v3` (`00001_core_storage` … `00004_operations`) |
+| **База данных** | PostgreSQL `16+`, драйвер `pgx/v5`, встроенные SQL-миграции `goose/v3` (`00001_core_storage` … `00005_mirroring`) |
 | **Криптография и кэш** | `golang.org/x/crypto` (`Argon2id`), стандартный `crypto/aes` (`AES-256-GCM`), `golang-jwt/jwt/v5`, `gopenpgp/v3` (GPG), `maypok86/otter` (Negative Cache), `golang.org/x/sync/singleflight` |
 | **Планировщик и метрики** | `robfig/cron/v3`, `prometheus/client_golang`, структурированное логирование `log/slog` |
 | **Frontend SPA** | React `19`, TypeScript `5.7`, Vite `6`, Tailwind CSS `v4`, React Router `v7`, TanStack React Query, `i18next`, `lucide-react` |
@@ -220,13 +223,14 @@ flowchart TB
 5. **`PhaseEventBus`** — запуск шины событий (`EventBus`) для внутренних подписчиков, SSE и вебхуков.
 6. **`PhaseSecurity`** — инициализация `Security Service` (RBAC, локальные пользователи, создание `admin` + `admin.password` при первом запуске, SSL TrustStore).
 7. **`PhaseRepositories`** — регистрация формат-плагинов (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`), загрузка репозиториев, `ProxyEngine`, Routing Rules, Search Service, запуск выделенных OCI-портов (`OCIListenerManager`).
-8. **`PhaseScheduler`** — запуск Cron-планировщика с регистрацией 10 встроенных задач обслуживания.
+8. **`PhaseScheduler`** — запуск движка `MirrorService` (восстановление прерванных синхронизаций) и Cron-планировщика с регистрацией 11 встроенных задач обслуживания.
 9. **`PhaseHTTP`** — запуск основного HTTP/HTTPS-сервера (`chi` + `huma/v2` + встроенный SPA), перевод `/readyz` в состояние `ready`.
 
 ### 3.4. Внутреннее устройство ключевых подсистем
 
-- **Движок репозиториев и плагинов (`internal/repository`, `internal/formats`):** каждый формат реализует интерфейс `format.Plugin`. Единый `HTTPBridge` обслуживает `/repository/{name}/*`, проверяет RBAC и Routing Rules, поддерживает потоковую отдачу с `Range 206` и `ETag 304`.
+- **Движок репозиториев и плагинов (`internal/repository`, `internal/formats`):** каждый формат реализует интерфейс `format.Plugin`. Единый `HTTPBridge` обслуживает `/repository/{name}/*`, проверяет RBAC, read-only защиту для `mirroring` и Routing Rules, поддерживает потоковую отдачу с `Range 206` и `ETag 304`.
 - **ProxyEngine (`internal/repository/proxy.go`, `internal/httpclient`):** дедуплицирует конкурентные запросы к одному и тому же внешнему артефакту через `singleflight`, кэширует 404-ответы в памяти (`otter`), автоматически блокирует упавший upstream с фоновой проверкой восстановления и отдачей устаревшего кэша, а все исходящие соединения проходят через Anti-SSRF `DialContext`, корпоративный HTTP Proxy и Custom SSL TrustStore.
+- **Mirror Engine (`internal/mirror`, `internal/formats/{rpm,apt}/mirror.go`):** потоково парсит `repomd.xml`/`primary.xml.{gz,zst,xz,bz2}` (RPM) и `InRelease`/`Release`/`Packages.{xz,gz,bz2}` (APT), выполняет инкрементальный diff по `(path, sha256)`, проверяет квоту и свободное место на `BlobStore`, загружает пакеты пулом воркеров с ограничением скорости и проверкой `SHA-256`, поддерживает режимы `upstream_verbatim` (1-в-1 с подписями вендора) и `re_sign` (фильтры + локальная переподпись GPG), а также опциональный `prune` и оценку объёма **Dry-Run**.
 - **Хранилище блобов (`internal/blobstore/file`):** контент хранится адресно на диске с атомарной записью (`temp -> rename`, опциональный `fsync`), поддержкой чанкованных загрузок (для Docker/OCI и крупных файлов), мягким удалением (`soft-delete`) и фоновым освобождением места (`compaction`) с контролем дисковых квот.
 - **Поиск и навигация (`internal/search`, `internal/repository/browse.go`):** дерево `BrowseNode` поддерживается синхронно при загрузке/удалении артефактов; поиск использует PostgreSQL `TSVECTOR` + триграммы `pg_trgm` с фильтрацией по правам RBAC прямо внутри SQL-запроса.
 
@@ -257,12 +261,13 @@ artifact-registry/
 │   ├── database/                  # Подключение pgx/v5 и встроенные SQL-миграции goose
 │   ├── email/                     # SMTP-сервис
 │   ├── events/                    # Шина событий и SSE
-│   ├── formats/                   # Плагины форматов: raw, apt, rpm, pypi, npm, oci
+│   ├── formats/                   # Плагины форматов: raw, apt (+mirror), rpm (+mirror), pypi, npm, oci
 │   ├── gpg/                       # Работа с OpenPGP-ключами и подписями (gopenpgp/v3)
 │   ├── httpclient/                # Outbound HTTP-клиент (Anti-SSRF, TrustStore, Proxy)
 │   ├── mime/                      # Определение MIME-типов
+│   ├── mirror/                    # Движок Mirroring (Dry-Run, worker pool, rate limit, SHA-256, SSE)
 │   ├── repository/                # Движок репозиториев, ProxyEngine, BrowseNode, Routing Rules
-│   ├── scheduler/                 # Cron-планировщик (PG advisory locks) и 10 задач v1
+│   ├── scheduler/                 # Cron-планировщик (PG advisory locks) и 11 встроенных задач
 │   ├── search/                    # Полнотекстовый поиск PostgreSQL + RBAC
 │   ├── security/                  # Argon2id, SecretBox AES-256-GCM, RBAC, JWT, PAT, Audit
 │   ├── selector/                  # CSEL-парсер и компилятор в параметризованный SQL
@@ -420,7 +425,7 @@ make build
 
 # 3. Проверить собранный бинарник
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.0.0
+# Ожидаемый вывод: artifact-registry 1.1.0
 ```
 
 > **Примечание для разработчиков:** `vite build` очищает каталог `web/dist/` (включая `web/dist/.gitkeep`). Перед `git commit` убедитесь, что `web/dist/.gitkeep` присутствует (`touch web/dist/.gitkeep`).
@@ -572,9 +577,10 @@ make clean           # Удаление ./bin и ./web/dist
 
 ## 8. Дорожная карта (`v2.0`)
 
-Текущий релиз **`v1.0.0`** полностью завершён. В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
+Текущий релиз **`v1.1.0`** (Фазы 0–4.5, включая Mirroring для `rpm` и `apt`) полностью завершён. В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
 
 - **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI.
 - **`S3BlobStore`:** объектное хранилище (AWS S3, MinIO, Ceph RGW, Yandex Object Storage) с Multipart Upload, SSE-S3/KMS и пакетным удалением.
 - **Кластерный HA-режим:** синхронизация кэшей и настроек между несколькими узлами Artifact Registry через PostgreSQL `LISTEN/NOTIFY`.
 - **Новые форматы артефактов:** `maven2` (GAV/SNAPSHOT, `maven-metadata.xml`, задача `maven.remove-snapshots`), классический `helm` (`index.yaml`), `nuget` (NuGet v3 Service Index + `X-NuGet-ApiKey`).
+- **Air-Gap Transfer (перенос в закрытые контура):** глобальный режим `outbound.air_gapped: true`, автономные `mirroring`-репозитории без выхода в интернет, потоковый транспортный пакет `.arbundle.tar` (FULL / DELTA по дате или `inventory.json`, `--split-size`, GPG-подпись и проверка `SHA-256`), CLI `export`/`import`/`inventory`, Web UI и офлайн-поставка `make release-offline`.

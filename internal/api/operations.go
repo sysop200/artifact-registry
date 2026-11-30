@@ -12,6 +12,7 @@ import (
 	"artifact-registry/internal/cleanup"
 	"artifact-registry/internal/email"
 	"artifact-registry/internal/httpclient"
+	"artifact-registry/internal/mirror"
 	"artifact-registry/internal/repository/routing"
 	"artifact-registry/internal/scheduler"
 	"artifact-registry/internal/security"
@@ -25,12 +26,13 @@ import (
 	"github.com/google/uuid"
 )
 
-// OperationsServices объединяет операционные и политические сервисы Фазы 4 (v1.0).
+// OperationsServices объединяет операционные и политические сервисы Фазы 4 и 4.5 (v1.1).
 type OperationsServices struct {
 	Selector  *selector.Service
 	Routing   *routing.Service
 	Cleanup   *cleanup.Service
 	Scheduler *scheduler.Scheduler
+	Mirror    *mirror.Service
 	SSL       *ssl.Service
 	Email     *email.Service
 	Webhook   *webhook.Service
@@ -43,6 +45,7 @@ func mapOpsErr(err error) error {
 		errors.Is(err, routing.ErrRuleNotFound),
 		errors.Is(err, cleanup.ErrPolicyNotFound),
 		errors.Is(err, scheduler.ErrTaskNotFound),
+		errors.Is(err, mirror.ErrNotRunning),
 		errors.Is(err, ssl.ErrCertNotFound),
 		errors.Is(err, webhook.ErrWebhookNotFound):
 		return huma.Error404NotFound(err.Error())
@@ -51,7 +54,8 @@ func mapOpsErr(err error) error {
 		errors.Is(err, cleanup.ErrPolicyExists),
 		errors.Is(err, ssl.ErrCertExists),
 		errors.Is(err, webhook.ErrWebhookExists),
-		errors.Is(err, scheduler.ErrTaskAlreadyRuns):
+		errors.Is(err, scheduler.ErrTaskAlreadyRuns),
+		errors.Is(err, mirror.ErrAlreadyRunning):
 		return huma.Error409Conflict(err.Error())
 	default:
 		return mapDomainErr(err)

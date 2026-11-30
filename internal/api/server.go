@@ -27,7 +27,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-const AppVersion = "1.0.0"
+const AppVersion = "1.1.0"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {

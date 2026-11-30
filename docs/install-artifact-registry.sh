@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Artifact Registry v1.0.0 — Скрипт автоматической установки, обновления и
+# Artifact Registry v1.1.0 — Скрипт автоматической установки, обновления и
 # полной очистки (для чистой переустановки) на Linux с systemd.
 #
 # Использование:
@@ -81,7 +81,7 @@ trap 'on_error $LINENO' ERR
 # --- Справка ------------------------------------------------------------------
 usage() {
   cat <<'EOF'
-Artifact Registry v1.0.0 — автоматизация установки, обновления и полной очистки.
+Artifact Registry v1.1.0 — автоматизация установки, обновления и полной очистки.
 
 СИНТАКСИС:
   install-artifact-registry.sh <КОМАНДА> [ОПЦИИ]
@@ -318,7 +318,7 @@ write_config_file() {
 
   log_info "Запись конфигурации в ${CONFIG_FILE}..."
   cat > "${CONFIG_FILE}" <<YAML
-# Конфигурация Artifact Registry v1.0.0 (сгенерирована install-artifact-registry.sh)
+# Конфигурация Artifact Registry v1.1.0 (сгенерирована install-artifact-registry.sh)
 # Любой параметр можно переопределить через переменные окружения AR_* (например AR_DATABASE__DSN)
 server:
   host: "${LISTEN_HOST}"
@@ -367,7 +367,7 @@ security:
 outbound:
   timeout: "60s"
   dial_timeout: "15s"
-  user_agent: "Artifact-Registry/1.0.0"
+  user_agent: "Artifact-Registry/1.1.0"
   # Anti-SSRF: 169.254.169.254 заблокирован всегда; внутренние CIDR указываются явно
   allow_private_cidrs: []
   allow_loopback: false

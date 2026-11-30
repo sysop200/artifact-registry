@@ -4,8 +4,8 @@
 > **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия MIT)  
 > **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git`  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя).  
-> **Текущая точка:** **Релиз `v1.0.0` (Фазы 0–4) + `readme.md` со скриншотами, эксплуатационная документация, скрипт автоустановки/очистки и доработки безопасности/UX по итогам локального приёмочного тестирования полностью готовы и зафиксированы.**  
-> **Следующая задача:** старт **Фазы 5 — Расширения версии `v2.0`** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`).
+> **Текущая точка:** **Релиз `v1.1.0` (Фазы 0–4.5: ядро + Mirroring для RPM/APT + `readme.md` со скриншотами, эксплуатационная документация и скрипт автоустановки/очистки) полностью готов и проверен.**  
+> **Следующая задача:** тестирование `v1.1.0` (включая Mirroring) пользователем, локальный коммит при подтверждении; далее в бэклоге — **Фаза 5 (`v2.0`)** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`, и **Этап 5.6 Air-Gap Transfer**).
 
 ---
 
@@ -14,7 +14,7 @@
 ### Архитектурные решения и жёсткие ограничения (действуют на весь проект)
 1. **Единый статический бинарник** (`CGO_ENABLED=0`, `bin/artifact-registry`, ~21 МБ) со встроенным React 19 SPA (`//go:embed web/dist`).
 2. **БД:** только **PostgreSQL 16+** (`pgx/v5` + встроенные SQL-миграции `goose/v3` в `internal/database/migrations/`).
-3. **Типы репозиториев:** строго **`hosted`** и **`proxy`** (групповые репозитории `group` **не реализуются** по согласованному ТЗ).
+3. **Типы репозиториев:** **`hosted`**, **`proxy`** и **`mirroring`** *(для `rpm` и `apt`; групповые репозитории `group` **не реализуются** по согласованному ТЗ)*.
 4. **Безопасность:** `Argon2id` для паролей, `AES-256-GCM` (`SecretBox`, ключ `master.key`) для всех секретов (GPG-ключи, пароли proxy/SMTP/LDAP/S3), JWT Cookie + `revoked_jwts`, CSRF, PAT/User Tokens, RBAC с маской `ar:<domain>:<format>:<repo>:<action>`, Anti-SSRF на уровне `DialContext` (`169.254.169.254` заблокирован всегда).
 5. **REST API:** `chi/v5` + `huma/v2` (OpenAPI 3.1 на `/api/docs` и `/api/openapi.json`, ошибки RFC 7807), пробы `/healthz`, `/readyz`, метрики `/metrics` (Prometheus), события реального времени SSE `/api/v1/events/stream`.
 6. **Frontend SPA:** React 19 + TypeScript + Vite 6 + Tailwind v4, **русский язык** по умолчанию (`web/src/i18n/ru.json`), **сине-бежевая светлая + ночная тёмная темы**.
@@ -33,7 +33,8 @@
 | `16360bc` | **Фаза 4 (`v1.0.0`)** | **Политики, Планировщик и Эксплуатация — Релиз `v1.0.0`:** Content Selectors CSEL→SQL + Preview (`internal/selector`), Routing Rules `ALLOW`/`BLOCK` RE2 + 403 в `HTTPBridge` (`internal/repository/routing`), Cleanup Policies + Preview + CSV Dry-Run (`internal/cleanup`), Cron Scheduler `robfig/cron/v3` + `pg_try_advisory_lock` + 10 встроенных задач v1 + live-логи (`internal/scheduler`), Custom SSL TrustStore с hot-reload `RootCAs` (`internal/ssl`), Outbound HTTP Proxy (`internal/httpclient`), SMTP (`internal/email`), Webhooks HMAC-SHA256 (`internal/webhook`), `LogHub` + динамический `slog.LevelVar` + Support ZIP с маскированием `***REDACTED***` (`internal/support`), Audit Log API/UI, SPA экраны `PoliciesPages.tsx` и `OperationsPages.tsx`. Проверено: `go test -race` (все 13 пакетов PASS), `tsc + vite build`, `make build-backend` (`21 МБ`, `v1.0.0`), live PostgreSQL E2E по всем подсистемам Фазы 4. |
 | `aedbebb` | **Документация и DevOps** | Созданы: [docs/INSTALLATION.md](INSTALLATION.md) (полная инструкция по установке, systemd, Nginx TLS/OCI/SSE, бэкапы), [docs/PREPROD_TESTING_PLAN.md](PREPROD_TESTING_PLAN.md) (план приёмочного тестирования всех 6 форматов на реальных upstream-репозиториях и эксплуатации), [docs/install-artifact-registry.sh](install-artifact-registry.sh) (автоустановка, `upgrade`, полная очистка `clean --drop-db`, `reinstall`, `status`). |
 | `90f1770`, `f068cd3` | **Оформление репозитория** | Создан подробный [readme.md](../readme.md) (описание продукта, Mermaid-архитектура, автоматическая и локальная developer-установка, smoke-проверка); в `docs/images/` добавлены 13 скриншотов веб-интерфейса. |
-| *(текущий коммит)* | **Hardening v1.0.1 / UX и `readme.md`** | По итогам локального тестирования на `.pgdata-dev`: 1) жёсткое разграничение анонимного доступа (`FilterAnonymousReadOnlyPermissions`, редактируемая роль `anonymous` без автоматического wildcard `*:*`, `GET/PUT /api/v1/security/anonymous/repositories`, чекбоксы разрешённых репозиториев в `AnonymousPage`, route guards в `App.tsx`, `queryClient.clear()` при logout, проверка прав в `handleGetGPGKey` и `handleSSE`, скрытие proxy-кредов от не-админов); 2) мгновенный показ конфигурации подключения репозитория в ОС в правом окне `BrowsePage.tsx` (+ улучшенные сниппеты `rpm`, `raw`, `pypi`, `npm`); 3) форма редактирования существующих репозиториев (`PUT /api/v1/repositories/{name}`, выбор `RoutingRule`) в `RepositoriesPage.tsx`; 4) прокручиваемые таблицы «Привилегия / Назначение» и «Роль / Назначение» с поиском и автоописаниями в `RolesPage` / `PrivilegesPage`; 5) автоматический захват IP-адреса клиента (`security.WithClientIP` в `authMiddleware` + `RecordAudit` + `COALESCE(host(actor_ip), '')`) и колонка `IP` в `AuditLogPage`; 6) раздел скриншотов (все 13 изображений `docs/images/`) в `readme.md` и обновление `docs/SESSION_HANDOFF.md` / `docs/ROADMAP.md`. |
+| `af9b1e7` | **Hardening v1.0.1 / UX и `readme.md`** | По итогам локального тестирования на `.pgdata-dev`: жёсткое разграничение анонимного доступа (`FilterAnonymousReadOnlyPermissions`, редактируемая роль `anonymous` без wildcard, `GET/PUT /api/v1/security/anonymous/repositories`, route guards в `App.tsx`, `queryClient.clear()` при logout, проверки в `handleGetGPGKey` и `handleSSE`), показ OS-конфигурации в `BrowsePage.tsx`, редактирование репозиториев в UI, таблицы «Привилегия/Роль — Назначение», захват IP клиента в Audit Log, раздел скриншотов в `readme.md`. |
+| *(рабочее дерево)* | **Фаза 4.5 (`v1.1.0`) — Mirroring RPM/APT** | Миграция `00005_mirroring.sql` (`type = 'mirroring'`, `mirror_sync_runs`), движок `internal/mirror/` (lock, cancel, concurrency 1..16, token-bucket rate limit, retry, SHA-256 verify, контроль диска/квот, Dry-Run оценка, SSE live-прогресс), драйверы `internal/formats/rpm/mirror.go` и `internal/formats/apt/mirror.go` (режимы `upstream_verbatim` 1-в-1 и `re_sign` с локальной GPG-подписью, переключатель `prune`, фильтры архитектур/компонентов/`debuginfo`/`src.rpm`/regex/`keep_last_n_versions`), Cron-задача `repository.mirror-sync`, REST API (`/mirror/dry-run`, `/mirror/sync`, `/mirror/stop`, `/mirror/runs`), Web UI в `RepositoriesPage.tsx`. Пройдены `go vet`, `go test -race` (все 14 пакетов PASS), `tsc + vite build`, `make build-backend` (`v1.1.0`) и live PostgreSQL E2E (RPM & APT `re_sign` + `upstream_verbatim` + Dry-Run + Prune + PUT 403 + incremental re-sync). В конец Фазы 5 (`ROADMAP.md`, `SESSION_HANDOFF.md`) добавлен детальный ToDo по **Air-Gap Transfer**. |
 
 ---
 
@@ -47,25 +48,27 @@ deploy/systemd/artifact-registry.service — systemd unit
 docs/
   images/                              — 13 скриншотов Web UI для readme.md
   TECHNICAL_SPEC_GO.md                 — Полное ТЗ (v2.0)
-  ROADMAP.md                           — Дорожная карта (Фазы 0–4 ✅, Фаза 5 🟡)
+  ROADMAP.md                           — Дорожная карта (Фазы 0–4.5 ✅, Фаза 5 🟡)
   SESSION_HANDOFF.md                   — Этот файл
   INSTALLATION.md                      — Инструкция по инсталляции
   PREPROD_TESTING_PLAN.md              — План тестирования в препрод-среде
   install-artifact-registry.sh         — Скрипт автоустановки/обновления/полной очистки
 readme.md                              — Главная страница Git-репозитория (описание, скриншоты, архитектура, установка)
+CHANGELOG.md                           — История изменений по версиям (начиная с v1.0.0)
 internal/
-  api/                                 — server.go (AppVersion="1.0.0"), middleware.go, repositories.go, operations.go
+  api/                                 — server.go (AppVersion="1.1.0"), middleware.go, repositories.go, operations.go
   app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)
   blobstore/                           — blobstore.go (интерфейс BlobStore), manager.go, file/ (FileBlobStore)
   cleanup/                             — Cleanup Policies, Preview, CSV Dry-Run
   config/                              — config.go (koanf/v2)
-  database/                            — database.go + migrations/00001..00004.sql
+  database/                            — database.go + migrations/00001..00005.sql
   email/                               — SMTP сервис
   events/                              — EventBus (in-memory + SSE) -> в Фазе 5 расширить PG LISTEN/NOTIFY
-  formats/                             — plugin.go, registry.go + raw/, apt/, rpm/, pypi/, npm/, oci/
+  formats/                             — plugin.go, registry.go + raw/, apt/ (+mirror), rpm/ (+mirror), pypi/, npm/, oci/
   gpg/                                 — OpenPGP ключи и подписи (gopenpgp/v3)
   httpclient/                          — Outbound HTTP-клиент (Anti-SSRF, TrustStore, HTTP Proxy)
   mime/                                — Определение MIME по расширению
+  mirror/                              — Движок Mirroring (Dry-Run, worker pool, rate limit, SHA-256, SSE, runs)
   repository/                          — types, plugin, manager, content, proxy, browse, bridge + routing/
   scheduler/                           — Cron Scheduler (robfig/cron/v3 + PG advisory lock) + tasks_v1.go
   search/                              — PostgreSQL FTS + pg_trgm + RBAC
@@ -102,7 +105,7 @@ web/src/                               — React 19 SPA (api/client.ts, componen
 
 Рекомендуемый порядок реализации Фазы 5 (сверяться с [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md)):
 
-### Этап 5.1 — Миграция БД `00005_v2_extensions.sql` и базовые структуры
+### Этап 5.1 — Миграция БД `00006_v2_extensions.sql` и базовые структуры
 - Добавить таблицы/колонки для `ldap_connections` (хост, порт, протокол `ldap`/`ldaps`/`starttls`, bind DN, зашифрованный bind password через `SecretBox`, `base_dn`, фильтры пользователей/групп, маппинг групп → роли, приоритет, включённость) и при необходимости настройки S3/HA.
 - Обновить `AppVersion` на `"2.0.0"` на финальном шаге сборки Фазы 5.
 
@@ -144,3 +147,11 @@ web/src/                               — React 19 SPA (api/client.ts, componen
 - Запустить `go vet ./... && go test -race -count=1 ./...`, `npx tsc --noEmit && npm run build`, `make build-backend`.
 - Провести live E2E-тестирование (OpenLDAP + MinIO S3 + HA 2 ноды + `maven2`/`helm`/`nuget`).
 - Обновить `docs/ROADMAP.md`, `docs/INSTALLATION.md`, `docs/PREPROD_TESTING_PLAN.md`, `docs/SESSION_HANDOFF.md` и сделать локальный `git commit`.
+
+### Этап 5.6 (ToDo в конце Фазы 5) — Air-Gap Transfer: перенос ПО и обновлений репозиториев в закрытые контура
+Проектирование и детальная проработка (вернуться после Фазы 5 или по запросу):
+1. **Изоляция узла:** флаг `outbound.air_gapped: true` (полный запрет исходящих соединений) + автономный `mirroring`-репозиторий без `remote_url` (только импорт).
+2. **Транспортный пакет `.arbundle.tar`:** content-addressed `blobs/<sha256>` + `manifest.json` + GPG-подпись `manifest.json.asc`, потоковый несжатый `tar` (опц. `zstd`), нарезка на тома (`--split-size 4G/20G`) под USB/DVD/шлюзы/оптические диоды.
+3. **Режимы экспорта:** `FULL`, `DELTA` по `--since <snapshot_id|date>` (для однонаправленных диодов без обратной связи) и `DELTA` по лёгкому `inventory.json` (список `(path, sha256)` с внутреннего узла).
+4. **Проверка и импорт:** Dry-Run валидация GPG-подписи, `SHA-256` каждого блоба, подсчёт новых/дублирующихся/удаляемых пакетов и свободного места `BlobStore`; CLI (`export`/`import`/`inventory`), серверный каталог `/var/lib/artifact-registry/transfer/` в Web UI с SSE-прогрессом, браузерная загрузка для малых дельт, фиксация в Audit Log.
+5. **Офлайн-релиз самого ПО:** `make release-offline` (статический бинарник + `install-artifact-registry.sh` + `config.example.yaml` + `systemd` + `SHA256SUMS`).

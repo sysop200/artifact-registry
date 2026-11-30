@@ -51,7 +51,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         </div>
         <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--ar-surface)] border border-[var(--ar-border)]">
           <Activity className="w-3.5 h-3.5 text-[var(--ar-success)]" />
-          <span>Состояние: Активен (Релиз v1.0.0)</span>
+          <span>Состояние: Активен (Релиз v{me.version})</span>
         </span>
       </div>
 
@@ -65,7 +65,8 @@ export function WelcomePage({ me }: { me: MeResponse }) {
           <div className="text-2xl font-bold mt-2">{repos.length}</div>
           <div className="text-xs text-[var(--ar-text-muted)] mt-1">
             Hosted: {repos.filter((r) => r.type === 'hosted').length} · Proxy:{' '}
-            {repos.filter((r) => r.type === 'proxy').length}
+            {repos.filter((r) => r.type === 'proxy').length} · Mirroring:{' '}
+            {repos.filter((r) => r.type === 'mirroring').length}
           </div>
         </div>
 

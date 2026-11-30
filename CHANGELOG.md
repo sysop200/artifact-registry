@@ -1,0 +1,75 @@
+# История изменений (Changelog)
+
+Все значимые изменения в проекте **Artifact Registry** документируются в этом файле.
+
+Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), нумерация версий следует [Semantic Versioning](https://semver.org/lang/ru/).
+
+---
+
+## [Не выпущено] — бэклог `v2.0.0` (Фаза 5)
+
+### Запланировано
+- **OpenLDAP / LDAPv3 Realm** (`ldap://`, `StartTLS`, `ldaps://`, маппинг групп → роли RBAC).
+- **S3BlobStore** (AWS S3, MinIO, Ceph RGW, Yandex Object Storage, Multipart Upload, SSE-S3/KMS).
+- **Кластерный HA** (`PostgreSQL LISTEN/NOTIFY` для синхронизации кэшей между несколькими нодами).
+- **Новые форматы репозиториев:** `maven2`, `helm` (classic `index.yaml`), `nuget` v3.
+- **Air-Gap Transfer:** перенос ПО и обновлений зеркалируемых репозиториев в изолированные закрытые контура (`.arbundle.tar`, режимы `FULL` / `DELTA`, контроль GPG и `SHA-256`, `make release-offline`).
+
+---
+
+## [1.1.0] — 2026-11-30
+
+### Добавлено
+- **Новый тип репозитория `mirroring` (полное локальное зеркалирование для `rpm` и `apt`):**
+  - Миграция БД `00005_mirroring.sql` (`repositories.type` расширен значением `'mirroring'`, таблица истории запусков `mirror_sync_runs`).
+  - Движок зеркалирования `internal/mirror/` с блокировкой на репозиторий, инкрементальным диффом по `(path, sha256)`, пулом параллельных воркеров (`1..16`), ограничением пропускной способности (МБ/с), ретраями, потоковой проверкой `SHA-256`/`SHA-1`, проверкой свободного места и квот `BlobStore`, остановкой (`cancel`) и авто-восстановлением прерванных запусков после рестарта.
+  - Драйверы **RPM** (`internal/formats/rpm/mirror.go`: разбор `repomd.xml`, опциональная GPG-верификация `repomd.xml.asc`, потоковый разбор `primary.xml.{gz,zst,xz,bz2}`) и **APT** (`internal/formats/apt/mirror.go`: `InRelease`/`Release`/`Release.gpg`, GPG-верификация, потоковый разбор `Packages.{xz,gz,bz2}` по дистрибутиву, компонентам и архитектурам).
+  - **Два режима подписи метаданных:**
+    - `re_sign` — фильтрация пакетов (архитектуры, `exclude_debuginfo`, `exclude_source`, `include_regex`, `exclude_regex`, `keep_last_n_versions`) и пересборка индексов с подписью собственным локальным GPG-ключом;
+    - `upstream_verbatim` — точное зеркало 1-в-1 с оригинальными индексами и GPG-подписями вендора (с запретом пакетных фильтров для целостности оригинальных метаданных).
+  - **Безопасный переключатель `prune`:** по умолчанию выключен (сохраняет локально пакеты, удалённые вендором на upstream); при включении удаляет устаревшие пакеты **только** при завершении синхронизации без единой ошибки (`error_count == 0`).
+  - **Предпросмотр объёма (`Dry-Run`):** оценка числа и объёма новых/пропускаемых/удаляемых пакетов и свободного места на диске до старта загрузки.
+  - **Строгий режим Read-Only** для клиентов: `PUT`/`POST`/`PATCH`/`DELETE` в `/repository/{mirror}/...` блокируются с `403 Forbidden`.
+  - **REST API и Cron:** эндпоинты `POST /mirror/dry-run`, `POST /mirror/sync`, `POST /mirror/stop`, `GET /mirror/runs`, live-события SSE (`mirror.sync`), встроенная задача планировщика `repository.mirror-sync` (всего 11 встроенных задач).
+  - **Web UI (`RepositoriesPage.tsx`):** создание и редактирование `mirroring`-репозиториев, панель управления синхронизацией с Dry-Run, живым прогресс-баром, кнопкой остановки и таблицей истории запусков.
+- **Редактирование существующих репозиториев в Web UI:** полноценная форма редактирования параметров репозитория (описание, `online`, `write_policy`, настройки `proxy`/`mirroring`, политики очистки, правила маршрутизации, выделенный порт OCI и др.) без пересоздания.
+- **Инструкции подключения ОС и пакетных менеджеров в разделе «Обзор» (`BrowsePage.tsx`):** при выборе репозитория сразу отображаются готовые команды/конфиги подключения (`apt`, `dnf`/`yum`, `pip`/`twine`, `npm`, `docker`/`helm`, `curl`).
+- **Описания привилегий и ролей в RBAC (`SecurityPages.tsx`):** прокручиваемые таблицы «Привилегия / Назначение» и «Роль / Назначение» с поиском и понятным описанием прав.
+- **IP-адрес клиента в Журнале аудита (`AuditLog`):** автоматический захват IP (`X-Forwarded-For` / `X-Real-IP` / `RemoteAddr`) в `authMiddleware` → `RecordAudit` и отдельный столбец **IP** в веб-интерфейсе (`Дата / Время`, `Пользователь`, `IP`, `Действие`, `Объект`, `Статус`).
+- **Документация для публикации:** подробный [readme.md](readme.md) с 13 скриншотами интерфейса (`docs/images/`), актуализированные [docs/INSTALLATION.md](docs/INSTALLATION.md), [docs/PREPROD_TESTING_PLAN.md](docs/PREPROD_TESTING_PLAN.md), [docs/install-artifact-registry.sh](docs/install-artifact-registry.sh), [docs/ROADMAP.md](docs/ROADMAP.md) и [docs/SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md).
+
+### Исправлено и усилено (Безопасность)
+- **Строгий гранулярный анонимный доступ (RBAC):**
+  - роль `anonymous` больше не получает wildcard-право на все репозитории;
+  - добавлен неотключаемый фильтр `security.FilterAnonymousReadOnlyPermissions` (только `read`/`browse` на явно разрешённые репозитории);
+  - добавлены эндпоинты `GET/PUT /api/v1/security/anonymous/repositories`, автоматическая миграция старой роли `anonymous` при старте, роут-гарды в SPA (`App.tsx`), полная очистка кэша `React Query` при выходе, а также проверки прав доступа в `handleGetGPGKey` и `handleSSE`.
+
+---
+
+## [1.0.0] — 2026-11-27
+
+Первый промышленный релиз **Artifact Registry** (единый статический Go-бинарник `CGO_ENABLED=0` + встроенный React 19 SPA + PostgreSQL 16+).
+
+### Добавлено
+- **Фундамент и хранение (Фаза 1):**
+  - CLI (`serve`, `migrate`, `reset-password`, `version`), конфигурация `koanf/v2` (`Defaults → YAML → AR_* ENV`), 9-фазный `LifecycleManager`, встроенные миграции PostgreSQL `goose/v3` (`00001_core_storage` … `00004_operations`).
+  - `FileBlobStore` с атомарной записью, chunked uploads, soft-delete, compaction, пересчётом метрик и квотами.
+  - Локальная безопасность: `Argon2id`, `AES-256-GCM` (`SecretBox` с `master.key`), JWT HttpOnly Cookie + `revoked_jwts`, CSRF, персональные User Tokens / PAT, RBAC (`ar:<domain>:<format>:<repo>:<action>`), принудительная смена начального пароля `admin`, журнал аудита `audit_logs`.
+  - REST API `chi/v5` + `huma/v2` (OpenAPI 3.1 на `/api/docs`, RFC 7807), `/healthz`, `/readyz`, `/metrics` (Prometheus), EventBus + SSE `/api/v1/events/stream`.
+  - Встроенный русскоязычный React 19 + TypeScript + Vite 6 + Tailwind v4 SPA (светлая сине-бежевая и тёмная темы).
+- **Движок репозиториев, базовые форматы и поиск (Фаза 2):**
+  - Поддержка типов `hosted` и `proxy` (`ProxyEngine` с `singleflight`, TTL/ETag `304`, отрицательным кэшем `otter`, автоблокировкой и stale fallback), Anti-SSRF `DialContext` в `internal/httpclient`, `HTTPBridge` (`Range` 206, `304`, `?describe=json`).
+  - Форматы **`raw`**, **`apt`** (`.deb`, индексы `Packages.{gz,xz}`, `Release`, GPG-подпись `InRelease`/`Release.gpg`) и **`rpm`** (`.rpm`, `repodata`, GPG-подпись `repomd.xml.asc`).
+  - Дерево обзора `BrowseNode` и полнотекстовый поиск PostgreSQL (`TSVECTOR` + `pg_trgm`) с фильтрацией RBAC на уровне SQL.
+- **Приоритетные форматы экосистем (Фаза 3):**
+  - **`pypi`** (PEP 503 HTML, PEP 691 JSON, `twine upload`, разбор `.whl`/`.tar.gz`, proxy с перезаписью ссылок).
+  - **`npm`** (обычные и `@scope/package`, packument JSON, `dist-tags`, `npm login`/`publish`/`unpublish`, search, proxy).
+  - **`docker` / `oci`** (единый Docker Registry v2 + OCI Distribution v1.1: Path-routing + динамические выделенные порты `OCIListenerManager`, встроенный `/v2/token` Bearer JWT, chunked uploads, cross-repo mount, Helm OCI и `referrers`, Docker Hub/GHCR proxy).
+- **Политики, планировщик и эксплуатация (Фаза 4):**
+  - **Content Selectors (CSEL)** с безопасной компиляцией в SQL и предпросмотром.
+  - **Routing Rules** (`ALLOW`/`BLOCK`, RE2) с принудительной проверкой в `HTTPBridge` (`403 Forbidden`).
+  - **Cleanup Policies** (возраст публикации, давность скачивания, regex, `retain_last_n`) + Preview и CSV Dry-Run.
+  - **Cron Scheduler** (`robfig/cron/v3` + `pg_try_advisory_lock`) с 10 встроенными задачами обслуживания и live-логами по SSE.
+  - **Custom SSL TrustStore** (горячая перезагрузка `RootCAs` и импорт с хоста), **Outbound HTTP Proxy**, **Email (SMTP)**, **Webhooks** (HMAC-SHA256), **Live Log Viewer** с динамическим `slog.LevelVar`, **Support ZIP** с авто-маскированием секретов `***REDACTED***`, **Read-Only Freeze**.
+- **Эксплуатационная документация и скрипты:**
+  - `docs/INSTALLATION.md`, `docs/PREPROD_TESTING_PLAN.md`, `docs/install-artifact-registry.sh` (установка, обновление, `clean --drop-db`, `reinstall`, `status`), `deploy/systemd/artifact-registry.service`.

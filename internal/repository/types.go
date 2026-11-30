@@ -11,8 +11,12 @@ import (
 )
 
 const (
-	TypeHosted = "hosted"
-	TypeProxy  = "proxy"
+	TypeHosted    = "hosted"
+	TypeProxy     = "proxy"
+	TypeMirroring = "mirroring"
+
+	MirrorSignUpstreamVerbatim = "upstream_verbatim"
+	MirrorSignReSign           = "re_sign"
 
 	WritePolicyAllow     = "ALLOW"
 	WritePolicyAllowOnce = "ALLOW_ONCE"
@@ -31,7 +35,7 @@ var (
 	ErrRepositoryExists     = errors.New("репозиторий с таким именем уже существует")
 	ErrInvalidRepoName      = errors.New("некорректное имя репозитория")
 	ErrUnsupportedFormat    = errors.New("неподдерживаемый формат репозитория")
-	ErrUnsupportedRepoType  = errors.New("поддерживаются только типы репозиториев hosted и proxy")
+	ErrUnsupportedRepoType  = errors.New("поддерживаются только типы репозиториев hosted, proxy и mirroring")
 	ErrRepositoryOffline    = errors.New("репозиторий отключён (offline)")
 	ErrWriteDenied          = errors.New("запись в данный репозиторий запрещена политикой")
 	ErrAssetAlreadyExists   = errors.New("артефакт уже существует (политика ALLOW_ONCE запрещает перезапись)")
@@ -91,15 +95,39 @@ type OCIConfig struct {
 	IndexType      string `json:"index_type,omitempty"` // "" | "REGISTRY" | "HUB"
 }
 
+// MirroringConfig задаёт настройки полного зеркалирования удалённого репозитория (RPM / APT).
+type MirroringConfig struct {
+	RemoteURL         string   `json:"remote_url"`
+	AuthType          string   `json:"auth_type,omitempty"`           // "" | "basic" | "bearer"
+	Username          string   `json:"username,omitempty"`
+	PasswordSecretID  string   `json:"password_secret_id,omitempty"`  // UUID в таблице secrets
+	HasPassword       bool     `json:"has_password,omitempty"`
+	SigningMode       string   `json:"signing_mode,omitempty"`        // "upstream_verbatim" | "re_sign"
+	Prune             bool     `json:"prune,omitempty"`               // удалять пакеты, исчезнувшие из upstream
+	Concurrency       int      `json:"concurrency,omitempty"`         // потоки загрузки (1..16, default 4)
+	MaxBandwidthMBps  int      `json:"max_bandwidth_mbps,omitempty"`  // лимит скорости МБ/с (0 = без лимита)
+	ContinueOnError   bool     `json:"continue_on_error,omitempty"`   // пропускать единичные битые файлы
+	VerifyUpstreamGPG bool     `json:"verify_upstream_gpg,omitempty"` // проверять GPG-подпись upstream
+	UpstreamGPGKey    string   `json:"upstream_gpg_key,omitempty"`    // публичный GPG-ключ upstream (ASCII-armored)
+	Architectures     []string `json:"architectures,omitempty"`       // фильтр архитектур (x86_64, noarch, amd64, all...)
+	Components        []string `json:"components,omitempty"`          // APT компоненты (main, contrib, non-free...)
+	ExcludeDebugInfo  bool     `json:"exclude_debuginfo,omitempty"`   // исключить *-debuginfo*, *-dbgsym*
+	ExcludeSource     bool     `json:"exclude_source,omitempty"`      // исключить *.src.rpm / source
+	IncludeRegex      string   `json:"include_regex,omitempty"`       // опциональный RE2 фильтр включения
+	ExcludeRegex      string   `json:"exclude_regex,omitempty"`       // опциональный RE2 фильтр исключения
+	KeepLastNVersions int      `json:"keep_last_n_versions,omitempty"` // 0 = все; >0 = N последних версий пакета
+}
+
 // RepositoryConfig хранится в столбце repositories.config (JSONB).
 type RepositoryConfig struct {
-	WritePolicy                 string       `json:"write_policy,omitempty"`
-	StrictContentTypeValidation bool         `json:"strict_content_type_validation,omitempty"`
-	Raw                         *RawConfig   `json:"raw,omitempty"`
-	Proxy                       *ProxyConfig `json:"proxy,omitempty"`
-	APT                         *APTConfig   `json:"apt,omitempty"`
-	RPM                         *RPMConfig   `json:"rpm,omitempty"`
-	OCI                         *OCIConfig   `json:"oci,omitempty"`
+	WritePolicy                 string           `json:"write_policy,omitempty"`
+	StrictContentTypeValidation bool             `json:"strict_content_type_validation,omitempty"`
+	Raw                         *RawConfig       `json:"raw,omitempty"`
+	Proxy                       *ProxyConfig     `json:"proxy,omitempty"`
+	Mirroring                   *MirroringConfig `json:"mirroring,omitempty"`
+	APT                         *APTConfig       `json:"apt,omitempty"`
+	RPM                         *RPMConfig       `json:"rpm,omitempty"`
+	OCI                         *OCIConfig       `json:"oci,omitempty"`
 }
 
 // ProxyStatus отражает текущее runtime-состояние Auto-Block для proxy-репозитория.
@@ -136,21 +164,23 @@ type CreateRepositoryRequest struct {
 	Online        *bool            `json:"online,omitempty"`
 	BlobStoreName string           `json:"blob_store_name,omitempty"`
 	RoutingRuleID *uuid.UUID       `json:"routing_rule_id,omitempty"`
-	Config        RepositoryConfig `json:"config,omitempty"`
-	ProxyPassword string           `json:"proxy_password,omitempty"`
-	GPGPrivateKey string           `json:"gpg_private_key,omitempty"`
-	GPGPassphrase string           `json:"gpg_passphrase,omitempty"`
+	Config         RepositoryConfig `json:"config,omitempty"`
+	ProxyPassword  string           `json:"proxy_password,omitempty"`
+	MirrorPassword string           `json:"mirror_password,omitempty"`
+	GPGPrivateKey  string           `json:"gpg_private_key,omitempty"`
+	GPGPassphrase  string           `json:"gpg_passphrase,omitempty"`
 }
 
 // UpdateRepositoryRequest — обновление настроек существующего репозитория.
 type UpdateRepositoryRequest struct {
-	Online        *bool            `json:"online,omitempty"`
-	RoutingRuleID *uuid.UUID       `json:"routing_rule_id,omitempty"`
-	ClearRouting  bool             `json:"clear_routing_rule,omitempty"`
-	Config        RepositoryConfig `json:"config,omitempty"`
-	ProxyPassword *string          `json:"proxy_password,omitempty"`
-	GPGPrivateKey *string          `json:"gpg_private_key,omitempty"`
-	GPGPassphrase string           `json:"gpg_passphrase,omitempty"`
+	Online         *bool            `json:"online,omitempty"`
+	RoutingRuleID  *uuid.UUID       `json:"routing_rule_id,omitempty"`
+	ClearRouting   bool             `json:"clear_routing_rule,omitempty"`
+	Config         RepositoryConfig `json:"config,omitempty"`
+	ProxyPassword  *string          `json:"proxy_password,omitempty"`
+	MirrorPassword *string          `json:"mirror_password,omitempty"`
+	GPGPrivateKey  *string          `json:"gpg_private_key,omitempty"`
+	GPGPassphrase  string           `json:"gpg_passphrase,omitempty"`
 }
 
 // ComponentCoord задаёт координаты компонента при сохранении ассета.

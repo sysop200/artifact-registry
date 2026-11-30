@@ -66,7 +66,7 @@ func (p *Plugin) Info() repository.FormatInfo {
 	return repository.FormatInfo{
 		Name:          FormatName,
 		DisplayName:   "RPM / YUM / DNF",
-		SupportedType: []string{repository.TypeHosted, repository.TypeProxy},
+		SupportedType: []string{repository.TypeHosted, repository.TypeProxy, repository.TypeMirroring},
 		SupportsGPG:   true,
 	}
 }
@@ -75,8 +75,12 @@ func (p *Plugin) ValidateConfig(repoType string, cfg *repository.RepositoryConfi
 	if cfg.RPM == nil {
 		cfg.RPM = &repository.RPMConfig{
 			RepodataDepth: 0,
-			GPGSign:       repoType == repository.TypeHosted,
+			GPGSign: repoType == repository.TypeHosted ||
+				(repoType == repository.TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == repository.MirrorSignReSign),
 		}
+	}
+	if repoType == repository.TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == repository.MirrorSignReSign {
+		cfg.RPM.GPGSign = true
 	}
 	if cfg.RPM.RepodataDepth < 0 || cfg.RPM.RepodataDepth > 5 {
 		return fmt.Errorf("%w: repodata_depth должен быть от 0 до 5", repository.ErrInvalidConfiguration)
@@ -114,7 +118,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 		}
 
 		ab, err := rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)
-		if err != nil && isRPMMetadataPath(assetPath) {
+		if err != nil && isRPMMetadataPath(assetPath) && repo.Type == repository.TypeHosted {
 			if rbErr := p.RebuildIndex(r.Context(), repo, rt); rbErr == nil {
 				ab, err = rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)
 			}
@@ -126,6 +130,10 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 		repository.ServeAsset(w, r, rt, ab, repository.ServeOptions{})
 
 	case http.MethodPut:
+		if repo.Type == repository.TypeMirroring {
+			http.Error(w, "запись запрещена: mirroring-репозиторий обновляется только синхронизацией", http.StatusForbidden)
+			return
+		}
 		if repo.Type != repository.TypeHosted {
 			http.Error(w, "PUT не поддерживается для proxy-репозитория", http.StatusMethodNotAllowed)
 			return
@@ -298,7 +306,9 @@ func (p *Plugin) OnAssetDeleted(ctx context.Context, repo *repository.Repository
 
 // RebuildIndex пересобирает repodata/{primary,filelists,other}.xml.gz, repomd.xml и repomd.xml.asc.
 func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, rt *repository.PluginRuntime) error {
-	if repo.Type != repository.TypeHosted {
+	canRebuild := repo.Type == repository.TypeHosted ||
+		(repo.Type == repository.TypeMirroring && repo.Config.Mirroring != nil && repo.Config.Mirroring.SigningMode == repository.MirrorSignReSign)
+	if !canRebuild {
 		return nil
 	}
 	mu := p.lockRepo(repo.ID)
@@ -607,7 +617,10 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 	base := strings.TrimRight(baseURL, "/")
 	repoURL := fmt.Sprintf("%s/repository/%s", base, repo.Name)
 	gpgLine := "gpgcheck=0"
-	if repo.Type == repository.TypeHosted && repo.Config.RPM != nil && repo.Config.RPM.GPGSign {
+	hasLocalGPG := (repo.Type == repository.TypeHosted ||
+		(repo.Type == repository.TypeMirroring && repo.Config.Mirroring != nil && repo.Config.Mirroring.SigningMode == repository.MirrorSignReSign)) &&
+		repo.Config.RPM != nil && repo.Config.RPM.GPGSign
+	if hasLocalGPG {
 		gpgLine = fmt.Sprintf("repo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s/api/v1/repositories/%s/gpg-key", base, repo.Name)
 	}
 

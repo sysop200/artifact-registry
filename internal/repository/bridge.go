@@ -125,6 +125,10 @@ func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isWrite := r.Method == http.MethodPut || r.Method == http.MethodPost || r.Method == http.MethodPatch || r.Method == http.MethodDelete
+	if isWrite && repo.Type == TypeMirroring {
+		http.Error(w, "mirroring repository is read-only for clients", http.StatusForbidden)
+		return
+	}
 	if isWrite && h.db.Freeze.IsFrozen() {
 		http.Error(w, "system is in read-only (frozen) mode", http.StatusServiceUnavailable)
 		return

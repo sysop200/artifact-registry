@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/url"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -143,6 +144,9 @@ func (m *Manager) scanRepo(s rowScanner) (*Repository, error) {
 	if r.Config.Proxy != nil && r.Config.Proxy.PasswordSecretID != "" {
 		r.Config.Proxy.HasPassword = true
 	}
+	if r.Config.Mirroring != nil && r.Config.Mirroring.PasswordSecretID != "" {
+		r.Config.Mirroring.HasPassword = true
+	}
 	r.URL = m.repoURL(r.Name)
 	return &r, nil
 }
@@ -221,6 +225,7 @@ func normalizeBaseConfig(repoType string, cfg *RepositoryConfig) error {
 			return fmt.Errorf("%w: неизвестная политика записи %q", ErrInvalidConfiguration, cfg.WritePolicy)
 		}
 		cfg.Proxy = nil
+		cfg.Mirroring = nil
 	case TypeProxy:
 		if cfg.Proxy == nil || strings.TrimSpace(cfg.Proxy.RemoteURL) == "" {
 			return fmt.Errorf("%w: для proxy-репозитория обязателен remote_url", ErrInvalidConfiguration)
@@ -239,6 +244,54 @@ func normalizeBaseConfig(repoType string, cfg *RepositoryConfig) error {
 		if cfg.Proxy.NegativeCacheTTLMinutes <= 0 {
 			cfg.Proxy.NegativeCacheTTLMinutes = 1440
 		}
+		cfg.Mirroring = nil
+	case TypeMirroring:
+		if cfg.Mirroring == nil || strings.TrimSpace(cfg.Mirroring.RemoteURL) == "" {
+			return fmt.Errorf("%w: для mirroring-репозитория обязателен remote_url", ErrInvalidConfiguration)
+		}
+		u, err := url.Parse(strings.TrimSpace(cfg.Mirroring.RemoteURL))
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return fmt.Errorf("%w: некорректный remote_url %q (ожидается http:// или https://)", ErrInvalidConfiguration, cfg.Mirroring.RemoteURL)
+		}
+		cfg.Mirroring.RemoteURL = strings.TrimRight(strings.TrimSpace(cfg.Mirroring.RemoteURL), "/")
+		if cfg.Mirroring.SigningMode == "" {
+			cfg.Mirroring.SigningMode = MirrorSignReSign
+		}
+		if cfg.Mirroring.SigningMode != MirrorSignUpstreamVerbatim && cfg.Mirroring.SigningMode != MirrorSignReSign {
+			return fmt.Errorf("%w: неизвестный signing_mode %q (ожидается upstream_verbatim или re_sign)", ErrInvalidConfiguration, cfg.Mirroring.SigningMode)
+		}
+		if cfg.Mirroring.Concurrency <= 0 {
+			cfg.Mirroring.Concurrency = 4
+		}
+		if cfg.Mirroring.Concurrency > 16 {
+			cfg.Mirroring.Concurrency = 16
+		}
+		if cfg.Mirroring.MaxBandwidthMBps < 0 {
+			cfg.Mirroring.MaxBandwidthMBps = 0
+		}
+		if cfg.Mirroring.KeepLastNVersions < 0 {
+			cfg.Mirroring.KeepLastNVersions = 0
+		}
+		if inc := strings.TrimSpace(cfg.Mirroring.IncludeRegex); inc != "" {
+			if _, err := regexp.Compile(inc); err != nil {
+				return fmt.Errorf("%w: некорректный include_regex: %v", ErrInvalidConfiguration, err)
+			}
+		}
+		if exc := strings.TrimSpace(cfg.Mirroring.ExcludeRegex); exc != "" {
+			if _, err := regexp.Compile(exc); err != nil {
+				return fmt.Errorf("%w: некорректный exclude_regex: %v", ErrInvalidConfiguration, err)
+			}
+		}
+		if cfg.Mirroring.SigningMode == MirrorSignUpstreamVerbatim {
+			if cfg.Mirroring.ExcludeDebugInfo || cfg.Mirroring.ExcludeSource ||
+				strings.TrimSpace(cfg.Mirroring.IncludeRegex) != "" ||
+				strings.TrimSpace(cfg.Mirroring.ExcludeRegex) != "" ||
+				cfg.Mirroring.KeepLastNVersions > 0 {
+				return fmt.Errorf("%w: фильтрация отдельных пакетов (exclude_debuginfo/exclude_source/regex/keep_last_n) несовместима с режимом upstream_verbatim — переключитесь в режим re_sign", ErrInvalidConfiguration)
+			}
+		}
+		cfg.Proxy = nil
+		cfg.WritePolicy = WritePolicyReadOnly
 	default:
 		return ErrUnsupportedRepoType
 	}
@@ -257,7 +310,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 		req.BlobStoreName = "default"
 	}
 
-	if req.Type != TypeHosted && req.Type != TypeProxy {
+	if req.Type != TypeHosted && req.Type != TypeProxy && req.Type != TypeMirroring {
 		return nil, ErrUnsupportedRepoType
 	}
 	if err := validateRepoName(req.Format, req.Name); err != nil {
@@ -266,6 +319,16 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 	plugin, ok := m.registry.Get(req.Format)
 	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrUnsupportedFormat, req.Format)
+	}
+	typeSupported := false
+	for _, st := range plugin.Info().SupportedType {
+		if st == req.Type {
+			typeSupported = true
+			break
+		}
+	}
+	if !typeSupported {
+		return nil, fmt.Errorf("%w: формат %s не поддерживает тип %s", ErrUnsupportedRepoType, req.Format, req.Type)
 	}
 	bs, err := m.blobMgr.Get(req.BlobStoreName)
 	if err != nil {
@@ -280,7 +343,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 		return nil, err
 	}
 
-	// Шифруем пароль proxy-upstream (если передан)
+	// Шифруем пароль upstream (proxy или mirroring)
 	if req.Type == TypeProxy && req.ProxyPassword != "" {
 		secID, err := m.sec.StoreSecret(ctx, "proxy-password:"+req.Name, []byte(req.ProxyPassword))
 		if err != nil {
@@ -288,6 +351,18 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 		}
 		cfg.Proxy.PasswordSecretID = secID.String()
 		cfg.Proxy.HasPassword = true
+	}
+	mirrorPass := req.MirrorPassword
+	if mirrorPass == "" {
+		mirrorPass = req.ProxyPassword
+	}
+	if req.Type == TypeMirroring && mirrorPass != "" {
+		secID, err := m.sec.StoreSecret(ctx, "mirror-password:"+req.Name, []byte(mirrorPass))
+		if err != nil {
+			return nil, fmt.Errorf("store mirror password: %w", err)
+		}
+		cfg.Mirroring.PasswordSecretID = secID.String()
+		cfg.Mirroring.HasPassword = true
 	}
 
 	// Настройка / автогенерация GPG-ключа для hosted APT и RPM
@@ -324,6 +399,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 	if repo.Config.Proxy != nil && repo.Config.Proxy.PasswordSecretID != "" {
 		repo.Config.Proxy.HasPassword = true
 	}
+	if repo.Config.Mirroring != nil && repo.Config.Mirroring.PasswordSecretID != "" {
+		repo.Config.Mirroring.HasPassword = true
+	}
 	repo.URL = m.repoURL(repo.Name)
 
 	m.mu.Lock()
@@ -341,7 +419,9 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 }
 
 func (m *Manager) provisionGPGKey(ctx context.Context, repoName, format, repoType string, cfg *RepositoryConfig, customPriv, passphrase string) error {
-	if repoType != TypeHosted {
+	needsGPG := repoType == TypeHosted ||
+		(repoType == TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == MirrorSignReSign)
+	if !needsGPG {
 		return nil
 	}
 	switch format {
@@ -427,6 +507,11 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 			cfg.Proxy.PasswordSecretID = existing.Config.Proxy.PasswordSecretID
 		}
 	}
+	if existing.Type == TypeMirroring && existing.Config.Mirroring != nil && cfg.Mirroring != nil {
+		if cfg.Mirroring.PasswordSecretID == "" {
+			cfg.Mirroring.PasswordSecretID = existing.Config.Mirroring.PasswordSecretID
+		}
+	}
 	if existing.Format == "apt" && existing.Config.APT != nil {
 		if cfg.APT == nil {
 			cfg.APT = existing.Config.APT
@@ -467,12 +552,36 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 		}
 		cfg.Proxy.HasPassword = true
 	}
+	var mirrorPassPtr *string
+	if req.MirrorPassword != nil && *req.MirrorPassword != "" {
+		mirrorPassPtr = req.MirrorPassword
+	} else if req.ProxyPassword != nil && *req.ProxyPassword != "" {
+		mirrorPassPtr = req.ProxyPassword
+	}
+	if existing.Type == TypeMirroring && mirrorPassPtr != nil {
+		if cfg.Mirroring.PasswordSecretID != "" {
+			if sid, parseErr := uuid.Parse(cfg.Mirroring.PasswordSecretID); parseErr == nil {
+				_ = m.sec.UpdateSecret(ctx, sid, []byte(*mirrorPassPtr))
+			}
+		} else {
+			sid, err := m.sec.StoreSecret(ctx, "mirror-password:"+existing.Name, []byte(*mirrorPassPtr))
+			if err != nil {
+				return nil, err
+			}
+			cfg.Mirroring.PasswordSecretID = sid.String()
+		}
+		cfg.Mirroring.HasPassword = true
+	}
 
 	if req.GPGPrivateKey != nil && strings.TrimSpace(*req.GPGPrivateKey) != "" {
 		if err := m.provisionGPGKey(ctx, existing.Name, existing.Format, existing.Type, &cfg, *req.GPGPrivateKey, req.GPGPassphrase); err != nil {
 			return nil, err
 		}
-	} else if existing.Format == "rpm" && existing.Type == TypeHosted && cfg.RPM != nil && cfg.RPM.GPGSign && cfg.RPM.GPGKeySecretID == "" {
+	} else if existing.Format == "rpm" && (existing.Type == TypeHosted || (existing.Type == TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == MirrorSignReSign)) && cfg.RPM != nil && cfg.RPM.GPGSign && cfg.RPM.GPGKeySecretID == "" {
+		if err := m.provisionGPGKey(ctx, existing.Name, existing.Format, existing.Type, &cfg, "", ""); err != nil {
+			return nil, err
+		}
+	} else if existing.Format == "apt" && existing.Type == TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == MirrorSignReSign && (cfg.APT == nil || cfg.APT.GPGKeySecretID == "") {
 		if err := m.provisionGPGKey(ctx, existing.Name, existing.Format, existing.Type, &cfg, "", ""); err != nil {
 			return nil, err
 		}
@@ -508,6 +617,9 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 	_ = json.Unmarshal(outCfg, &updated.Config)
 	if updated.Config.Proxy != nil && updated.Config.Proxy.PasswordSecretID != "" {
 		updated.Config.Proxy.HasPassword = true
+	}
+	if updated.Config.Mirroring != nil && updated.Config.Mirroring.PasswordSecretID != "" {
+		updated.Config.Mirroring.HasPassword = true
 	}
 	updated.URL = m.repoURL(updated.Name)
 
@@ -576,6 +688,12 @@ func (m *Manager) Delete(ctx context.Context, name string) error {
 		func() string {
 			if existing.Config.Proxy != nil {
 				return existing.Config.Proxy.PasswordSecretID
+			}
+			return ""
+		}(),
+		func() string {
+			if existing.Config.Mirroring != nil {
+				return existing.Config.Mirroring.PasswordSecretID
 			}
 			return ""
 		}(),
@@ -704,6 +822,22 @@ func (m *Manager) GetProxyPassword(ctx context.Context, repo *Repository) (strin
 		return "", nil
 	}
 	sid, err := uuid.Parse(repo.Config.Proxy.PasswordSecretID)
+	if err != nil {
+		return "", nil
+	}
+	plain, err := m.sec.GetSecret(ctx, sid)
+	if err != nil {
+		return "", err
+	}
+	return string(plain), nil
+}
+
+// GetMirrorPassword возвращает расшифрованный пароль upstream для mirroring-репозитория.
+func (m *Manager) GetMirrorPassword(ctx context.Context, repo *Repository) (string, error) {
+	if repo.Config.Mirroring == nil || repo.Config.Mirroring.PasswordSecretID == "" {
+		return "", nil
+	}
+	sid, err := uuid.Parse(repo.Config.Mirroring.PasswordSecretID)
 	if err != nil {
 		return "", nil
 	}

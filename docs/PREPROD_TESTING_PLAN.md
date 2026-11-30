@@ -1,6 +1,6 @@
-# План тестирования Artifact Registry v1.0.0 в препрод-среде на реальных репозиториях
+# План тестирования Artifact Registry v1.1.0 в препрод-среде на реальных репозиториях
 
-Настоящий документ содержит пошаговый план приёмочного тестирования собранного бинарника **Artifact Registry v1.0.0** в препрод-среде (pre-production) с использованием реальных пакетных менеджеров (`curl`, `apt-get`, `dnf`/`yum`, `pip`, `twine`, `npm`, `docker`/`podman`, `helm`) и реальных внешних upstream-репозиториев.
+Настоящий документ содержит пошаговый план приёмочного тестирования собранного бинарника **Artifact Registry v1.1.0** в препрод-среде (pre-production) с использованием реальных пакетных менеджеров (`curl`, `apt-get`, `dnf`/`yum`, `pip`, `twine`, `npm`, `docker`/`podman`, `helm`) и реальных внешних upstream-репозиториев.
 
 ---
 
@@ -33,11 +33,12 @@ export AR_DEV_PASS="CiDeployerPass123!"
 | ID | Тест-кейс | Команда / Действие | Ожидаемый результат |
 |---|---|---|---|
 | **S-01** | Liveness / Readiness / Metrics | `curl -fsS $AR_URL/healthz && curl -fsS $AR_URL/readyz && curl -fsS $AR_URL/metrics \| head -n 5` | `200 OK`, `{"status":"ok"}`, `{"status":"ready"}`, метрики Prometheus |
-| **S-02** | OpenAPI 3.1 спецификация и Web UI | Открыть `$AR_URL/` и `$AR_URL/api/docs` в браузере | Открывается SPA (сине-бежевая тема, RU), `/api/docs` отображает схему `1.0.0` |
+| **S-02** | OpenAPI 3.1 спецификация и Web UI | Открыть `$AR_URL/` и `$AR_URL/api/docs` в браузере | Открывается SPA (сине-бежевая тема, RU), `/api/docs` отображает схему `1.1.0` |
 | **S-03** | Принудительная смена пароля `admin` | Войти с паролем из `admin.password`, сменить пароль | После смены `admin.password` удалён с диска, вход работает только с новым паролем |
-| **S-04** | RBAC: пользователь и User Token | В Web UI → *Безопасность*: создать роль `ci-role` (права на нужные репо), пользователя `ci-deployer`, выпустить **User Token** (`nameCode:passCode`) | Токен работает для Basic/Bearer аутентификации в CLI, пользователь без прав получает `403 Forbidden` |
-| **S-05** | Анонимный доступ выключен по умолчанию | `curl -i $AR_URL/api/v1/repositories` без заголовков | `401 Unauthorized` |
+| **S-04** | RBAC: роли, описания привилегий, User Token | В Web UI → *Безопасность*: проверить таблицы «Привилегия / Назначение» и «Роль / Назначение» со скроллингом; создать роль `ci-role`, пользователя `ci-deployer`, выпустить **User Token** (`nameCode:passCode`) | Токен работает для Basic/Bearer аутентификации в CLI, пользователь без прав получает `403 Forbidden` |
+| **S-05** | Строгий анонимный доступ (RBAC) | 1) По умолчанию: `curl -i $AR_URL/api/v1/repositories` без заголовков → `401`. 2) Включить анонимный доступ, выдать роли `anonymous` только `read/browse` на 1 выбранный репозиторий | Гость видит **только** явно разрешённый репозиторий (без `wildcard`), не имеет доступа к админ-разделам, SSE и GPG-ключам чужих репо (`403`) |
 | **S-06** | BlobStore | Web UI → *Хранилища (BlobStores)*: проверить `default`, создать доп. `preprod-blobs` | Оба BlobStore активны, отображают счётчик блобов и объём |
+| **S-07** | Редактирование репозитория и инструкции ОС | Web UI → *Репозитории*: отредактировать существующий репозиторий (описание, `write_policy`, `online`); в *Обзор* кликнуть на любой репозиторий | Изменения сохраняются без пересоздания; в *Обзор* сразу отображается готовая инструкция подключения (`apt`, `dnf`, `pip`, `npm`, `docker`, `curl`) |
 
 ---
 
@@ -315,6 +316,41 @@ export AR_DEV_PASS="CiDeployerPass123!"
 
 ---
 
+### 3.7. Зеркалирование (`type: mirroring`) для `rpm` и `apt` (новое в v1.1.0)
+
+**Создание репозиториев (Web UI → *Репозитории* → тип `mirroring`):**
+- `rpm-mirror-resign` (`format: rpm`, `type: mirroring`, `signing_mode: re_sign`, `prune: false`, `architectures: ["x86_64", "noarch"]`, `exclude_debuginfo: true`, `keep_last_n_versions: 2`)
+- `rpm-mirror-verbatim` (`format: rpm`, `type: mirroring`, `signing_mode: upstream_verbatim`, `prune: false`)
+- `apt-mirror-resign` (`format: apt`, `type: mirroring`, `signing_mode: re_sign`, `prune: true`, `distribution: bookworm`, `components: ["main"]`, `architectures: ["amd64"]`)
+
+**Проверки:**
+1. **Предпросмотр объёма (`Dry-Run`) до скачивания:**
+   ```bash
+   curl -fsS -X POST -u "$AR_ADMIN_USER:$AR_ADMIN_PASS" \
+     "$AR_URL/api/v1/repositories/rpm-mirror-resign/mirror/dry-run" | jq .
+   ```
+   Ожидается: JSON с полями `total_packages`, `filtered_packages`, `to_download_count`, `to_download_bytes`, `skipped_count`, `to_prune_count`, `free_disk_bytes`, `sufficient_disk`.
+2. **Запуск синхронизации, живой прогресс (SSE) и режим `re_sign`:**
+   - В Web UI откройте карточку `rpm-mirror-resign` и нажмите **Синхронизировать** (или `POST /api/v1/repositories/rpm-mirror-resign/mirror/sync`).
+   - Проконтролируйте live progress-bar (скачано / пропущено / ошибок / объём) и появление записи в истории (`GET .../mirror/runs`) со статусом `success`.
+   - Проверьте, что сгенерирован локальный `repodata/repomd.xml` и подпись `repodata/repomd.xml.asc`, а `dnf makecache` с локальным ключом `/api/v1/repositories/rpm-mirror-resign/gpg-key` проходит успешно.
+3. **Инкрементальная повторная синхронизация и защита `prune`:**
+   - Повторно запустите синхронизацию — все уже скачанные пакеты пропускаются (`packages_skipped > 0`, `packages_downloaded == 0`).
+   - При `prune: false` пакеты, удалённые на upstream, сохраняются в локальном зеркале; при `prune: true` (например, в `apt-mirror-resign`) они удаляются **только** при завершении синхронизации с `0` ошибок.
+4. **Режим `upstream_verbatim` (1-в-1):**
+   - Выполните синхронизацию `rpm-mirror-verbatim` — локальный `repodata/repomd.xml` и его `repomd.xml.asc` побайтово совпадают с upstream и валидируются исходным ключом вендора.
+5. **Строгий Read-Only для клиентской записи:**
+   ```bash
+   curl -i -u "$AR_ADMIN_USER:$AR_ADMIN_PASS" -T /tmp/sample.txt \
+     "$AR_URL/repository/rpm-mirror-resign/forbidden.rpm"
+   # Ожидается: HTTP 403 Forbidden
+   ```
+6. **Остановка синхронизации и Cron-задача:**
+   - Проверьте прерывание долгой синхронизации кнопкой **Остановить** (`POST .../mirror/stop` → статус `cancelled`).
+   - В *Задачи (Cron)* убедитесь, что доступна и выполняется задача `repository.mirror-sync`.
+
+---
+
 ## 4. Этап 3 — Поиск, политики, планировщик и эксплуатационные функции
 
 | ID | Подсистема | Сценарий проверки | Ожидаемый результат |
@@ -323,12 +359,12 @@ export AR_DEV_PASS="CiDeployerPass123!"
 | **O-02** | **Routing Rules** | Создать правило `BLOCK` с regex `^/forbidden/.*` и привязать к `raw-hosted`. Выполнить `GET/PUT` в `/repository/raw-hosted/forbidden/test.txt` | HTTP `403 Forbidden`, остальные пути доступны |
 | **O-03** | **Content Selectors (CSEL)** | Создать селектор `format == "raw" and path =^ "/releases/"`, нажать **Предпросмотр (Preview)** | Возвращаются только ассеты из `/releases/` в `raw`-репозиториях |
 | **O-04** | **Cleanup Policies + CSV Dry-Run** | Создать политику для `raw-hosted` (например, `asset_regex: .*sample\.txt`, `retain_last_n: 0`), выполнить **Preview**, скачать **CSV Dry-Run**, затем привязать к репозиторию и запустить задачу `repository.cleanup` | Preview и CSV показывают точный список кандидатов; после `repository.cleanup` ассеты удалены |
-| **O-05** | **Cron Scheduler (10 задач)** | Поочерёдно вручную запустить ключевые задачи: `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `oci.gc-unreferenced-blobs`, `blobstore.recalculate`, `blobstore.compact` | Все задачи завершаются со статусом `SUCCESS`, в истории отображаются логи, в реальном времени приходят SSE-уведомления |
+| **O-05** | **Cron Scheduler (11 задач)** | Поочерёдно вручную запустить ключевые задачи: `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `repository.mirror-sync`, `oci.gc-unreferenced-blobs`, `blobstore.recalculate`, `blobstore.compact` | Все задачи завершаются со статусом `SUCCESS`, в истории отображаются логи, в реальном времени приходят SSE-уведомления |
 | **O-06** | **SSL TrustStore** | Импортировать корпоративный CA (PEM или через *Импорт с хоста `host:443`*), затем протестировать проксирование на HTTPS-репозиторий с этим CA | Hot-reload без рестарта сервера, SSL-верификация проходит успешно |
 | **O-07** | **Outbound HTTP Proxy** | Настроить корпоративный HTTP-прокси и `NonProxyHosts` в Web UI → *HTTP-прокси* | Запросы к внешним upstream идут через прокси, локальные хосты — напрямую |
 | **O-08** | **Email (SMTP)** | Задать параметры SMTP в Web UI → *Email (SMTP)* и нажать «Отправить тестовое письмо» | Письмо доставлено, пароль в БД зашифрован (AES-256-GCM) |
 | **O-09** | **Webhooks (HMAC-SHA256)** | Настроить webhook на тестовый приёмник (например, `webhook.site` / локальный эхо-сервер) с секретом. Загрузить файл в `raw-hosted` | Приёмник получает `POST` с событием `asset.created` и валидной подписью `X-ArtifactRegistry-Signature-256` |
-| **O-10** | **Audit Log** | Web UI → *Журнал аудита*: отфильтровать по пользователю `admin`, действию `create` / `login` | Зафиксированы все административные действия с IP, временем и результатом |
+| **O-10** | **Audit Log (с IP клиента)** | Web UI → *Журнал аудита*: проверить столбцы `Дата / Время`, `Пользователь`, `IP`, `Действие`, `Объект`, `Статус`; отфильтровать по `admin` и действию `create` / `login` | Зафиксированы все административные действия с реальным IP-адресом клиента (`X-Forwarded-For` / `X-Real-IP` / `RemoteAddr`), временем и статусом |
 | **O-11** | **Live Logs & динамический `slog`** | Web UI → *Поддержка и логи*: переключить уровень логирования `info` → `debug` → `info` | В потоке Live Logs немедленно появляются `DEBUG`-записи без перезапуска сервиса |
 | **O-12** | **Support ZIP** | Скачать Support ZIP, распаковать и проверить содержимое | Архив содержит `config.json` (все секреты и DSN-пароли заменены на `***REDACTED***`), `sysinfo.json`, `goroutines.txt`, `blobstores.json`, `repositories.json`, `recent.log` |
 
@@ -355,10 +391,11 @@ export AR_DEV_PASS="CiDeployerPass123!"
 ## 6. Критерии приёмки (Go / No-Go для выката в Production)
 
 Выход в production разрешён (**GO**), если выполнены все условия:
-- [ ] Пройдены 100% Smoke и Security тестов (**S-01 – S-06**).
+- [ ] Пройдены 100% Smoke и Security тестов (**S-01 – S-07**), включая строгий гранулярный анонимный доступ и редактирование репозиториев.
 - [ ] Подтверждена работа всех 6 форматов (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`) в режимах `hosted` и `proxy` с реальными клиентами и реальными upstream-репозиториями.
+- [ ] Подтверждена работа Mirroring (`rpm` и `apt`) в режимах `re_sign` и `upstream_verbatim`, `Dry-Run`, переключателя `prune`, строгого `PUT 403` и Cron-задачи `repository.mirror-sync`.
 - [ ] Подписи GPG для `apt` и `rpm` проходят проверку стандартными утилитами `apt-get` и `dnf`.
 - [ ] Docker/Podman `push/pull` и Helm OCI работают без буферизационных ошибок и таймаутов через Reverse Proxy.
-- [ ] Пройдены эксплуатационные тесты (**O-01 – O-12**), включая маскирование секретов в Support ZIP.
+- [ ] Пройдены эксплуатационные тесты (**O-01 – O-12**), включая фиксацию клиентского IP в *Журнале аудита* и маскирование секретов в Support ZIP.
 - [ ] Выполнено и проверено резервное копирование + восстановление тестового дампа БД и BlobStore.
 - [ ] При нагрузочном тестировании `5xx == 0%`, перезапуск `systemd` занимает < 5 секунд без потери данных.

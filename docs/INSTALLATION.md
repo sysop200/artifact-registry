@@ -1,6 +1,6 @@
-# Инструкция по инсталляции Artifact Registry v1.0.0
+# Инструкция по инсталляции Artifact Registry v1.1.0
 
-Настоящее руководство описывает полную процедуру сборки, развёртывания, настройки и ввода в эксплуатацию **Artifact Registry v1.0.0** на Linux-серверах (production / pre-production).
+Настоящее руководство описывает полную процедуру сборки, развёртывания, настройки и ввода в эксплуатацию **Artifact Registry v1.1.0** на Linux-серверах (production / pre-production).
 
 > **Быстрая автоматическая установка и полная очистка:**
 > Рядом с этой инструкцией находится готовый скрипт автоматизации [`docs/install-artifact-registry.sh`](./install-artifact-registry.sh), поддерживающий команды `install`, `upgrade`, `clean` (включая `--drop-db` для полной очистки БД), `reinstall` и `status`:
@@ -79,7 +79,7 @@ make build-backend
 
 # 3. Проверка версии бинарника
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.0.0
+# Ожидаемый вывод: artifact-registry 1.1.0
 ```
 
 > Также можно выполнить оба шага одной командой `make build`. Готовый бинарник располагается в `./bin/artifact-registry` (~21 МБ, не требует внешних библиотек и runtime-зависимостей на целевом сервере).
@@ -167,7 +167,7 @@ security:
 outbound:
   timeout: "60s"
   dial_timeout: "15s"
-  user_agent: "Artifact-Registry/1.0.0"
+  user_agent: "Artifact-Registry/1.1.0"
   # Anti-SSRF: 169.254.169.254 заблокирован всегда.
   # Укажите корпоративные подсети, если проксируете внутренние upstream-репозитории:
   allow_private_cidrs: []
@@ -194,7 +194,7 @@ logging:
 
 ### 4.3. Применение миграций БД
 
-Миграции PostgreSQL (таблицы `00001_core_storage` … `00004_operations`) применяются автоматически при старте `serve`, но перед первым запуском рекомендуется выполнить их явно:
+Миграции PostgreSQL (таблицы `00001_core_storage` … `00005_mirroring`) применяются автоматически при старте `serve`, но перед первым запуском рекомендуется выполнить их явно:
 
 ```bash
 sudo -u artifact-registry /usr/local/bin/artifact-registry migrate -c /etc/artifact-registry/config.yaml

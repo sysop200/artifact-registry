@@ -156,11 +156,78 @@ export interface OCIConfig {
   index_type?: string;
 }
 
+export interface MirroringConfig {
+  remote_url: string;
+  auth_type?: string;
+  username?: string;
+  has_password?: boolean;
+  signing_mode?: 'upstream_verbatim' | 're_sign';
+  prune?: boolean;
+  concurrency?: number;
+  max_bandwidth_mbps?: number;
+  continue_on_error?: boolean;
+  verify_upstream_gpg?: boolean;
+  upstream_gpg_key?: string;
+  architectures?: string[];
+  components?: string[];
+  exclude_debuginfo?: boolean;
+  exclude_source?: boolean;
+  include_regex?: string;
+  exclude_regex?: string;
+  keep_last_n_versions?: number;
+}
+
+export interface MirrorDryRunResult {
+  repository_name: string;
+  format: string;
+  signing_mode: string;
+  remote_url: string;
+  total_upstream_packages: number;
+  filtered_out: number;
+  matching_packages: number;
+  to_download_count: number;
+  already_cached_count: number;
+  to_prune_count: number;
+  to_download_bytes: number;
+  available_bytes: number;
+  enough_space: boolean;
+  warning?: string;
+  sample_to_download?: string[];
+}
+
+export interface MirrorSyncRun {
+  id: string;
+  repository_id: string;
+  repository_name: string;
+  format: string;
+  mode: 'sync' | 'dry_run';
+  trigger: string;
+  triggered_by: string;
+  status: 'running' | 'completed' | 'failed' | 'cancelled';
+  phase: string;
+  total_packages: number;
+  to_download: number;
+  downloaded: number;
+  skipped: number;
+  pruned: number;
+  failed_count: number;
+  total_bytes: number;
+  downloaded_bytes: number;
+  available_bytes?: number;
+  bytes_per_sec?: number;
+  active: boolean;
+  error_message?: string;
+  details?: Record<string, unknown>;
+  started_at: string;
+  finished_at?: string;
+}
+
 export interface RepositoryConfig {
   write_policy?: string;
   strict_content_type_validation: boolean;
   raw?: RawConfig;
   proxy?: ProxyConfig;
+  mirroring?: MirroringConfig;
   apt?: APTConfig;
   rpm?: RPMConfig;
   oci?: OCIConfig;
@@ -177,7 +244,7 @@ export interface RepositoryRecord {
   id: string;
   name: string;
   format: string;
-  type: 'hosted' | 'proxy';
+  type: 'hosted' | 'proxy' | 'mirroring';
   online: boolean;
   blob_store_id: string;
   blob_store_name: string;
@@ -617,12 +684,13 @@ export const api = {
   createRepository: (payload: {
     name: string;
     format: string;
-    type: 'hosted' | 'proxy';
+    type: 'hosted' | 'proxy' | 'mirroring';
     online?: boolean;
     blob_store_name: string;
     routing_rule_id?: string;
     config: RepositoryConfig;
     proxy_password?: string;
+    mirror_password?: string;
     gpg_private_key?: string;
     gpg_passphrase?: string;
   }) =>
@@ -638,6 +706,7 @@ export const api = {
       clear_routing?: boolean;
       config: RepositoryConfig;
       proxy_password?: string;
+      mirror_password?: string;
       gpg_private_key?: string;
       gpg_passphrase?: string;
     }
@@ -656,6 +725,20 @@ export const api = {
     request<{ ok: boolean }>(`/api/v1/repositories/${encodeURIComponent(name)}/rebuild-index`, {
       method: 'POST',
     }),
+  mirrorDryRun: (name: string) =>
+    request<MirrorDryRunResult>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/dry-run`, {
+      method: 'POST',
+    }),
+  mirrorSync: (name: string) =>
+    request<MirrorSyncRun>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/sync`, {
+      method: 'POST',
+    }),
+  mirrorStop: (name: string) =>
+    request<{ stopped: boolean }>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/stop`, {
+      method: 'POST',
+    }),
+  mirrorRuns: (name: string, limit = 20) =>
+    request<MirrorSyncRun[]>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/runs?limit=${limit}`),
   browseRepository: (name: string, path = '') => {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
     return request<BrowseNode[]>(`/api/v1/repositories/${encodeURIComponent(name)}/browse${qs}`);
