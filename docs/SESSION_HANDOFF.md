@@ -1,12 +1,12 @@
 # Срез состояния разработки (Session Handoff) — Artifact Registry
 
-> **Дата среза:** 2026-11-30  
+> **Дата среза:** 2026-12-01  
 > **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия `EPL-2.0`)  
-> **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git`  
+> **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git` (**формат объектов Git: `objectformat = sha256`**)  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя).  
-> **Текущая точка:** **Релиз `v1.1.0` (Фазы 0–4.5: ядро + Mirroring для RPM/APT + обновлённый `BrowsePage` со списком всех репозиториев и проваливанием + двуязычная лицензия `EPL-2.0` + шаблон `manuals/` + `readme.md`/`CHANGELOG.md`) полностью собран, проверен (включая живой тест Mirroring на `redos-kernel`: 128 RPM / 1.14 ГБ, 0 ошибок) и закоммичен локально.**  
+> **Текущая точка:** **Релиз `v1.1.0` полностью собран, протестирован и успешно опубликован через Gitea Actions CI/CD (`.gitea/workflows/release.yml`, коммит `866f007`, тег `v1.1.0`).**  
 > **Локальный стенд:** по просьбе пользователя **оставлен запущенным** (`artifact-registry v1.1.0` на `http://localhost:8081` + PostgreSQL `.pgdata-dev` на `:5432`) для продолжения ручного тестирования.  
-> **Следующая задача (завтра):** собрать замечания по итогам тестирования Mirroring и обновлённого дерева `Browse`, при необходимости внести правки, а далее по готовности — **Фаза 5 (`v2.0`)** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`, **Этап 5.6 Air-Gap Transfer**, **Этап 5.7 Полноценная документация `manuals/`**).
+> **Следующая задача:** собрать замечания по итогам тестирования Mirroring и обновлённого дерева `Browse`, при необходимости внести правки, а далее по готовности — **Фаза 5 (`v2.0`)** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`, **Этап 5.6 Air-Gap Transfer**, **Этап 5.7 Полноценная документация `manuals/`**).
 
 ---
 
@@ -37,13 +37,15 @@
 | `af9b1e7` | **Hardening v1.0.1 / UX и `readme.md`** | По итогам локального тестирования на `.pgdata-dev`: жёсткое разграничение анонимного доступа (`FilterAnonymousReadOnlyPermissions`, редактируемая роль `anonymous` без wildcard, `GET/PUT /api/v1/security/anonymous/repositories`, route guards в `App.tsx`, `queryClient.clear()` при logout, проверки в `handleGetGPGKey` и `handleSSE`), показ OS-конфигурации в `BrowsePage.tsx`, редактирование репозиториев в UI, таблицы «Привилегия/Роль — Назначение», захват IP клиента в Audit Log, раздел скриншотов в `readme.md`. |
 | `7469561` | **Фаза 4.5 (`v1.1.0`) — Mirroring RPM/APT** | Миграция `00005_mirroring.sql` (`type = 'mirroring'`, `mirror_sync_runs`), движок `internal/mirror/` (lock, cancel, concurrency 1..16, token-bucket rate limit, retry, SHA-256 verify, контроль диска/квот, Dry-Run оценка, SSE live-прогресс), драйверы `internal/formats/rpm/mirror.go` и `internal/formats/apt/mirror.go` (режимы `upstream_verbatim` 1-в-1 и `re_sign` с локальной GPG-подписью, переключатель `prune`, фильтры архитектур/компонентов/`debuginfo`/`src.rpm`/regex/`keep_last_n_versions`), Cron-задача `repository.mirror-sync`, REST API (`/mirror/dry-run`, `/mirror/sync`, `/mirror/stop`, `/mirror/runs`), Web UI в `RepositoriesPage.tsx`, `CHANGELOG.md`, актуализация `readme.md` и `docs/`. Пройдены `go vet`, `go test -race` (все 14 пакетов PASS), `tsc + vite build`, `make build-backend` (`v1.1.0`) и live PostgreSQL E2E. |
 | `14e3380` | **Шаблон документации `manuals/`** | Создан черновой шаблон автономной HTML+CSS инструкции администратора (`manuals/index.html`, `manuals/styles.css`, `manuals/images/` — 13 скриншотов + 4 SVG-схемы); оставлен как шаблон, полноценная доработка с недостающими скриншотами и детальными пошаговыми примерами создания каждого типа репозитория вынесена в **Этап 5.7 (ToDo в конце Фазы 5)**. |
-| *(финальный коммит дня)* | **UX `Browse` и лицензия `EPL-2.0`** | Убрано выпадающее меню `<select>` в `BrowsePage.tsx` — теперь в левой панели сразу отображается список всех доступных репозиториев (с фильтром и бейджами формата/типа), по клику происходит проваливание в дерево файлов с кнопкой `← Все репозитории` и мгновенным показом OS-конфигурации справа; пересобран SPA + `bin/artifact-registry` и перезапущен локальный сервер. Файл `LICENSE` переписан на **Eclipse Public License v2.0 (`EPL-2.0`)** на двух языках (официальный EN + справочный RU), обновлены ссылки в `readme.md`, `CHANGELOG.md`, `manuals/index.html` и `docs/SESSION_HANDOFF.md`. Подтверждён живой тест реального зеркала `redos-kernel` (`mirror.yandex.ru/redos/8.0/x86_64/kernel/6.18`, `upstream_verbatim`: 128 RPM / 1.14 ГБ, 0 ошибок). |
+| `b59db55` | **UX `Browse` и лицензия `EPL-2.0`** | Убрано выпадающее меню `<select>` в `BrowsePage.tsx` — теперь в левой панели сразу отображается список всех доступных репозиториев (с фильтром и бейджами формата/типа), по клику происходит проваливание в дерево файлов с кнопкой `← Все репозитории` и мгновенным показом OS-конфигурации справа; пересобран SPA + `bin/artifact-registry` и перезапущен локальный сервер. Файл `LICENSE` переписан на **Eclipse Public License v2.0 (`EPL-2.0`)** на двух языках (официальный EN + справочный RU), обновлены ссылки в `readme.md`, `CHANGELOG.md`, `manuals/index.html` и `docs/SESSION_HANDOFF.md`. Подтверждён живой тест реального зеркала `redos-kernel` (`mirror.yandex.ru/redos/8.0/x86_64/kernel/6.18`, `upstream_verbatim`: 128 RPM / 1.14 ГБ, 0 ошибок). |
+| `ff55571`, `017c856`, `4833179`, `866f007` | **CI/CD Gitea Actions — Релиз `v1.1.0`** | Настроен и отлажен автоматический релизный пайплайн [`.gitea/workflows/release.yml`](../.gitea/workflows/release.yml) на `zimaos-runner` (`act_runner v0.6.1`): переведён с тяжёлого `catthehacker/ubuntu:act-latest` (таймаут 3ч на pull) на лёгкий `container: node:22-bookworm-slim` (~75 МБ, Node 22 + npm уже внутри, `apt-get` зависимости + прямая установка Go по `go.mod` с `go.dev/dl/`), а шаг `actions/checkout@v4` (падал из-за SHA-1 `git init` на SHA-256 репозитории и fetch по сырому SHA) заменён на прямой `git clone --depth=1 --branch "${REF_NAME}" --single-branch` с автоматическим согласованием `object-format=sha256`. Релиз `v1.1.0` успешно собран и опубликован в Gitea Releases. |
 
 ---
 
 ## 2. Карта текущей кодовой базы
 
 ```text
+.gitea/workflows/release.yml           — CI/CD Gitea Actions (сборка и публикация бинарника Linux amd64 по тегу v*)
 cmd/artifact-registry/main.go          — CLI (serve, migrate, reset-password, version)
 configs/config.example.yaml            — Пример конфигурации YAML
 deploy/dev/docker-compose.yml          — PostgreSQL 16 + MinIO (уже готов для тестов S3BlobStore в Фазе 5!)
@@ -102,6 +104,17 @@ web/src/                               — React 19 SPA (api/client.ts, componen
      - Имена типов в OpenAPI глобально уникальны — разные пакеты не должны экспортировать одноимённые response-типы (например `PreviewResult` переименовывали в `SelectorPreviewResult` и `CleanupPreviewResult`).
    - **`.git/` в sandbox:** запись в `.git/` (команда `git commit`) требует `BypassSandbox: true`.
    - **Анти-SSRF при E2E-тестах локальных серверов (MinIO, mock upstream):** в тестовых конфигах включать `outbound.allow_loopback: true`.
+   - **CI/CD Gitea Actions (`zimaos-runner` / `act_runner v0.6.1`) и SHA-256 Git-репозиторий — НЕ ЛОМАТЬ в будущих релизах:**
+     1. **Формат Git-репозитория — `SHA-256` (`[extensions] objectformat = sha256`):**
+        - **НИКОГДА не использовать `actions/checkout@v4`** и **не делать `git init .` + `git fetch`** без `--object-format=sha256`! `actions/checkout@v4` создаёт локальный SHA-1 репозиторий и пытается делать `fetch` по сырому 64-символьному SHA, что гарантированно падает на Gitea (`fatal: couldn't find remote ref ...` / `mismatched algorithms`).
+        - Всегда использовать **`git clone --depth=1 --branch "${REF_NAME}" --single-branch`** (с предварительной очисткой рабочей директории `find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +` и HTTP Basic Auth `x-access-token:${TOKEN}`) — Git 2.39+ автоматически согласует `object-format=sha256` с сервером и забирает ветку/тег по имени.
+     2. **Образ контейнера на `zimaos-runner`:**
+        - **НЕ оставлять голый `runs-on: ubuntu-latest` без `container:`** — раннер по умолчанию тянет гигантский `catthehacker/ubuntu:act-latest` (~1 ГБ), что при медленном канале с Docker Hub упирается в таймаут 3 часа до начала сборки.
+        - Использовать лёгкий **`container: image: node:22-bookworm-slim`** (~75 МБ, Debian Bookworm glibc + готовые Node 22 и npm; образ уже закэширован на `zimaos-runner` при `forcePull=false`).
+     3. **Установка зависимостей и Go в CI:**
+        - Системные пакеты (`ca-certificates curl git jq gcc libc6-dev` для `go test -race`) ставить через `apt-get` первым шагом.
+        - Go ставить напрямую по версии из `go.mod` с `https://go.dev/dl/go<ver>.linux-amd64.tar.gz` (`curl --retry 5` + симлинки в `/usr/local/bin`), **без `actions/setup-node`, `actions/setup-go` и `cache: true`** (чтобы не зависеть от GitHub API и сервиса кэша `act_runner`).
+     4. **Gitea Releases API:** нормализовать `${GITEA_API%/}`, использовать `(. // [])[]` в `jq` на списке ассетов и проверять `RELEASE_ID` после `POST /releases`.
 
 ---
 
