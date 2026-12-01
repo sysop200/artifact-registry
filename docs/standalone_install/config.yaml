@@ -1,0 +1,79 @@
+# Конфигурация Artifact Registry v1.1.0 (распределённая схема: удалённый PostgreSQL)
+# Размещается по пути: /etc/artifact-registry/config.yaml (права: root:artifact-registry 0640)
+# Любой параметр можно переопределить через переменные окружения AR_* (например AR_DATABASE__DSN).
+
+server:
+  # "127.0.0.1" — если на этом же сервере перед сервисом стоит Nginx/HAProxy;
+  # "0.0.0.0"   — если сервис принимает клиентский трафик напрямую (HTTP или встроенный TLS).
+  host: "0.0.0.0"
+  port: 8081
+  # Внешний URL, по которому обращаются браузеры и пакетные менеджеры (без завершающего '/').
+  base_url: "https://registry-preprod.example.com"
+  read_header_timeout: "15s"
+  idle_timeout: "120s"
+  shutdown_timeout: "30s"
+  tls:
+    # Установите true, если терминируете HTTPS самим бинарником (без Nginx).
+    enabled: false
+    cert_file: ""   # например: "/etc/artifact-registry/tls/fullchain.pem"
+    key_file: ""    # например: "/etc/artifact-registry/tls/privkey.pem"
+  cors:
+    enabled: true
+    allowed_origins:
+      - "https://registry-preprod.example.com"
+    allowed_methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+    allowed_headers: ["Accept", "Authorization", "Content-Type", "X-CSRF-Token", "X-NuGet-ApiKey"]
+    allow_credentials: true
+
+database:
+  # Удалённый сервер PostgreSQL 16+.
+  # Режимы SSL:
+  #   - sslmode=require                                                  (TLS без проверки CA — минимум для межсерверной сети)
+  #   - sslmode=verify-full&sslrootcert=/etc/artifact-registry/pg-ca.crt (строгая проверка сертификата сервера БД)
+  #   - sslmode=disable                                                  (ТОЛЬКО для изолированного доверенного VLAN)
+  # Если пароль содержит спецсимволы (@, :, /, ?, #, %), закодируйте их в URL-encoding.
+  dsn: "postgres://registry:CHANGE_ME_STRONG_PASSWORD@10.0.0.20:5432/artifact_registry?sslmode=require&connect_timeout=10&application_name=artifact-registry"
+  max_conns: 25
+  min_conns: 2
+  max_conn_lifetime: "30m"
+  max_conn_idle_time: "5m"
+
+storage:
+  data_dir: "/var/lib/artifact-registry"
+  default_blobstore_name: "default"
+  # Если под хранилище пакетов/зеркал смонтирован отдельный том (например /mnt/artifacts/blobs/default),
+  # укажите путь здесь и обязательно добавьте этот каталог в ReadWritePaths в artifact-registry.service.
+  default_blobstore_path: "/var/lib/artifact-registry/blobs/default"
+  # true рекомендуется для препрода/продакшена с продуктивными данными (гарантия записи на диск).
+  fsync_writes: true
+
+security:
+  # 32-байтный ключ шифрования (64 hex-символа) для AES-256-GCM (GPG-ключи, пароли proxy/SMTP).
+  # Если оставить пустым — сгенерируется автоматически при первом запуске в /var/lib/artifact-registry/master.key (0600).
+  # ОБЯЗАТЕЛЬНО сделайте резервную копию master.key после первого старта!
+  master_key: ""
+  jwt_secret: ""
+  session_ttl: "30m"
+  cookie_name: "AR_SESSION"
+  # ВАЖНО:
+  #   true  — если доступ к Web UI идёт по HTTPS (через Nginx или server.tls.enabled=true);
+  #   false — если временно тестируете по чистому HTTP (http://<IP>:8081), иначе браузер не сохранит сессию!
+  cookie_secure: true
+  csrf_enabled: true
+  allow_anonymous_by_default: false
+  password_min_length: 10
+
+outbound:
+  timeout: "60s"
+  dial_timeout: "15s"
+  user_agent: "Artifact-Registry/1.1.0"
+  # Anti-SSRF: 169.254.169.254 заблокирован всегда.
+  # Если проксируете или зеркалируете ВНУТРЕННИЕ корпоративные репозитории,
+  # добавьте их подсети сюда (например ["10.0.0.0/8", "192.168.0.0/16"]):
+  allow_private_cidrs: []
+  allow_loopback: false
+
+logging:
+  level: "info"   # debug | info | warn | error (меняется на лету через Web UI / API)
+  format: "json"  # text | json
+  file: "/var/log/artifact-registry/registry.log"

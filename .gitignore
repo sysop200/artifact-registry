@@ -21,6 +21,7 @@ coverage.html
 *.gpg
 admin.password
 config.yaml
+!docs/standalone_install/config.yaml
 config.local.yaml
 .env
 .env.*

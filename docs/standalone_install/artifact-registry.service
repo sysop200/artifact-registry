@@ -1,0 +1,25 @@
+[Unit]
+Description=Artifact Registry — Universal Package & Artifact Manager
+Documentation=https://git.cisec.ru/admin/artifact-registry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artifact-registry
+Group=artifact-registry
+WorkingDirectory=/var/lib/artifact-registry
+ExecStart=/usr/local/bin/artifact-registry serve -c /etc/artifact-registry/config.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=60s
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+# Если default_blobstore_path вынесен на отдельный диск (например /mnt/artifacts),
+# обязательно допишите этот путь сюда через пробел!
+ReadWritePaths=/var/lib/artifact-registry /var/log/artifact-registry
+
+[Install]
+WantedBy=multi-user.target
