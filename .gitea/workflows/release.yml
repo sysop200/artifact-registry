@@ -44,19 +44,18 @@ jobs:
           GITEA_SERVER: ${{ gitea.server_url }}
           REPO: ${{ gitea.repository }}
           TOKEN: ${{ gitea.token }}
-          REF: ${{ gitea.ref }}
+          REF_NAME: ${{ gitea.ref_name }}
         run: |
           set -euo pipefail
           SERVER="${GITEA_SERVER%/}"
-          rm -rf .git
-          git init .
-          git remote add origin "${SERVER}/${REPO}.git"
           AUTH="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
-          # Загружаем по имени ref (refs/tags/... или refs/heads/...), а не по сырому SHA,
-          # т.к. Gitea по умолчанию запрещает uploadpack.allowReachableSHA1InWant.
-          git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH}" \
-            fetch --no-tags --depth=1 origin "${REF}"
-          git checkout --detach FETCH_HEAD
+          # Используем git clone (а не git init + fetch), чтобы Git автоматически
+          # согласовал object-format=sha256 с сервером Gitea и забрал именованный ref.
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git -c advice.detachedHead=false \
+            -c "http.extraHeader=AUTHORIZATION: basic ${AUTH}" \
+            clone --depth=1 --branch "${REF_NAME}" --single-branch \
+            "${SERVER}/${REPO}.git" .
           git log -1 --oneline
 
       - name: Determine release tag and version
