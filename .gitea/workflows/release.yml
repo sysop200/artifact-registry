@@ -39,7 +39,25 @@ jobs:
           git --version
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        shell: bash
+        env:
+          GITEA_SERVER: ${{ gitea.server_url }}
+          REPO: ${{ gitea.repository }}
+          TOKEN: ${{ gitea.token }}
+          REF: ${{ gitea.ref }}
+        run: |
+          set -euo pipefail
+          SERVER="${GITEA_SERVER%/}"
+          rm -rf .git
+          git init .
+          git remote add origin "${SERVER}/${REPO}.git"
+          AUTH="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          # Загружаем по имени ref (refs/tags/... или refs/heads/...), а не по сырому SHA,
+          # т.к. Gitea по умолчанию запрещает uploadpack.allowReachableSHA1InWant.
+          git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH}" \
+            fetch --no-tags --depth=1 origin "${REF}"
+          git checkout --detach FETCH_HEAD
+          git log -1 --oneline
 
       - name: Determine release tag and version
         id: meta
@@ -124,6 +142,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
+          GITEA_API="${GITEA_API%/}"
           echo "Gitea API: ${GITEA_API}, Repo: ${REPO}, Tag: ${TAG}"
 
           # Извлекаем описание версии из CHANGELOG.md (если раздел найден)
@@ -174,7 +193,7 @@ jobs:
             local existing_id
             existing_id=$(curl -fsS -H "Authorization: token ${TOKEN}" \
               "${GITEA_API}/repos/${REPO}/releases/${RELEASE_ID}/assets" \
-              | jq -r --arg n "${filename}" '.[] | select(.name == $n) | .id' | head -n 1 || true)
+              | jq -r --arg n "${filename}" '(. // [])[] | select(.name == $n) | .id' | head -n 1 || true)
 
             if [ -n "${existing_id}" ]; then
               curl -fsS -X DELETE \
