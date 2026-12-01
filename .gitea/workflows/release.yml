@@ -8,15 +8,36 @@ on:
     inputs:
       tag:
         description: 'Тег версии для ручного запуска (например, v1.1.0)'
-        required: false
+        required: true
         default: ''
 
 jobs:
   build-and-release:
     name: Build & Publish Linux amd64 Binary
     runs-on: ubuntu-latest
+    # Лёгкий образ (~75 МБ вместо ~1 ГБ catthehacker/ubuntu:act-latest) с готовым Node.js 22 + npm и Debian Bookworm (glibc)
+    container:
+      image: node:22-bookworm-slim
 
     steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            jq \
+            gcc \
+            libc6-dev
+          rm -rf /var/lib/apt/lists/*
+          node -v
+          npm -v
+          git --version
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -25,8 +46,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ gitea.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.tag }}" ]; then
-            TAG="${{ inputs.tag }}"
+          INPUT_TAG="${{ inputs.tag }}"
+          if [ "${{ gitea.event_name }}" = "workflow_dispatch" ]; then
+            if [ -z "${INPUT_TAG}" ]; then
+              echo "Ошибка: при ручном запуске workflow_dispatch укажите тег версии в поле tag (например, v1.1.0)" >&2
+              exit 1
+            fi
+            TAG="${INPUT_TAG}"
           else
             TAG="${{ gitea.ref_name }}"
           fi
@@ -35,27 +61,31 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "Сборка релиза: tag=${TAG}, version=${VERSION}"
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: 'npm'
-          cache-dependency-path: 'web/package-lock.json'
+      - name: Install Go (from go.mod)
+        shell: bash
+        run: |
+          set -euo pipefail
+          GO_VERSION="$(awk '/^go / {print $2; exit}' go.mod)"
+          TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+          echo "Устанавливаем Go ${GO_VERSION} (${TARBALL})..."
+          curl -fSL --retry 5 --retry-delay 5 --connect-timeout 30 \
+            -o "/tmp/${TARBALL}" "https://go.dev/dl/${TARBALL}"
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf "/tmp/${TARBALL}"
+          rm -f "/tmp/${TARBALL}"
+          ln -sf /usr/local/go/bin/go /usr/local/bin/go
+          ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          go version
 
       - name: Build Frontend SPA (React 19 + Vite)
         shell: bash
         run: |
           set -euo pipefail
           cd web
-          npm ci
+          npm ci --no-audit --no-fund
           npm run build
           touch dist/.gitkeep
-
-      - name: Setup Go (from go.mod)
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: 'go.mod'
-          cache: true
 
       - name: Run go vet and unit tests
         shell: bash
@@ -94,6 +124,7 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
+          echo "Gitea API: ${GITEA_API}, Repo: ${REPO}, Tag: ${TAG}"
 
           # Извлекаем описание версии из CHANGELOG.md (если раздел найден)
           NOTES=""
@@ -119,11 +150,16 @@ jobs:
               --arg body "${NOTES}" \
               '{tag_name: $tag, name: $name, body: $body, draft: false, prerelease: false}')
 
-            RELEASE_ID=$(curl -fsS -X POST \
+            RESPONSE=$(curl -fsS -X POST \
               -H "Authorization: token ${TOKEN}" \
               -H "Content-Type: application/json" \
               -d "${PAYLOAD}" \
-              "${GITEA_API}/repos/${REPO}/releases" | jq -r '.id')
+              "${GITEA_API}/repos/${REPO}/releases")
+            RELEASE_ID=$(printf '%s' "${RESPONSE}" | jq -r '.id // empty')
+            if [ -z "${RELEASE_ID}" ] || [ "${RELEASE_ID}" = "null" ]; then
+              echo "Ошибка создания релиза. Ответ API: ${RESPONSE}" >&2
+              exit 1
+            fi
             echo "Создан новый релиз ID=${RELEASE_ID} для тега ${TAG}"
           else
             echo "Используем существующий релиз ID=${RELEASE_ID} для тега ${TAG}"
@@ -146,7 +182,7 @@ jobs:
                 "${GITEA_API}/repos/${REPO}/releases/${RELEASE_ID}/assets/${existing_id}"
             fi
 
-            curl -fsS -X POST \
+            curl -fsS --retry 3 --retry-delay 3 -X POST \
               -H "Authorization: token ${TOKEN}" \
               -F "attachment=@${filepath}" \
               "${GITEA_API}/repos/${REPO}/releases/${RELEASE_ID}/assets?name=${filename}" >/dev/null
