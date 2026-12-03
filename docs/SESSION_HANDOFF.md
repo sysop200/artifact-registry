@@ -1,12 +1,16 @@
 # Срез состояния разработки (Session Handoff) — Artifact Registry
 
-> **Дата среза:** 2026-12-01  
+> **Дата среза:** 2026-12-03  
 > **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия `EPL-2.0`)  
 > **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git` (**формат объектов Git: `objectformat = sha256`**)  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя).  
-> **Текущая точка:** **Релиз `v1.1.0` полностью собран, протестирован и успешно опубликован через Gitea Actions CI/CD (`.gitea/workflows/release.yml`, коммит `866f007`, тег `v1.1.0`).**  
-> **Локальный стенд:** по просьбе пользователя **оставлен запущенным** (`artifact-registry v1.1.0` на `http://localhost:8081` + PostgreSQL `.pgdata-dev` на `:5432`) для продолжения ручного тестирования.  
-> **Следующая задача:** собрать замечания по итогам тестирования Mirroring и обновлённого дерева `Browse`, при необходимости внести правки, а далее по готовности — **Фаза 5 (`v2.0`)** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`, **Этап 5.6 Air-Gap Transfer**, **Этап 5.7 Полноценная документация `manuals/`**).
+> **Текущая точка:** **Собран и задеплоен на лабораторный стенд патч `v1.1.2` (локальные коммиты `5cd76b2` `v1.1.1` + `aaa4097` `v1.1.2`, не запушены в `origin`); успешно проведён первый полный сквозной тест RPM Proxy на лабораторной связке Сервер (`172.31.6.8`) + Клиент (`172.31.6.9`).**  
+> **Лабораторный стенд (VMware, RED OS 8.0.3):**
+> - **Сервер (`172.31.6.8` / `repo.cisec.local`):** PostgreSQL `18.6` (`:5432`) + Artifact Registry **`v1.1.2`** (`127.0.0.1:8081`, установлен в `/opt/artifact-registry` на диске `/dev/nvme0n2p1` `200 ГБ ext4`) + Nginx `1.30.7` (`80→443` TLS, самоподписной RSA 4096 на 100 лет), Web UI **`https://repo.cisec.local`** (`admin` / `12345678`). Подробности в [docs/setup_laboratory_stend.md](setup_laboratory_stend.md).
+> - **Клиентская АРМ (`172.31.6.9`):** RED OS `8.0.3` (обновлена с `8.0` через `redos-8.0-proxy`), SELinux `Disabled`, `firewalld` удалён, очищена до `537`→`574` пакетов, `/etc/hosts` + доверенный CA сертификат `repo.cisec.local`.
+> - **SSH-доступ на обе ВМ:** `ssh -i /home/nmv/.ssh/id_ed25519 localadmin@<IP>` (ключ без пароля, `NOPASSWD: ALL` в `sudoers`).
+> - **Важное правило документации:** в `docs/setup_laboratory_stend.md` пишем только структуру стенда (сервер + клиент) и шаги настройки **сервера Artifact Registry** (действия по инвентаризации/очистке пакетов и пошаговой настройке ОС клиента туда не включаем).
+> **Следующая задача (на завтра):** продолжить создание и приёмочное тестирование остальных типов и форматов репозиториев на лабораторном стенде (`172.31.6.8` ↔ `172.31.6.9`: `rpm hosted`/`mirroring`, `apt hosted`/`proxy`/`mirroring`, `raw`, `pypi`, `npm`, `docker / oci`, политики/планировщик/эксплуатация), затем проверка каскадного проксирования на продуктивной среде и переход к **Фазе 5 (`v2.0`)** (OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, форматы `maven2`, `helm` classic `index.yaml`, `nuget`, **Этап 5.6 Air-Gap Transfer**, **Этап 5.7 Полноценная документация `manuals/`**).
 
 ---
 
@@ -39,6 +43,9 @@
 | `14e3380` | **Шаблон документации `manuals/`** | Создан черновой шаблон автономной HTML+CSS инструкции администратора (`manuals/index.html`, `manuals/styles.css`, `manuals/images/` — 13 скриншотов + 4 SVG-схемы); оставлен как шаблон, полноценная доработка с недостающими скриншотами и детальными пошаговыми примерами создания каждого типа репозитория вынесена в **Этап 5.7 (ToDo в конце Фазы 5)**. |
 | `b59db55` | **UX `Browse` и лицензия `EPL-2.0`** | Убрано выпадающее меню `<select>` в `BrowsePage.tsx` — теперь в левой панели сразу отображается список всех доступных репозиториев (с фильтром и бейджами формата/типа), по клику происходит проваливание в дерево файлов с кнопкой `← Все репозитории` и мгновенным показом OS-конфигурации справа; пересобран SPA + `bin/artifact-registry` и перезапущен локальный сервер. Файл `LICENSE` переписан на **Eclipse Public License v2.0 (`EPL-2.0`)** на двух языках (официальный EN + справочный RU), обновлены ссылки в `readme.md`, `CHANGELOG.md`, `manuals/index.html` и `docs/SESSION_HANDOFF.md`. Подтверждён живой тест реального зеркала `redos-kernel` (`mirror.yandex.ru/redos/8.0/x86_64/kernel/6.18`, `upstream_verbatim`: 128 RPM / 1.14 ГБ, 0 ошибок). |
 | `ff55571`, `017c856`, `4833179`, `866f007` | **CI/CD Gitea Actions — Релиз `v1.1.0`** | Настроен и отлажен автоматический релизный пайплайн [`.gitea/workflows/release.yml`](../.gitea/workflows/release.yml) на `zimaos-runner` (`act_runner v0.6.1`): переведён с тяжёлого `catthehacker/ubuntu:act-latest` (таймаут 3ч на pull) на лёгкий `container: node:22-bookworm-slim` (~75 МБ, Node 22 + npm уже внутри, `apt-get` зависимости + прямая установка Go по `go.mod` с `go.dev/dl/`), а шаг `actions/checkout@v4` (падал из-за SHA-1 `git init` на SHA-256 репозитории и fetch по сырому SHA) заменён на прямой `git clone --depth=1 --branch "${REF_NAME}" --single-branch` с автоматическим согласованием `object-format=sha256`. Релиз `v1.1.0` успешно собран и опубликован в Gitea Releases. |
+| `5d3c17b` | **Standalone-деплой RHEL** | Добавлен комплект [docs/standalone_install/](standalone_install/README.md) для распределённой установки на RHEL/Rocky/РЕД ОС + удалённый PostgreSQL (`init-db.sql`, `config.yaml`, `artifact-registry.service`, `nginx-artifact-registry.conf`). |
+| `5cd76b2` | **Патч `v1.1.1` (Anti-SSRF UI + сквозное логирование)** | По итогам тестирования каскадного проксирования на боевых данных (`10.227.5.52`): добавлен динамический Anti-SSRF whitelist `allow_private_cidrs` в `httpclient` + REST API `GET/PUT /api/v1/system/http` + Web UI (*Исходящий HTTP/HTTPS Прокси и Anti-SSRF*, применяется на лету без рестарта; cloud metadata `169.254.169.254` заблокирован безусловно); добавлены `requestLoggingMiddleware` и `slogRecovererMiddleware` (`5xx`→`ERROR`, `4xx`→`WARN` с текстом ошибки, `2xx`→`DEBUG` без рекурсии), безусловное логирование upstream-ошибок в `ProxyEngine`, `OCI Proxy` и `Mirroring`, корректный `403 Forbidden` при `ErrSSRFBlocked`, исправлена JSON-сериализация `error`-атрибутов в `support.TeeHandler` (вместо `{}`). Пройдены `go vet`, `go test -race` (16 пакетов PASS), `tsc + vite build`, `make build-backend`. |
+| `aaa4097` | **Патч `v1.1.2` + Лабораторный стенд + Тест №1 (RPM Proxy)** | Добавлен футер Web UI в `Layout.tsx` и `AuthPages.tsx` (`Лицензионная политика: «Eclipse Public License - v 2.0»` + `Разработка проекта: Нехорошев М.В, e-mail: sysop200@cisec.ru`). Развёрнут и задокументирован в [docs/setup_laboratory_stend.md](setup_laboratory_stend.md) лабораторный стенд (`172.31.6.8` сервер + `172.31.6.9` клиент). Создан `redos-8.0-proxy` (`rpm`/`proxy` → `https://repo2.red-soft.ru/redos/8.0`) и выполнен полный тест `sudo dnf upgrade --refresh -y` на клиенте (`RED OS 8.0 → 8.0.3`, `367` RPM / `513 МБ`, `gpgcheck=1`, `383 × HTTP 200 OK`, `0 ERROR / 0 WARN` в `registry.log`, BlobStore `694 МБ` / `375` ассетов). Сервер `172.31.6.8` обновлён до `v1.1.2`. |
 
 ---
 
@@ -57,12 +64,14 @@ docs/
   SESSION_HANDOFF.md                   — Этот файл
   INSTALLATION.md                      — Инструкция по инсталляции
   PREPROD_TESTING_PLAN.md              — План тестирования в препрод-среде
+  setup_laboratory_stend.md            — Документация лабораторного стенда (структура Сервер+Клиент + установка сервера)
+  standalone_install/                  — Конфиги и инструкция распределённой установки (RHEL + удалённый PostgreSQL)
   install-artifact-registry.sh         — Скрипт автоустановки/обновления/полной очистки
 readme.md                              — Главная страница Git-репозитория (описание, скриншоты, архитектура, установка)
 CHANGELOG.md                           — История изменений по версиям (начиная с v1.0.0)
 manuals/                               — Шаблон автономной HTML+CSS инструкции администратора (index.html, styles.css, images/) — к доработке в Этапе 5.7
 internal/
-  api/                                 — server.go (AppVersion="1.1.0"), middleware.go, repositories.go, operations.go
+  api/                                 — server.go (AppVersion="1.1.2"), middleware.go, repositories.go, operations.go
   app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)
   blobstore/                           — blobstore.go (интерфейс BlobStore), manager.go, file/ (FileBlobStore)
   cleanup/                             — Cleanup Policies, Preview, CSV Dry-Run
