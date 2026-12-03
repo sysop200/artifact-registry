@@ -98,7 +98,7 @@ func New(opts Options) (*Client, error) {
 		opts.DialTimeout = 15 * time.Second
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "Artifact-Registry/1.1.1"
+		opts.UserAgent = "Artifact-Registry/1.1.2"
 	}
 
 	allowed, err := ParseCIDRs(opts.AllowPrivateCIDRs)

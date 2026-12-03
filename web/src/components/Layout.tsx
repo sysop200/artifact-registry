@@ -362,10 +362,21 @@ export function Layout({ me }: LayoutProps) {
           </aside>
         )}
 
-        {/* Рабочая область страницы */}
-        <main className="flex-1 p-6 overflow-y-auto">
-          <Outlet />
-        </main>
+        {/* Рабочая область страницы и футер */}
+        <div className="flex-1 flex flex-col min-w-0 overflow-y-auto">
+          <main className="flex-1 p-6">
+            <Outlet />
+          </main>
+          <footer className="border-t border-[var(--ar-border)] bg-[var(--ar-surface)]/80 px-6 py-3 text-xs text-[var(--ar-text-muted)] flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
+            <span>Лицензионная политика: &laquo;Eclipse Public License - v 2.0&raquo;</span>
+            <span>
+              Разработка проекта: Нехорошев М.В, e-mail:{' '}
+              <a href="mailto:sysop200@cisec.ru" className="text-[var(--ar-primary)] hover:underline">
+                sysop200@cisec.ru
+              </a>
+            </span>
+          </footer>
+        </div>
       </div>
     </div>
   );

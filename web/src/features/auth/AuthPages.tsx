@@ -27,7 +27,7 @@ export function LoginPage({ me }: { me: MeResponse }) {
   });
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--ar-bg)] px-4">
+    <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--ar-bg)] px-4 py-6">
       <div className="w-full max-w-md rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] shadow-lg overflow-hidden">
         <div className="bg-[var(--ar-sidebar-bg)] text-[var(--ar-sidebar-text)] px-6 py-5 flex items-center gap-3">
           <span className="w-10 h-10 rounded-lg bg-white/10 flex items-center justify-center">
@@ -110,6 +110,15 @@ export function LoginPage({ me }: { me: MeResponse }) {
           )}
         </form>
       </div>
+      <footer className="mt-6 text-center text-xs text-[var(--ar-text-muted)] space-y-1">
+        <div>Лицензионная политика: &laquo;Eclipse Public License - v 2.0&raquo;</div>
+        <div>
+          Разработка проекта: Нехорошев М.В, e-mail:{' '}
+          <a href="mailto:sysop200@cisec.ru" className="text-[var(--ar-primary)] hover:underline">
+            sysop200@cisec.ru
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }
@@ -132,7 +141,7 @@ export function OnboardingPage() {
   });
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[var(--ar-bg)] px-4">
+    <div className="min-h-screen flex flex-col items-center justify-center bg-[var(--ar-bg)] px-4 py-6">
       <div className="w-full max-w-lg rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] shadow-lg overflow-hidden">
         <div className="bg-[var(--ar-sidebar-bg)] text-[var(--ar-sidebar-text)] px-6 py-5">
           <h1 className="text-lg font-bold">Первичная настройка Artifact Registry</h1>
@@ -211,6 +220,15 @@ export function OnboardingPage() {
           </button>
         </form>
       </div>
+      <footer className="mt-6 text-center text-xs text-[var(--ar-text-muted)] space-y-1">
+        <div>Лицензионная политика: &laquo;Eclipse Public License - v 2.0&raquo;</div>
+        <div>
+          Разработка проекта: Нехорошев М.В, e-mail:{' '}
+          <a href="mailto:sysop200@cisec.ru" className="text-[var(--ar-primary)] hover:underline">
+            sysop200@cisec.ru
+          </a>
+        </div>
+      </footer>
     </div>
   );
 }
