@@ -139,6 +139,12 @@ func (p *ProxyEngine) Fetch(ctx context.Context, repo *Repository, assetPath, ra
 			p.logger.Warn("serving stale cached artifact while proxy is blocked", "repo", repo.Name, "path", cleanPath)
 			return cached, nil
 		}
+		p.logger.Warn("proxy request rejected: upstream is blocked and no cached copy exists",
+			"repo", repo.Name,
+			"path", cleanPath,
+			"manual_blocked", repo.Config.Proxy.Blocked,
+			"auto_blocked", p.isAutoBlocked(repo.ID),
+		)
 		return nil, ErrUpstreamUnavailable
 	}
 
@@ -284,12 +290,24 @@ func (p *ProxyEngine) fetchFromUpstream(
 	if err != nil {
 		p.recordUpstreamFailure(repo, err)
 		if cached != nil {
-			p.logger.Warn("upstream error, falling back to stale cache", "repo", repo.Name, "path", cleanPath, "error", err)
+			p.logger.Warn("upstream error, falling back to stale cache", "repo", repo.Name, "path", cleanPath, "url", targetURL, "error", err)
 			return cached, nil
 		}
 		if errors.Is(err, httpclient.ErrSSRFBlocked) || errors.Is(err, httpclient.ErrMetadataAccess) {
+			p.logger.Warn("proxy upstream request blocked by Anti-SSRF policy",
+				"repo", repo.Name,
+				"path", cleanPath,
+				"url", targetURL,
+				"error", err,
+			)
 			return nil, err
 		}
+		p.logger.Error("proxy upstream request failed",
+			"repo", repo.Name,
+			"path", cleanPath,
+			"url", targetURL,
+			"error", err,
+		)
 		return nil, fmt.Errorf("%w: %v", ErrUpstreamUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
@@ -329,13 +347,25 @@ func (p *ProxyEngine) fetchFromUpstream(
 		upErr := fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
 		p.recordUpstreamFailure(repo, upErr)
 		if cached != nil {
-			p.logger.Warn("upstream 5xx, falling back to stale cache", "repo", repo.Name, "path", cleanPath, "status", resp.StatusCode)
+			p.logger.Warn("upstream 5xx, falling back to stale cache", "repo", repo.Name, "path", cleanPath, "url", targetURL, "status", resp.StatusCode)
 			return cached, nil
 		}
+		p.logger.Error("proxy upstream returned 5xx",
+			"repo", repo.Name,
+			"path", cleanPath,
+			"url", targetURL,
+			"status", resp.StatusCode,
+		)
 		return nil, fmt.Errorf("%w: %v", ErrUpstreamUnavailable, upErr)
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		p.logger.Warn("proxy upstream returned unexpected HTTP status",
+			"repo", repo.Name,
+			"path", cleanPath,
+			"url", targetURL,
+			"status", resp.StatusCode,
+		)
 		return nil, fmt.Errorf("upstream returned HTTP %d", resp.StatusCode)
 	}
 
@@ -345,6 +375,7 @@ func (p *ProxyEngine) fetchFromUpstream(
 	if opts.Transform != nil {
 		transformed, tErr := opts.Transform(body, resp.Header.Get("Content-Type"))
 		if tErr != nil {
+			p.logger.Error("proxy response transform failed", "repo", repo.Name, "path", cleanPath, "url", targetURL, "error", tErr)
 			return nil, tErr
 		}
 		body = transformed
@@ -373,6 +404,7 @@ func (p *ProxyEngine) fetchFromUpstream(
 		SkipMIMECheck: opts.IsMetadata,
 	})
 	if err != nil {
+		p.logger.Error("proxy failed to store fetched asset", "repo", repo.Name, "path", cleanPath, "url", targetURL, "error", err)
 		return nil, err
 	}
 	return stored, nil

@@ -419,6 +419,8 @@ export interface HTTPProxySettings {
   https_proxy_url?: string;
   non_proxy_hosts?: string[];
   timeout_sec?: number;
+  allow_private_cidrs?: string[];
+  config_allow_private_cidrs?: string[];
 }
 
 export interface SMTPSettings {

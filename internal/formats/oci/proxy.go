@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/repository"
 )
 
@@ -258,6 +260,14 @@ func (h *Handler) handleProxyManifest(w http.ResponseWriter, r *http.Request, re
 			writeOCIError(w, http.StatusNotFound, "MANIFEST_UNKNOWN", "manifest unknown")
 			return
 		}
+		if errors.Is(err, httpclient.ErrSSRFBlocked) || errors.Is(err, httpclient.ErrMetadataAccess) {
+			h.rt.Logger.Warn("oci proxy manifest request blocked by Anti-SSRF policy",
+				"repo", repo.Name, "image", image, "ref", ref, "error", err)
+			writeOCIError(w, http.StatusForbidden, "DENIED", err.Error())
+			return
+		}
+		h.rt.Logger.Error("oci proxy manifest fetch failed",
+			"repo", repo.Name, "image", image, "ref", ref, "error", err)
 		writeOCIError(w, http.StatusBadGateway, "UNKNOWN", err.Error())
 		return
 	}
@@ -312,6 +322,14 @@ func (h *Handler) handleProxyBlob(w http.ResponseWriter, r *http.Request, repo *
 			writeOCIError(w, http.StatusNotFound, "BLOB_UNKNOWN", "blob unknown")
 			return
 		}
+		if errors.Is(err, httpclient.ErrSSRFBlocked) || errors.Is(err, httpclient.ErrMetadataAccess) {
+			h.rt.Logger.Warn("oci proxy blob request blocked by Anti-SSRF policy",
+				"repo", repo.Name, "image", image, "digest", digest, "error", err)
+			writeOCIError(w, http.StatusForbidden, "DENIED", err.Error())
+			return
+		}
+		h.rt.Logger.Error("oci proxy blob fetch failed",
+			"repo", repo.Name, "image", image, "digest", digest, "error", err)
 		writeOCIError(w, http.StatusBadGateway, "UNKNOWN", err.Error())
 		return
 	}

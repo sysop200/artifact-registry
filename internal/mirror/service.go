@@ -244,6 +244,12 @@ func (s *Service) DryRun(ctx context.Context, repoName, actor string) (*DryRunRe
 
 	disc, err := drv.Discover(ctx, repo, fetcher)
 	if err != nil {
+		s.logger.Warn("mirror dry-run discovery failed",
+			"repo", repo.Name,
+			"format", repo.Format,
+			"remote_url", repo.Config.Mirroring.RemoteURL,
+			"error", err,
+		)
 		return nil, err
 	}
 	local, err := s.loadLocalAssets(ctx, repo.ID)
@@ -456,11 +462,22 @@ func (s *Service) executeSync(ctx context.Context, ar *activeRun, repo *reposito
 			errMsg, detJSON, finAt,
 		)
 		s.publishProgress(repo, ar, status, errMsg)
-		s.logger.Info("mirror sync finished",
-			"repo", repo.Name, "format", repo.Format, "status", status,
+		logAttrs := []any{
+			"repo", repo.Name, "format", repo.Format, "status", status, "phase", phase,
 			"downloaded", ar.downloaded.Load(), "skipped", ar.skipped.Load(),
-			"pruned", ar.pruned.Load(), "failed", ar.failedCount.Load(), "error", errMsg,
-		)
+			"pruned", ar.pruned.Load(), "failed", ar.failedCount.Load(),
+		}
+		if errMsg != "" {
+			logAttrs = append(logAttrs, "error", errMsg)
+		}
+		switch {
+		case status == StatusFailed:
+			s.logger.Error("mirror sync failed", logAttrs...)
+		case status == StatusCancelled || ar.failedCount.Load() > 0:
+			s.logger.Warn("mirror sync finished with issues", logAttrs...)
+		default:
+			s.logger.Info("mirror sync finished", logAttrs...)
+		}
 	}
 
 	fetcher, err := s.newFetcher(ctx, repo)
@@ -573,6 +590,12 @@ func (s *Service) executeSync(ctx context.Context, ar *activeRun, repo *reposito
 						return
 					}
 					ar.failedCount.Add(1)
+					s.logger.Warn("mirror package download failed",
+						"repo", repo.Name,
+						"path", entry.Path,
+						"url", entry.RemoteURL,
+						"error", err,
+					)
 					errMu.Lock()
 					if len(failedPaths) < 50 {
 						failedPaths = append(failedPaths, fmt.Sprintf("%s: %v", entry.Path, err))

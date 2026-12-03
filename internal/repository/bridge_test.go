@@ -1,6 +1,13 @@
 package repository
 
-import "testing"
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"artifact-registry/internal/httpclient"
+)
 
 func TestNormalizeAssetPath(t *testing.T) {
 	valid := map[string]string{
@@ -62,5 +69,26 @@ func TestValidateRepoName(t *testing.T) {
 	}
 	if err := validateRepoName("oci", "docker-local_1"); err != nil {
 		t.Errorf("valid lowercase oci name rejected: %v", err)
+	}
+}
+
+func TestWriteDomainHTTPError(t *testing.T) {
+	cases := []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"not found", ErrAssetNotFound, http.StatusNotFound},
+		{"ssrf blocked", fmt.Errorf("%w: restricted IP 10.227.5.52", httpclient.ErrSSRFBlocked), http.StatusForbidden},
+		{"metadata blocked", fmt.Errorf("%w: 169.254.169.254", httpclient.ErrMetadataAccess), http.StatusForbidden},
+		{"upstream unavailable", fmt.Errorf("%w: dial timeout", ErrUpstreamUnavailable), http.StatusBadGateway},
+		{"conflict", ErrAssetAlreadyExists, http.StatusConflict},
+	}
+	for _, tc := range cases {
+		rec := httptest.NewRecorder()
+		WriteDomainHTTPError(rec, tc.err)
+		if rec.Code != tc.status {
+			t.Errorf("%s: status = %d, want %d", tc.name, rec.Code, tc.status)
+		}
 	}
 }

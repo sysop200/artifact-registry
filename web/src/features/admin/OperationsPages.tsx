@@ -274,13 +274,16 @@ export function AuditLogPage() {
 // --- Outbound HTTP Proxy, SMTP, Webhooks ---
 
 export function HTTPProxyPage() {
+  const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ['http-proxy'], queryFn: api.getHTTPProxy });
   const [enabled, setEnabled] = useState(false);
   const [httpProxy, setHttpProxy] = useState('');
   const [httpsProxy, setHttpsProxy] = useState('');
   const [nonProxy, setNonProxy] = useState('');
+  const [allowCIDRs, setAllowCIDRs] = useState('');
   const [timeoutSec, setTimeoutSec] = useState('60');
   const [msg, setMsg] = useState('');
+  const [err, setErr] = useState('');
 
   useEffect(() => {
     if (data) {
@@ -288,6 +291,7 @@ export function HTTPProxyPage() {
       setHttpProxy(data.http_proxy_url ?? '');
       setHttpsProxy(data.https_proxy_url ?? '');
       setNonProxy((data.non_proxy_hosts ?? []).join(', '));
+      setAllowCIDRs((data.allow_private_cidrs ?? []).join('\n'));
       setTimeoutSec(String(data.timeout_sec ?? 60));
     }
   }, [data]);
@@ -297,17 +301,34 @@ export function HTTPProxyPage() {
       enabled,
       http_proxy_url: httpProxy,
       https_proxy_url: httpsProxy,
-      non_proxy_hosts: nonProxy.split(',').map((s) => s.trim()).filter(Boolean),
+      non_proxy_hosts: nonProxy.split(/[,\n]/).map((s) => s.trim()).filter(Boolean),
+      allow_private_cidrs: allowCIDRs.split(/[,\n]/).map((s) => s.trim()).filter(Boolean),
       timeout_sec: Number(timeoutSec) || 60,
     }),
-    onSuccess: () => setMsg('Настройки Outbound HTTP Proxy сохранены и применены.'),
+    onSuccess: (saved) => {
+      setErr('');
+      setMsg('Настройки исходящих HTTP-соединений и Anti-SSRF whitelist сохранены и применены без перезапуска.');
+      qc.setQueryData(['http-proxy'], saved);
+    },
+    onError: (e) => {
+      setMsg('');
+      setErr(e instanceof ApiError ? e.message : 'Ошибка сохранения настроек');
+    },
   });
+
+  const staticCIDRs = data?.config_allow_private_cidrs ?? [];
 
   return (
     <div className="max-w-3xl space-y-5">
-      <h1 className="text-xl font-bold flex items-center gap-2"><Globe className="w-5 h-5 text-[var(--ar-primary)]" /><span>Исходящий HTTP/HTTPS Прокси</span></h1>
-      <form onSubmit={(e) => { e.preventDefault(); saveMut.mutate(); }} className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-4">
-        {msg && <div className="p-2.5 rounded border border-[var(--ar-success)] text-sm">{msg}</div>}
+      <div>
+        <h1 className="text-xl font-bold flex items-center gap-2"><Globe className="w-5 h-5 text-[var(--ar-primary)]" /><span>Исходящий HTTP/HTTPS Прокси и Anti-SSRF</span></h1>
+        <p className="text-sm text-[var(--ar-text-muted)] mt-1">
+          Настройка корпоративного исходящего прокси и белого списка приватных IP/CIDR для каскадного проксирования и зеркалирования внутренних серверов.
+        </p>
+      </div>
+      <form onSubmit={(e) => { e.preventDefault(); setMsg(''); setErr(''); saveMut.mutate(); }} className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-4">
+        {msg && <div className="p-2.5 rounded border border-[var(--ar-success)] text-[var(--ar-success)] text-sm">{msg}</div>}
+        {err && <div className="p-2.5 rounded border border-[var(--ar-danger)] text-[var(--ar-danger)] text-sm">{err}</div>}
         <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
           <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
           <span>Использовать корпоративный исходящий прокси</span>
@@ -317,8 +338,32 @@ export function HTTPProxyPage() {
           <input value={httpsProxy} onChange={(e) => setHttpsProxy(e.target.value)} placeholder="http://proxy.corp:3128" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
         </div>
         <input value={nonProxy} onChange={(e) => setNonProxy(e.target.value)} placeholder="nonProxyHosts через запятую (localhost, *.corp.local)" className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
-        <input type="number" value={timeoutSec} onChange={(e) => setTimeoutSec(e.target.value)} placeholder="Таймаут (сек)" className="w-40 px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
-        <div><button type="submit" className="px-4 py-2 rounded-lg bg-[var(--ar-primary)] text-white text-sm font-semibold cursor-pointer">Сохранить</button></div>
+        <div className="space-y-1.5 pt-2 border-t border-[var(--ar-border)]">
+          <label className="block text-sm font-medium">
+            Разрешённые приватные IP / CIDR-подсети (Anti-SSRF whitelist)
+          </label>
+          <p className="text-xs text-[var(--ar-text-muted)]">
+            Укажите внутренние IP или CIDR через запятую или с новой строки (например, <code>10.227.5.52/32</code>, <code>10.0.0.0/8</code>, <code>192.168.0.0/16</code>). Адреса облачных метаданных (<code>169.254.169.254</code>) заблокированы безусловно.
+          </p>
+          <textarea
+            rows={3}
+            value={allowCIDRs}
+            onChange={(e) => setAllowCIDRs(e.target.value)}
+            placeholder={'10.227.5.52/32\n10.0.0.0/8'}
+            className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm font-mono"
+          />
+          {staticCIDRs.length > 0 && (
+            <div className="text-xs text-[var(--ar-text-muted)]">
+              Дополнительно задано в <code>config.yaml</code> (<code>outbound.allow_private_cidrs</code>):{' '}
+              <span className="font-mono">{staticCIDRs.join(', ')}</span>
+            </div>
+          )}
+        </div>
+        <div>
+          <label className="block text-xs text-[var(--ar-text-muted)] mb-1">Таймаут исходящего HTTP-запроса (сек)</label>
+          <input type="number" value={timeoutSec} onChange={(e) => setTimeoutSec(e.target.value)} placeholder="Таймаут (сек)" className="w-40 px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
+        </div>
+        <div><button type="submit" disabled={saveMut.isPending} className="px-4 py-2 rounded-lg bg-[var(--ar-primary)] text-white text-sm font-semibold cursor-pointer disabled:opacity-60">Сохранить</button></div>
       </form>
     </div>
   );
@@ -469,13 +514,21 @@ export function SupportLogsPage() {
 
       <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
         <pre className="text-xs font-mono max-h-[65vh] overflow-y-auto whitespace-pre-wrap space-y-1">
-          {logs.map((l, idx) => (
-            <div key={idx}>
-              <span className="text-[var(--ar-text-muted)]">{new Date(l.time).toLocaleTimeString('ru-RU')}</span>{' '}
-              <span className="font-semibold">[{l.level}]</span> {l.message}{' '}
-              {l.attrs && Object.keys(l.attrs).length > 0 ? JSON.stringify(l.attrs) : ''}
-            </div>
-          ))}
+          {logs.map((l, idx) => {
+            const lvlColor =
+              l.level === 'ERROR'
+                ? 'text-[var(--ar-danger)]'
+                : l.level === 'WARN'
+                  ? 'text-[var(--ar-warning)]'
+                  : '';
+            return (
+              <div key={idx} className={lvlColor}>
+                <span className="text-[var(--ar-text-muted)]">{new Date(l.time).toLocaleTimeString('ru-RU')}</span>{' '}
+                <span className="font-semibold">[{l.level}]</span> {l.message}{' '}
+                {l.attrs && Object.keys(l.attrs).length > 0 ? JSON.stringify(l.attrs) : ''}
+              </div>
+            );
+          })}
         </pre>
       </div>
     </div>

@@ -121,7 +121,11 @@ func (t *TeeHandler) Enabled(ctx context.Context, lvl slog.Level) bool {
 func (t *TeeHandler) Handle(ctx context.Context, r slog.Record) error {
 	attrs := make(map[string]any)
 	r.Attrs(func(a slog.Attr) bool {
-		attrs[a.Key] = a.Value.Any()
+		v := a.Value.Resolve().Any()
+		if errVal, ok := v.(error); ok {
+			v = errVal.Error()
+		}
+		attrs[a.Key] = v
 		return true
 	})
 	t.hub.Record(LogEntry{

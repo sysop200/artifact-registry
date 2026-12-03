@@ -738,7 +738,7 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 		OperationID: "system-http-put",
 		Method:      http.MethodPut,
 		Path:        "/api/v1/system/http",
-		Summary:     "Сохранить настройки исходящего HTTP/HTTPS прокси",
+		Summary:     "Сохранить настройки исходящего HTTP/HTTPS прокси и Anti-SSRF whitelist",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, in *struct {
 		Body httpclient.ProxySettings
@@ -750,7 +750,12 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 		if err := s.db.Freeze.CheckWritable(); err != nil {
 			return nil, mapDomainErr(err)
 		}
-		raw, _ := json.Marshal(in.Body)
+		if _, err := httpclient.ParseCIDRs(in.Body.AllowPrivateCIDRs); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
+		toSave := in.Body
+		toSave.ConfigAllowPrivateCIDRs = nil
+		raw, _ := json.Marshal(toSave)
 		if _, err := s.db.Pool.Exec(ctx, `
 			INSERT INTO system_settings (key, value, updated_at) VALUES ('http_proxy', $1, NOW())
 			ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
@@ -758,10 +763,23 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 			return nil, huma.Error500InternalServerError(err.Error())
 		}
 		if s.repoRT != nil && s.repoRT.HTTPClient != nil {
-			s.repoRT.HTTPClient.SetProxyConfig(in.Body)
+			if err := s.repoRT.HTTPClient.SetProxyConfig(toSave); err != nil {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
 		}
-		s.sec.RecordAudit(ctx, p.Username, "", "system", "http-proxy-update", "http_proxy", "success", nil)
-		return &struct{ Body httpclient.ProxySettings }{Body: in.Body}, nil
+		s.logger.Info("outbound http settings updated",
+			"by", p.Username,
+			"proxy_enabled", toSave.Enabled,
+			"allow_private_cidrs", toSave.AllowPrivateCIDRs,
+		)
+		s.sec.RecordAudit(ctx, p.Username, "", "system", "http-proxy-update", "http_proxy", "success", map[string]any{
+			"allow_private_cidrs": toSave.AllowPrivateCIDRs,
+		})
+		resp := toSave
+		if s.cfg != nil && len(s.cfg.Outbound.AllowPrivateCIDRs) > 0 {
+			resp.ConfigAllowPrivateCIDRs = append([]string(nil), s.cfg.Outbound.AllowPrivateCIDRs...)
+		}
+		return &struct{ Body httpclient.ProxySettings }{Body: resp}, nil
 	})
 
 	// --- Email (SMTP) ---
@@ -988,14 +1006,16 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 }
 
 func (s *Server) loadOutboundProxySettings(ctx context.Context) httpclient.ProxySettings {
+	st := httpclient.ProxySettings{TimeoutSec: 60}
 	var raw []byte
-	if err := s.db.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'http_proxy'`).Scan(&raw); err != nil {
-		return httpclient.ProxySettings{TimeoutSec: 60}
+	if err := s.db.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'http_proxy'`).Scan(&raw); err == nil {
+		_ = json.Unmarshal(raw, &st)
+		if st.TimeoutSec == 0 {
+			st.TimeoutSec = 60
+		}
 	}
-	var st httpclient.ProxySettings
-	_ = json.Unmarshal(raw, &st)
-	if st.TimeoutSec == 0 {
-		st.TimeoutSec = 60
+	if s.cfg != nil && len(s.cfg.Outbound.AllowPrivateCIDRs) > 0 {
+		st.ConfigAllowPrivateCIDRs = append([]string(nil), s.cfg.Outbound.AllowPrivateCIDRs...)
 	}
 	return st
 }

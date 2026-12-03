@@ -18,6 +18,23 @@
 
 ---
 
+## [1.1.1] — 2026-12-03
+
+### Добавлено
+- **Динамический Anti-SSRF whitelist в Web UI и API (`GET/PUT /api/v1/system/http`):**
+  - В раздел **Система → Исходящий HTTP/HTTPS Прокси и Anti-SSRF** добавлено поле **«Разрешённые приватные IP / CIDR-подсети (Anti-SSRF whitelist)»** (например, `10.227.5.52/32`, `10.0.0.0/8`, `192.168.0.0/16`) для каскадного проксирования и зеркалирования внутренних серверов без правки `config.yaml` и перезапуска сервиса.
+  - Белый список валидируется через `httpclient.ParseCIDRs`, сохраняется в `system_settings`, объединяется со статическим `outbound.allow_private_cidrs` из `config.yaml` (который отображается в UI для справки) и применяется на лету; адреса облачных метаданных (`169.254.169.254`, `169.254.170.2`, `100.100.100.200`, `fd00:ec2::254`) по-прежнему заблокированы безусловно.
+- **Сквозное структурированное логирование HTTP-запросов, ошибок и паник (`slog` → файл + Web UI Live Logs + Support ZIP):**
+  - В `internal/api/middleware.go` добавлены `requestLoggingMiddleware` (логирует `5xx` как `ERROR`, `4xx` как `WARN` с коротким фрагментом текста ошибки, `2xx`/`3xx` как `DEBUG` с исключением рекурсивного опроса `/api/v1/system/logs`) и `slogRecovererMiddleware` (логирует паники со стеком в `slog.Error`).
+  - Расширено логирование ошибок upstream в `ProxyEngine` (`internal/repository/proxy.go` — Anti-SSRF, сетевые/TLS-сбои, `5xx`, неожиданные `4xx`, отказ при блокировке без кэша), `OCI Proxy` (`internal/formats/oci/proxy.go`) и `Mirroring` (`internal/mirror/service.go` — ошибки `DryRun`, ошибки загрузки пакетов, статус `failed` теперь пишется на уровне `ERROR`).
+
+### Исправлено
+- **Сериализация ошибок в Web UI *Диагностика и логи* и `recent.log` (`Support ZIP`):** в `support.TeeHandler` атрибуты типа `error` теперь преобразуются в строку (`.Error()`), вместо пустого объекта `{}` при JSON-сериализации.
+- **HTTP-статус блокировки Anti-SSRF:** `repository.WriteDomainHTTPError` и `oci/proxy.go` теперь возвращают корректный `403 Forbidden` при срабатывании `ErrSSRFBlocked` / `ErrMetadataAccess` вместо `400 Bad Request` / `502 Bad Gateway`.
+- **Подсветка уровней в Web UI *Диагностика и логи*:** строки `ERROR` и `WARN` визуально выделяются цветом.
+
+---
+
 ## [1.1.0] — 2026-11-30
 
 ### Добавлено

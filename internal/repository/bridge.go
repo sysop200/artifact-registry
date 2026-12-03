@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"artifact-registry/internal/database"
+	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/security"
 
 	"github.com/go-chi/chi/v5"
@@ -371,7 +372,9 @@ func WriteDomainHTTPError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, ErrAssetNotFound), errors.Is(err, ErrRepositoryNotFound):
 		http.Error(w, err.Error(), http.StatusNotFound)
-	case errors.Is(err, ErrWriteDenied):
+	case errors.Is(err, ErrWriteDenied),
+		errors.Is(err, httpclient.ErrSSRFBlocked),
+		errors.Is(err, httpclient.ErrMetadataAccess):
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case errors.Is(err, ErrAssetAlreadyExists):
 		http.Error(w, err.Error(), http.StatusConflict)

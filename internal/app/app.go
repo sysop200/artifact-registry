@@ -332,12 +332,14 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 			sslSvc := ssl.NewService(a.DB, a.RepoRT.HTTPClient)
 			_ = sslSvc.ReloadTrustStore(ctx)
 
-			// Загружаем сохранённый Outbound HTTP Proxy
+			// Загружаем сохранённый Outbound HTTP Proxy и динамический Anti-SSRF whitelist
 			var proxyRaw []byte
 			if err := a.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'http_proxy'`).Scan(&proxyRaw); err == nil {
 				var ps httpclient.ProxySettings
 				if json.Unmarshal(proxyRaw, &ps) == nil {
-					a.RepoRT.HTTPClient.SetProxyConfig(ps)
+					if err := a.RepoRT.HTTPClient.SetProxyConfig(ps); err != nil {
+						logger.Warn("failed to apply saved outbound http settings", "error", err)
+					}
 				}
 			}
 

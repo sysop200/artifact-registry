@@ -57,3 +57,48 @@ func TestAntiSSRFValidateIP(t *testing.T) {
 		t.Errorf("cloud metadata MUST remain blocked even if whitelisted, got: %v", err)
 	}
 }
+
+func TestDynamicAntiSSRFWhitelist(t *testing.T) {
+	c, err := New(Options{
+		AllowPrivateCIDRs: []string{"192.168.10.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("New client: %v", err)
+	}
+
+	// До обновления 10.227.5.52 заблокирован, а статическая подсеть разрешена
+	if err := c.ValidateIP(net.ParseIP("10.227.5.52")); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("expected 10.227.5.52 blocked before update, got: %v", err)
+	}
+	if err := c.ValidateIP(net.ParseIP("192.168.10.5")); err != nil {
+		t.Fatalf("expected static CIDR allowed, got: %v", err)
+	}
+
+	// Некорректный CIDR должен возвращать ошибку и не ломать текущую конфигурацию
+	if err := c.SetProxyConfig(ProxySettings{AllowPrivateCIDRs: []string{"not-a-cidr"}}); err == nil {
+		t.Fatal("expected error for invalid CIDR")
+	}
+
+	// Горячее добавление динамического белого списка
+	if err := c.SetProxyConfig(ProxySettings{
+		AllowPrivateCIDRs: []string{"10.227.5.52", "172.20.0.0/16", "169.254.169.254/32"},
+	}); err != nil {
+		t.Fatalf("SetProxyConfig valid: %v", err)
+	}
+
+	if err := c.ValidateIP(net.ParseIP("10.227.5.52")); err != nil {
+		t.Errorf("dynamically whitelisted IP should be allowed, got: %v", err)
+	}
+	if err := c.ValidateIP(net.ParseIP("172.20.1.2")); err != nil {
+		t.Errorf("dynamically whitelisted CIDR should be allowed, got: %v", err)
+	}
+	if err := c.ValidateIP(net.ParseIP("192.168.10.5")); err != nil {
+		t.Errorf("static CIDR must remain allowed after dynamic update, got: %v", err)
+	}
+	if err := c.ValidateIP(net.ParseIP("10.227.5.53")); !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("non-whitelisted IP 10.227.5.53 should remain blocked, got: %v", err)
+	}
+	if err := c.ValidateIP(net.ParseIP("169.254.169.254")); !errors.Is(err, ErrMetadataAccess) {
+		t.Errorf("cloud metadata MUST remain blocked even in dynamic whitelist, got: %v", err)
+	}
+}

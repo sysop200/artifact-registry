@@ -28,7 +28,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.0"
+var AppVersion = "1.1.1"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -116,11 +116,12 @@ func (s *Server) buildRouter() {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
 	r.Use(middleware.RealIP)
-	r.Use(middleware.Recoverer)
+	r.Use(slogRecovererMiddleware(s.logger))
 	r.Use(securityHeadersMiddleware)
 	r.Use(corsMiddleware(s.cfg.Server.CORS))
 	r.Use(metricsMiddleware)
 	r.Use(authMiddleware(s.sec, s.cfg.Security))
+	r.Use(requestLoggingMiddleware(s.logger))
 	r.Use(csrfMiddleware(s.cfg.Security))
 
 	// Системные пробы и Prometheus

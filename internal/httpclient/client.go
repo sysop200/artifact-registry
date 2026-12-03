@@ -40,24 +40,53 @@ type Options struct {
 	AllowLoopback     bool
 }
 
-// ProxySettings задаёт настройки корпоративного исходящего HTTP/HTTPS прокси (ТЗ §4.7).
+// ProxySettings задаёт настройки корпоративного исходящего HTTP/HTTPS прокси и динамического Anti-SSRF whitelist (ТЗ §4.7).
 type ProxySettings struct {
-	Enabled       bool     `json:"enabled"`
-	HTTPProxyURL  string   `json:"http_proxy_url,omitempty"`
-	HTTPSProxyURL string   `json:"https_proxy_url,omitempty"`
-	NonProxyHosts []string `json:"non_proxy_hosts,omitempty"`
-	TimeoutSec    int      `json:"timeout_sec,omitempty"`
+	Enabled                 bool     `json:"enabled"`
+	HTTPProxyURL            string   `json:"http_proxy_url,omitempty"`
+	HTTPSProxyURL           string   `json:"https_proxy_url,omitempty"`
+	NonProxyHosts           []string `json:"non_proxy_hosts,omitempty"`
+	TimeoutSec              int      `json:"timeout_sec,omitempty"`
+	AllowPrivateCIDRs       []string `json:"allow_private_cidrs,omitempty"`
+	ConfigAllowPrivateCIDRs []string `json:"config_allow_private_cidrs,omitempty"`
+}
+
+// ParseCIDRs валидирует и преобразует список IP-адресов и CIDR-подсетей в []netip.Prefix.
+func ParseCIDRs(entries []string) ([]netip.Prefix, error) {
+	var parsed []netip.Prefix
+	for _, raw := range entries {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		if strings.Contains(raw, "/") {
+			p, err := netip.ParsePrefix(raw)
+			if err != nil {
+				return nil, fmt.Errorf("некорректная CIDR-подсеть %q: %w", raw, err)
+			}
+			parsed = append(parsed, p.Masked())
+		} else {
+			addr, err := netip.ParseAddr(raw)
+			if err != nil {
+				return nil, fmt.Errorf("некорректный IP-адрес %q: %w", raw, err)
+			}
+			addr = addr.Unmap()
+			parsed = append(parsed, netip.PrefixFrom(addr, addr.BitLen()))
+		}
+	}
+	return parsed, nil
 }
 
 // Client оборачивает http.Client с защитой от SSRF (на уровне DialContext), кастомным SSL TrustStore и Outbound Proxy.
 type Client struct {
-	mu         sync.RWMutex
-	httpClient *http.Client
-	transport  *http.Transport
-	userAgent  string
-	allowed    []netip.Prefix
-	allowLoop  bool
-	proxyCfg   ProxySettings
+	mu             sync.RWMutex
+	httpClient     *http.Client
+	transport      *http.Transport
+	userAgent      string
+	staticAllowed  []netip.Prefix
+	dynamicAllowed []netip.Prefix
+	allowLoop      bool
+	proxyCfg       ProxySettings
 }
 
 // New создаёт централизованный outbound HTTP-клиент с Anti-SSRF.
@@ -69,34 +98,18 @@ func New(opts Options) (*Client, error) {
 		opts.DialTimeout = 15 * time.Second
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "Artifact-Registry/0.2"
+		opts.UserAgent = "Artifact-Registry/1.1.1"
 	}
 
-	var allowed []netip.Prefix
-	for _, raw := range opts.AllowPrivateCIDRs {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
-		}
-		if strings.Contains(raw, "/") {
-			p, err := netip.ParsePrefix(raw)
-			if err != nil {
-				return nil, fmt.Errorf("invalid allow_private_cidrs entry %q: %w", raw, err)
-			}
-			allowed = append(allowed, p)
-		} else {
-			addr, err := netip.ParseAddr(raw)
-			if err != nil {
-				return nil, fmt.Errorf("invalid allow_private_cidrs IP %q: %w", raw, err)
-			}
-			allowed = append(allowed, netip.PrefixFrom(addr, addr.BitLen()))
-		}
+	allowed, err := ParseCIDRs(opts.AllowPrivateCIDRs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid allow_private_cidrs: %w", err)
 	}
 
 	c := &Client{
-		userAgent: opts.UserAgent,
-		allowed:   allowed,
-		allowLoop: opts.AllowLoopback,
+		userAgent:     opts.UserAgent,
+		staticAllowed: allowed,
+		allowLoop:     opts.AllowLoopback,
 	}
 
 	dialer := &net.Dialer{
@@ -156,15 +169,21 @@ func (c *Client) SetRootCAs(pool *x509.CertPool) {
 	c.transport.CloseIdleConnections()
 }
 
-// SetProxyConfig обновляет настройки исходящего корпоративного HTTP/HTTPS-прокси на лету.
-func (c *Client) SetProxyConfig(cfg ProxySettings) {
+// SetProxyConfig обновляет настройки исходящего корпоративного HTTP/HTTPS-прокси и динамического Anti-SSRF whitelist на лету.
+func (c *Client) SetProxyConfig(cfg ProxySettings) error {
+	dynAllowed, err := ParseCIDRs(cfg.AllowPrivateCIDRs)
+	if err != nil {
+		return err
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.proxyCfg = cfg
+	c.dynamicAllowed = dynAllowed
 	if cfg.TimeoutSec > 0 {
 		c.httpClient.Timeout = time.Duration(cfg.TimeoutSec) * time.Second
 	}
 	c.transport.CloseIdleConnections()
+	return nil
 }
 
 func (c *Client) resolveProxy(req *http.Request) (*url.URL, error) {
@@ -210,11 +229,26 @@ func (c *Client) ValidateIP(ip net.IP) error {
 		}
 	}
 
-	// 2. Проверяем явный whitelist
-	for _, allow := range c.allowed {
+	// 2. Проверяем явный whitelist (статический из config.yaml + динамический из Web UI/API)
+	c.mu.RLock()
+	matchedWhitelist := false
+	for _, allow := range c.staticAllowed {
 		if allow.Contains(addr) {
-			return nil
+			matchedWhitelist = true
+			break
 		}
+	}
+	if !matchedWhitelist {
+		for _, allow := range c.dynamicAllowed {
+			if allow.Contains(addr) {
+				matchedWhitelist = true
+				break
+			}
+		}
+	}
+	c.mu.RUnlock()
+	if matchedWhitelist {
+		return nil
 	}
 
 	// 3. Loopback разрешён только если явно включён allowLoopback (для dev/E2E)

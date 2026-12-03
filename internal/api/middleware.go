@@ -1,12 +1,16 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -119,6 +123,145 @@ func metricsMiddleware(next http.Handler) http.Handler {
 		httpRequestsTotal.WithLabelValues(r.Method, strconv.Itoa(status)).Inc()
 		httpRequestDuration.WithLabelValues(r.Method).Observe(time.Since(start).Seconds())
 	})
+}
+
+const maxLoggedErrorBodyBytes = 512
+
+type responseCaptureWriter struct {
+	http.ResponseWriter
+	status      int
+	wroteHeader bool
+	bytes       int64
+	errBuf      bytes.Buffer
+}
+
+func (rw *responseCaptureWriter) WriteHeader(code int) {
+	if !rw.wroteHeader {
+		rw.status = code
+		rw.wroteHeader = true
+	}
+	rw.ResponseWriter.WriteHeader(code)
+}
+
+func (rw *responseCaptureWriter) Write(p []byte) (int, error) {
+	if !rw.wroteHeader {
+		rw.status = http.StatusOK
+		rw.wroteHeader = true
+	}
+	if rw.status >= 400 && rw.errBuf.Len() < maxLoggedErrorBodyBytes {
+		rem := maxLoggedErrorBodyBytes - rw.errBuf.Len()
+		if len(p) > rem {
+			_, _ = rw.errBuf.Write(p[:rem])
+		} else {
+			_, _ = rw.errBuf.Write(p)
+		}
+	}
+	n, err := rw.ResponseWriter.Write(p)
+	rw.bytes += int64(n)
+	return n, err
+}
+
+func (rw *responseCaptureWriter) Flush() {
+	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (rw *responseCaptureWriter) Unwrap() http.ResponseWriter {
+	return rw.ResponseWriter
+}
+
+func slogRecovererMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			defer func() {
+				if rec := recover(); rec != nil {
+					if rec == http.ErrAbortHandler {
+						panic(rec)
+					}
+					if logger != nil {
+						logger.Error("http handler panic recovered",
+							"method", r.Method,
+							"path", r.URL.Path,
+							"client_ip", clientIP(r),
+							"request_id", middleware.GetReqID(r.Context()),
+							"panic", fmt.Sprint(rec),
+							"stack", string(debug.Stack()),
+						)
+					}
+					http.Error(w, http.StatusText(http.StatusInternalServerError), http.StatusInternalServerError)
+				}
+			}()
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func requestLoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if logger == nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			start := time.Now()
+			rw := &responseCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+			next.ServeHTTP(rw, r)
+
+			status := rw.status
+			if status == 0 {
+				status = http.StatusOK
+			}
+
+			// Избегаем рекурсивного логирования самого опроса системных логов и шума от проб при 2xx/3xx
+			if status < 400 {
+				switch r.URL.Path {
+				case "/api/v1/system/logs", "/api/v1/events/stream", "/healthz", "/readyz", "/metrics":
+					return
+				}
+			}
+
+			user := "anonymous"
+			if p := PrincipalFromContext(r.Context()); p != nil && p.Username != "" {
+				user = p.Username
+			}
+
+			attrs := []any{
+				"method", r.Method,
+				"path", r.URL.Path,
+				"status", status,
+				"duration_ms", time.Since(start).Milliseconds(),
+				"bytes", rw.bytes,
+				"client_ip", clientIP(r),
+				"user", user,
+			}
+			if reqID := middleware.GetReqID(r.Context()); reqID != "" {
+				attrs = append(attrs, "request_id", reqID)
+			}
+			if r.URL.RawQuery != "" {
+				attrs = append(attrs, "query", r.URL.RawQuery)
+			}
+			if status >= 400 {
+				ct := strings.ToLower(rw.Header().Get("Content-Type"))
+				if ct == "" || strings.Contains(ct, "text/") || strings.Contains(ct, "json") || strings.Contains(ct, "xml") {
+					snippet := strings.TrimSpace(rw.errBuf.String())
+					snippet = strings.Join(strings.Fields(snippet), " ")
+					if snippet != "" {
+						attrs = append(attrs, "error", snippet)
+					}
+				}
+			}
+
+			switch {
+			case status >= 500:
+				logger.Error("http request failed", attrs...)
+			case status >= 400:
+				logger.Warn("http request error", attrs...)
+			default:
+				logger.Debug("http request", attrs...)
+			}
+		})
+	}
 }
 
 func authMiddleware(sec *security.Service, cfg config.SecurityConfig) func(http.Handler) http.Handler {
