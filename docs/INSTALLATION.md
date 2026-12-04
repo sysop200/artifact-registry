@@ -274,6 +274,7 @@ server {
     proxy_set_header X-Real-IP         $remote_addr;
     proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
     proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header Connection        "";
 
     # Увеличенные таймауты для загрузки крупных Docker-слоёв и проксирования upstream
     proxy_connect_timeout 60s;
@@ -284,7 +285,6 @@ server {
     location /api/v1/events/stream {
         proxy_pass http://artifact_registry;
         proxy_http_version 1.1;
-        proxy_set_header Connection "";
         proxy_buffering off;
         proxy_cache off;
         proxy_read_timeout 3600s;
@@ -293,7 +293,6 @@ server {
     location / {
         proxy_pass http://artifact_registry;
         proxy_http_version 1.1;
-        proxy_set_header Connection "";
     }
 }
 ```

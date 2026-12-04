@@ -18,8 +18,8 @@ flowchart LR
 
 | Узел | IP / FQDN | ОС и ресурсы | Роль и ключевое состояние |
 |---|---|---|---|
-| **Сервер Artifact Registry** | `172.31.6.8` / `repo.cisec.local` | RED OS 8.0.3 (`x86_64`), `2 vCPU`, `4 ГБ RAM`, `/` (`44 ГБ`) + `/opt` (`200 ГБ ext4`, `/dev/nvme0n2p1`) | **Nginx 1.30.7** (TLS 443 + HTTP→HTTPS 301) → **Artifact Registry `v1.1.4`** (`127.0.0.1:8081`, `/opt/artifact-registry`, BlobStore `default`, `astralinux`, `pypi`, `npm`) + **PostgreSQL 18.6** (`127.0.0.1:5432`). SELinux `Disabled`, `firewalld` неактивен. |
-| **Клиентская АРМ №1 (RPM)** | `172.31.6.9` | RED OS 8.0.3 (`x86_64`, обновлена с 8.0 через `redos-8.0-proxy`), `2 vCPU`, `2 ГБ RAM`, `/` (`46 ГБ`) | Клиентская ОС для тестирования (`dnf`, `pip`, `npm`, `curl`, далее `docker`/`oci`). SELinux `Disabled`, `firewalld` удалён, `/etc/hosts` (`172.31.6.8 repo.cisec.local`), CA truststore, `/etc/yum.repos.d/RedOS-{Base,Updates}.repo` → `redos-8.0-proxy` (оригиналы в `/home/localadmin/yum.repos.d.backup/`), `python3-pip 25.1.1` (`~/.config/pip/pip.conf` + `~/.netrc` → `pypi-proxy`), `nodejs v26.13.0` + `npm 11.20.0` (`~/.npmrc` + PAT → `npm-proxy`). |
+| **Сервер Artifact Registry** | `172.31.6.8` / `repo.cisec.local` | RED OS 8.0.3 (`x86_64`), `2 vCPU`, `4 ГБ RAM`, `/` (`44 ГБ`) + `/opt` (`200 ГБ ext4`, `/dev/nvme0n2p1`) | **Nginx 1.30.7** (TLS 443 + HTTP→HTTPS 301) → **Artifact Registry `v1.1.4`** (`127.0.0.1:8081`, `/opt/artifact-registry`, BlobStore `default`, `astralinux`, `pypi`, `npm`, `docker`) + **PostgreSQL 18.6** (`127.0.0.1:5432`). SELinux `Disabled`, `firewalld` неактивен. |
+| **Клиентская АРМ №1 (RPM)** | `172.31.6.9` | RED OS 8.0.3 (`x86_64`, обновлена с 8.0 через `redos-8.0-proxy`), `2 vCPU`, `2 ГБ RAM`, `/` (`46 ГБ`) | Клиентская ОС для тестирования (`dnf`, `pip`, `npm`, `docker-ce 29.9.3`, `helm 4.3.0`, `curl`). SELinux `Disabled`, `firewalld` удалён, `/etc/hosts` (`172.31.6.8 repo.cisec.local`), CA truststore, `/etc/yum.repos.d/RedOS-{Base,Updates}.repo` → `redos-8.0-proxy` (оригиналы в `/home/localadmin/yum.repos.d.backup/`), `python3-pip 25.1.1` (`~/.config/pip/pip.conf` + `~/.netrc` → `pypi-proxy`), `nodejs v26.13.0` + `npm 11.20.0` (`~/.npmrc` + PAT → `npm-proxy`), `docker` / `helm` (`docker login` / `helm registry login repo.cisec.local`). |
 | **Клиентская АРМ №2 (APT/DEB)** | `172.31.6.10` (`astra-funtst`) | Astra Linux `1.8.7` (`1.8_x86-64`, Variant `se`, обновлена с `1.8.5` через `astralinux-1.8-proxy`, ядро `6.12.95-1-generic`), `2 vCPU`, `1.9 GiB RAM` (+ `4 GiB` swap), диск `50 ГБ` LVM (`/` `15G`, `/home` `11G`, `/boot` `1G`) | Клиентская ОС для тестирования APT/DEB (`apt 2.6.1`, `dpkg 1.21.22`, `dpkg-deb`, `curl`, `wget`, `gpg`, `openssl`, `python3 3.11.2`). Переведена в `multi-user.target` без GUI и лишних пакетов, `firewalld`/`ufw`/`apparmor` неактивны, в `/etc/hosts` добавлено `172.31.6.8 repo.cisec.local`, самоподписной сертификат `repo.cisec.local.crt` добавлен в системный CA truststore, `/etc/apt/sources.list` переключён на `https://repo.cisec.local/repository/astralinux-1.8-proxy/{repository-main,repository-extended}/` (оригинал сохранён в `/home/localadmin/apt.sources.list.backup`). |
 
 > **Разрешение на работу с клиентскими ВМ стенда:** на лабораторном стенде на клиентских ВМ **`172.31.6.9`** и **`172.31.6.10`** разрешено выполнять любые команды (включая установку/удаление пакетов, настройку ОС, перезагрузку и отключение) **без дополнительных запросов подтверждения**.
@@ -315,6 +315,7 @@ sudo dnf install -y postgresql18-server.x86_64 postgresql18-contrib.x86_64 nginx
        proxy_set_header X-Real-IP         $remote_addr;
        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
        proxy_set_header X-Forwarded-Proto $scheme;
+       proxy_set_header Connection        "";
 
        proxy_connect_timeout 60s;
        proxy_send_timeout    900s;
@@ -324,7 +325,6 @@ sudo dnf install -y postgresql18-server.x86_64 postgresql18-contrib.x86_64 nginx
        location /api/v1/events/stream {
            proxy_pass http://artifact_registry;
            proxy_http_version 1.1;
-           proxy_set_header Connection "";
            proxy_buffering off;
            proxy_cache off;
            proxy_read_timeout 3600s;
@@ -333,7 +333,6 @@ sudo dnf install -y postgresql18-server.x86_64 postgresql18-contrib.x86_64 nginx
        location / {
            proxy_pass http://artifact_registry;
            proxy_http_version 1.1;
-           proxy_set_header Connection "";
        }
    }
    ```
@@ -442,6 +441,25 @@ sudo dnf install -y postgresql18-server.x86_64 postgresql18-contrib.x86_64 nginx
   - Тест 2 (`axios@1.7.9` с транзитивными зависимостями, холодный кэш): `added 23 packages` за **`6,00 с`**, `require('axios')` проверен.
   - Тест 3 (`lodash@4.17.21` + `@types/node@22.10.0` в новый каталог с пустым локальным кэшем `--cache /tmp/npm-cache-2`, отдача из кэша AR): `added 3 packages` за **`1,22 с`**.
   - В Nginx зафиксированы **`60 × HTTP 200`**, **`1 × HTTP 201`** (`npm login`) и `3 × HTTP 405` (фоновый `POST /-/npm/v1/security/advisories/bulk`), **`0 ERROR`** в `registry.log`, в BlobStore `npm` закэшировано **`52` блоба** (`15 176 361` байт / `15M` на диске: `26` `npm_metadata` + `26` `npm_tarball`), `download_bytes: 27 776 644`.
+
+### 8.5. Docker / OCI Proxy (`dockerhub-proxy`, `ghcr-proxy`, `quay-proxy`)
+
+- **Общий BlobStore:** `docker` (`/opt/artifact-registry/data/blobs/docker`)
+- **Настроенные прокси-репозитории (`format: oci`, `type: proxy`, Path-routing `https://repo.cisec.local/v2/<repo>/...`):**
+  1. **`dockerhub-proxy`** → `https://registry-1.docker.io` (`oci.index_type: "HUB"` — автоматическое сопоставление коротких имён Docker Hub в `library/*`).
+  2. **`ghcr-proxy`** → `https://ghcr.io` (`oci.index_type: "REGISTRY"` — нативные OCI-образы и Helm OCI-чарты).
+  3. **`quay-proxy`** → `https://quay.io` (`oci.index_type: "REGISTRY"` — независимый Docker/OCI-реестр с S3/CDN-редиректами).
+- **Дополнительные настройки на сервере, выявленные при тесте:**
+  - В `/etc/nginx/conf.d/artifact-registry.conf` директива `proxy_set_header Connection "";` перенесена на уровень `server {}` (ранее внутри `location /` она сбрасывала наследование `Host` и `X-Forwarded-Proto`, из-за чего `/v2/` отдавал `realm="http://artifact_registry/v2/token"`).
+  - В параметрах исходящего HTTP (`PUT /api/v1/system/http`) `timeout_sec` увеличен с `60` до `300` с для стабильной загрузки слоёв через медленный CloudFront CDN Docker Hub (`~97 КБ/с` на `alpine:3.21`).
+- **Проверка на клиенте `172.31.6.9` (`docker-ce 29.9.3`, `helm 4.3.0`):**
+  - `docker login repo.cisec.local` и `helm registry login repo.cisec.local` → `Login Succeeded` (Bearer JWT `/v2/token`).
+  - `dockerhub-proxy/hello-world:latest`: холодный pull `2,21 с`, запуск контейнера успешен, тёплый pull `0,39 с`.
+  - `dockerhub-proxy/alpine:3.21`: холодный pull `39,07 с` (`3.21.10`), тёплый pull `0,56 с`.
+  - `ghcr-proxy/stefanprodan/podinfo:6.7.1` (OCI Index, 7 слоёв): холодный pull `5,87 с`, `./podinfo --version` → `6.7.1`, тёплый pull `1,55 с`.
+  - `helm pull oci://repo.cisec.local/ghcr-proxy/stefanprodan/charts/podinfo --version 6.7.1` (OCI Manifest): холодный pull `1,64 с` (`podinfo-6.7.1.tgz`), тёплый pull `0,30 с`.
+  - `quay-proxy/prometheus/busybox:latest`: холодный pull `3,08 с`, запуск `echo "quay-proxy-ok"` успешен, тёплый pull `0,51 с`.
+  - В BlobStore `docker` закэшировано **`30` блобов** (`35 898 049` байт / `35M` на диске), `download_bytes: 71 737 987`; в Nginx по `/v2/*` зафиксированы `73 × HTTP 200` (и `18 × HTTP 401` challenge при handshake), после корректировки таймаута `timeout_sec: 300` — **`0 ERROR`** в `registry.log`.
 
 ---
 
