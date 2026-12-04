@@ -1,9 +1,12 @@
 package httpclient
 
 import (
+	"context"
 	"errors"
 	"net"
+	"strconv"
 	"testing"
+	"time"
 )
 
 func TestAntiSSRFValidateIP(t *testing.T) {
@@ -100,5 +103,46 @@ func TestDynamicAntiSSRFWhitelist(t *testing.T) {
 	}
 	if err := c.ValidateIP(net.ParseIP("169.254.169.254")); !errors.Is(err, ErrMetadataAccess) {
 		t.Errorf("cloud metadata MUST remain blocked even in dynamic whitelist, got: %v", err)
+	}
+}
+
+func TestDialValidatedIPsStaggeredFallback(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+
+	_, portStr, _ := net.SplitHostPort(ln.Addr().String())
+	portNum, _ := strconv.Atoi(portStr)
+	if portNum <= 0 {
+		t.Fatalf("unexpected port %s", portStr)
+	}
+
+	// Первый IP — TEST-NET-1 (недоступен / таймаут), второй — рабочий loopback.
+	// С staggered Happy Eyeballs подключение должно пройти за < 2s вместо 5s таймаута.
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	start := time.Now()
+	conn, err := dialValidatedIPs(context.Background(), dialer, "tcp", portStr, []net.IP{
+		net.ParseIP("192.0.2.1"),
+		net.ParseIP("127.0.0.1"),
+	})
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("dialValidatedIPs failed: %v", err)
+	}
+	_ = conn.Close()
+	if elapsed > 2*time.Second {
+		t.Fatalf("expected staggered fallback in < 2s, took %v", elapsed)
 	}
 }

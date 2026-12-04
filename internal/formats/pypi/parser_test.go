@@ -64,3 +64,24 @@ func TestParseWheelAndSdist(t *testing.T) {
 		t.Fatalf("unexpected sdist metadata: %+v", smeta)
 	}
 }
+
+func TestResolveProxyPackageTargetPEP658(t *testing.T) {
+	kv := map[string]string{
+		"packages/requests/requests-2.32.3-py3-none-any.whl": "https://files.pythonhosted.org/packages/f9/9b/requests-2.32.3-py3-none-any.whl",
+	}
+	lookup := func(k string) (string, bool) {
+		v, ok := kv[k]
+		return v, ok
+	}
+
+	u, isMeta := resolveProxyPackageTarget("packages/requests/requests-2.32.3-py3-none-any.whl", lookup, "https://pypi.org")
+	if isMeta || u != kv["packages/requests/requests-2.32.3-py3-none-any.whl"] {
+		t.Fatalf("unexpected wheel target: %q isMeta=%v", u, isMeta)
+	}
+
+	u, isMeta = resolveProxyPackageTarget("packages/requests/requests-2.32.3-py3-none-any.whl.metadata", lookup, "https://pypi.org")
+	wantMeta := kv["packages/requests/requests-2.32.3-py3-none-any.whl"] + ".metadata"
+	if !isMeta || u != wantMeta {
+		t.Fatalf("unexpected PEP 658 metadata target: %q (want %q) isMeta=%v", u, wantMeta, isMeta)
+	}
+}

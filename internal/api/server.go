@@ -28,7 +28,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.3"
+var AppVersion = "1.1.4"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {

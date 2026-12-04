@@ -18,6 +18,16 @@
 
 ---
 
+## [1.1.4] — 2026-12-04
+
+### Исправлено и улучшено
+- **Staggered Happy Eyeballs в `internal/httpclient/client.go`:**
+  - В `safeDialContext` / `dialValidatedIPs` реализован параллельно-ступенчатый перебор проверенных IP-адресов с шагом `250 мс` и приоритетом IPv4 (после полной Anti-SSRF проверки всех записей DNS). Устраняет 15-секундные таймауты при обращении к CDN-репозиториям вроде `pypi.org` и `files.pythonhosted.org`, когда часть IP из DNS-ротации недоступна. Добавлен unit-тест `TestDialValidatedIPsStaggeredFallback`.
+- **Поддержка PEP 658 (`.whl.metadata`) в `internal/formats/pypi/pypi.go`:**
+  - `handleProxyPackage` (`resolveProxyPackageTarget`) теперь резолвит запросы `<package>.whl.metadata` современных клиентов `pip` (23.3+ / 25.x) через сохранённый URL пакета в `format_kv` (`files.pythonhosted.org`) с кэшированием как `pypi_metadata` (устраняет `404 Not Found` при проксировании PyPI). Добавлен unit-тест `TestResolveProxyPackageTargetPEP658`.
+
+---
+
 ## [1.1.3] — 2026-12-04
 
 ### Добавлено

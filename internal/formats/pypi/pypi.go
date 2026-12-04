@@ -442,14 +442,31 @@ func (p *Plugin) handleProxySimplePkg(w http.ResponseWriter, r *http.Request, re
 	repository.ServeAsset(w, r, rt, ab, repository.ServeOptions{})
 }
 
-func (p *Plugin) handleProxyPackage(w http.ResponseWriter, r *http.Request, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
-	overrideURL, found, _ := rt.Manager.GetKV(r.Context(), repo.ID, kvUpstreamURLCat, assetPath)
-	if !found {
-		overrideURL = strings.TrimRight(repo.Config.Proxy.RemoteURL, "/") + "/" + assetPath
+func resolveProxyPackageTarget(assetPath string, lookupKV func(key string) (string, bool), remoteURL string) (overrideURL string, isPEP658Meta bool) {
+	isPEP658Meta = strings.HasSuffix(assetPath, ".metadata")
+	if u, ok := lookupKV(assetPath); ok && u != "" {
+		return u, isPEP658Meta
 	}
-	meta, _ := parseFromFilename(path.Base(assetPath))
+	if isPEP658Meta {
+		basePath := strings.TrimSuffix(assetPath, ".metadata")
+		if baseURL, ok := lookupKV(basePath); ok && baseURL != "" {
+			return baseURL + ".metadata", true
+		}
+	}
+	return strings.TrimRight(remoteURL, "/") + "/" + assetPath, isPEP658Meta
+}
+
+func (p *Plugin) handleProxyPackage(w http.ResponseWriter, r *http.Request, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
+	overrideURL, isPEP658Meta := resolveProxyPackageTarget(assetPath, func(key string) (string, bool) {
+		v, ok, _ := rt.Manager.GetKV(r.Context(), repo.ID, kvUpstreamURLCat, key)
+		return v, ok
+	}, repo.Config.Proxy.RemoteURL)
+
+	kind := "pypi_package"
 	var comp *repository.ComponentCoord
-	if meta != nil {
+	if isPEP658Meta {
+		kind = "pypi_metadata"
+	} else if meta, _ := parseFromFilename(path.Base(assetPath)); meta != nil {
 		comp = &repository.ComponentCoord{
 			Namespace: "pypi",
 			Name:      meta.NormalizedName,
@@ -458,8 +475,8 @@ func (p *Plugin) handleProxyPackage(w http.ResponseWriter, r *http.Request, repo
 		}
 	}
 	ab, err := rt.Proxy.Fetch(r.Context(), repo, assetPath, "", repository.ProxyFetchOptions{
-		IsMetadata:  false,
-		Kind:        "pypi_package",
+		IsMetadata:  isPEP658Meta,
+		Kind:        kind,
 		Component:   comp,
 		OverrideURL: overrideURL,
 	})

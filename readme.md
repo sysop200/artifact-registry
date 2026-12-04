@@ -4,9 +4,9 @@
 
 Поставляется в виде **единого статического бинарного файла** (`CGO_ENABLED=0`, ~21 МБ) без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.0` (реализованы Фазы 0–4.5 дорожной карты, включая Mirroring RPM/APT)  
+> **Текущая версия:** `v1.1.4` (Фазы 0–4.5 дорожной карты + патчи `v1.1.1`–`v1.1.4`)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
-> **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Инструкция по установке](docs/INSTALLATION.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
+> **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (общая)](docs/INSTALLATION.md) · [Установка (RHEL + удалённая БД)](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md) · [Лабораторный стенд](docs/setup_laboratory_stend.md)
 
 ---
 
@@ -32,16 +32,16 @@
 - **Единый бинарник со встроенным UI:** фронтенд (React 19 + TypeScript + Vite 6 + Tailwind v4) компилируется и встраивается прямо в Go-исполняемый файл через `//go:embed`. Для запуска на сервере требуется только сам бинарник и доступ к PostgreSQL 16+.
 - **Поддерживаемые типы репозиториев:**
   - `hosted` — собственные приватные/корпоративные репозитории для публикации артефактов;
-  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/RHEL-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream и отдачей stale-кэша;
+  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream, отдачей stale-кэша и **staggered Happy Eyeballs** (`250 мс`) при недоступности части CDN IP;
   - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron): поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора), переключатель очистки устаревших пакетов (**`prune`**), предварительная оценка объёма (**Dry-Run**), пул воркеров (`1..16`), ограничение скорости (МБ/с), проверка `SHA-256` и квот диска, live-прогресс по SSE.
-- **Поддерживаемые форматы артефактов (`v1.1.0`):**
+- **Поддерживаемые форматы артефактов (`v1.1.4`):**
 
 | Формат | Возможности (`hosted`, `proxy`, `mirroring`) |
 |---|---|
 | **`raw`** | `hosted` / `proxy`: произвольные файлы и иерархические каталоги, `PUT`/`GET`/`HEAD`/`DELETE`, HTTP `Range` (`206`), `ETag`/`304`, `?describe=json`. |
-| **`apt`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.deb`, автоматическая генерация индексов `Packages` (`.gz`/`.xz`), `Release`, криптографическая подпись **GPG** (`InRelease`, `Release.gpg`), проксирование и полное локальное зеркалирование Debian/Ubuntu/Astra/Kali. |
-| **`rpm`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.rpm`, генерация `repodata` (`repomd.xml`, `primary.xml.gz`, `filelists.xml.gz`, `other.xml.gz`), подпись **GPG** (`repomd.xml.asc`), проксирование и полное локальное зеркалирование RHEL/Rocky/AlmaLinux/RED OS. |
-| **`pypi`** | `hosted` / `proxy`: совместимость с **PEP 503** (Simple HTML) и **PEP 691** (Simple JSON), публикация через `twine upload`, разбор метаданных `.whl` и `.tar.gz`, проксирование PyPI с перезаписью ссылок на локальный реестр. |
+| **`apt`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.deb`, автоматическая генерация индексов `Packages` (`.gz`/`.xz`), `Release`, криптографическая подпись **GPG** (`InRelease`, `Release.gpg`), проксирование (включая объединённый прокси с `subpaths` и автообнаружением из `InRelease`/`Release`) и полное локальное зеркалирование Debian/Ubuntu/Astra/Kali. |
+| **`rpm`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.rpm`, генерация `repodata` (`repomd.xml`, `primary.xml.gz`, `filelists.xml.gz`, `other.xml.gz`), подпись **GPG** (`repomd.xml.asc`), проксирование (включая `subpaths` и автообнаружение `*/repodata/repomd.xml`) и полное локальное зеркалирование RHEL/Rocky/AlmaLinux/RED OS. |
+| **`pypi`** | `hosted` / `proxy`: совместимость с **PEP 503** (Simple HTML), **PEP 691** (Simple JSON) и **PEP 658** (`.whl.metadata`), публикация через `twine upload`, разбор метаданных `.whl` и `.tar.gz`, проксирование PyPI с перезаписью ссылок на локальный реестр. |
 | **`npm`** | `hosted` / `proxy`: обычные и `@scope/package` пакеты, packument JSON, `dist-tags`, `npm login` / `npm publish` / `npm unpublish`, поиск, кэширующее проксирование `registry.npmjs.org`. |
 | **`docker` / `oci`** | `hosted` / `proxy`: единый реестр **Docker Registry v2 + OCI Distribution v1.1**: path-routing на основном порту и динамические выделенные порты (`OCIListenerManager`), встроенный Bearer JWT-эндпоинт `/v2/token`, chunked uploads, cross-repo mount, OCI Artifacts / **Helm OCI** / `referrers`, проксирование Docker Hub / GHCR. |
 
@@ -51,7 +51,7 @@
   - Ролевая модель **RBAC** с гранулярными правами `ar:<domain>:<format>:<repo>:<action>`, описанием назначения каждой привилегии/роли и **Content Selectors (CSEL)**;
   - Строгий **анонимный доступ**: по умолчанию выключен; при включении открывает **только просмотр и скачивание из явно отмеченных репозиториев** (`FilterAnonymousReadOnlyPermissions`), без какого-либо доступа к созданию/редактированию/администрированию;
   - Аутентификация через JWT-сессии (HttpOnly Cookie + таблица отозванных токенов `revoked_jwts`), CSRF-защита, персональные **User Tokens / PAT** для CI/CD, обязательная смена начального пароля `admin` (Onboarding);
-  - **Anti-SSRF** на уровне `DialContext` (адрес облачных метаданных `169.254.169.254` заблокирован всегда; приватные подсети открываются только явным белым списком CIDR);
+  - **Anti-SSRF** на уровне `DialContext` (адрес облачных метаданных `169.254.169.254` заблокирован всегда; приватные подсети открываются через статический `config.yaml` или динамический whitelist CIDR в Web UI без рестарта);
   - Полный журнал аудита действий (`audit_logs`) с автоматической фиксацией **IP-адреса клиента**.
 - **Политики управления контентом и автоматизация:**
   - **Content Selectors (CSEL):** язык фильтрации (`format`, `path`, `coordinate.*`, операторы `==`, `!=`, `=^`, `=~`, `&&`, `||`) с безопасной компиляцией в параметризованный SQL и предпросмотром;
@@ -63,8 +63,8 @@
   - **Outbound HTTP/HTTPS Proxy** с `nonProxyHosts` и горячим применением без рестарта;
   - **SMTP-уведомления** (`none`/`starttls`/`tls`) и **Webhooks** (асинхронная очередь с ретраями и подписью `X-ArtifactRegistry-Signature-256` HMAC-SHA256);
   - **REST API OpenAPI 3.1** (`/api/docs`, `/api/openapi.json`, ошибки RFC 7807), **Prometheus** (`/metrics`), пробы `/healthz` и `/readyz`, события реального времени **SSE** (`/api/v1/events/stream`);
-  - **Log Viewer** с динамическим переключением уровня `slog` на лету и генератор санитизированного **Support ZIP** (с автоматическим маскированием секретов `***REDACTED***`);
-  - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, древовидный просмотр (`BrowseNode`) с **мгновенной генерацией конфигурации подключения репозитория в ОС**, полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов, редактирование репозиториев и полное администрирование.
+  - **Log Viewer** со сквозным структурированным логированием HTTP-запросов/ошибок (`5xx`→`ERROR`, `4xx`→`WARN`), динамическим переключением уровня `slog` на лету и генератором санитизированного **Support ZIP** (с автоматическим маскированием секретов `***REDACTED***`);
+  - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, навигация по форматам (`RAW`, `APT`, `RPM`, `PyPI`, `npm`, `OCI`) в подменю «Обзор», древовидный просмотр (`BrowseNode`) с **мгновенной генерацией и автоопределением конфигурации подключения репозитория в ОС** (включая подсказки аутентификации), полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов, редактирование репозиториев и полное администрирование.
 
 ---
 
@@ -249,9 +249,13 @@ artifact-registry/
 │   ├── TECHNICAL_SPEC_GO.md       # Полное техническое задание (редакция v2.0)
 │   ├── ROADMAP.md                 # Дорожная карта разработки
 │   ├── INSTALLATION.md            # Подробное руководство по установке, Nginx TLS и бэкапам
+│   ├── standalone_install/        # Конфиги и инструкция для RHEL/РЕД ОС + удалённый PostgreSQL
+│   ├── setup_laboratory_stend.md  # Документация лабораторного стенда и результатов приёмки
 │   ├── PREPROD_TESTING_PLAN.md    # Приёмочный план тестирования всех 6 форматов
 │   ├── SESSION_HANDOFF.md         # Срез состояния разработки
 │   └── install-artifact-registry.sh # Скрипт автоматической установки, обновления и очистки
+├── manuals/                       # Шаблон автономной HTML-инструкции администратора (к доработке в v2.0)
+├── CHANGELOG.md                   # История изменений по версиям
 ├── internal/
 │   ├── api/                       # HTTP-сервер, middleware, OpenAPI 3.1 (huma/v2), SSE
 │   ├── app/                       # Сборка зависимостей и 9-фазный LifecycleManager
@@ -425,7 +429,7 @@ make build
 
 # 3. Проверить собранный бинарник
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.1.0
+# Ожидаемый вывод: artifact-registry 1.1.4
 ```
 
 > **Примечание для разработчиков:** `vite build` очищает каталог `web/dist/` (включая `web/dist/.gitkeep`). Перед `git commit` убедитесь, что `web/dist/.gitkeep` присутствует (`touch web/dist/.gitkeep`).
@@ -577,7 +581,7 @@ make clean           # Удаление ./bin и ./web/dist
 
 ## 8. Дорожная карта (`v2.0`)
 
-Текущий релиз **`v1.1.0`** (Фазы 0–4.5, включая Mirroring для `rpm` и `apt`) полностью завершён. В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
+Текущий релиз **`v1.1.4`** (Фазы 0–4.5, включая Mirroring для `rpm` и `apt` и серию эксплуатационных патчей `v1.1.1`–`v1.1.4`) полностью завершён и проверен на лабораторном стенде (`RPM`, `APT`, `PyPI` Proxy). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
 
 - **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI.
 - **`S3BlobStore`:** объектное хранилище (AWS S3, MinIO, Ceph RGW, Yandex Object Storage) с Multipart Upload, SSE-S3/KMS и пакетным удалением.

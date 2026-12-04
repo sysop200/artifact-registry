@@ -98,7 +98,7 @@ func New(opts Options) (*Client, error) {
 		opts.DialTimeout = 15 * time.Second
 	}
 	if opts.UserAgent == "" {
-		opts.UserAgent = "Artifact-Registry/1.1.2"
+		opts.UserAgent = "Artifact-Registry/1.1.4"
 	}
 
 	allowed, err := ParseCIDRs(opts.AllowPrivateCIDRs)
@@ -296,22 +296,135 @@ func (c *Client) safeDialContext(dialer *net.Dialer) func(ctx context.Context, n
 			return nil, fmt.Errorf("host %q resolved to no addresses", host)
 		}
 
-		var validIPs []net.IP
+		var v4IPs, v6IPs []net.IP
+		seen := make(map[string]struct{}, len(ips))
 		for _, ipAddr := range ips {
 			if err := c.ValidateIP(ipAddr.IP); err != nil {
 				return nil, err
 			}
-			validIPs = append(validIPs, ipAddr.IP)
-		}
-
-		var lastErr error
-		for _, ip := range validIPs {
-			conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
-			if dialErr == nil {
-				return conn, nil
+			key := ipAddr.IP.String()
+			if _, ok := seen[key]; ok {
+				continue
 			}
-			lastErr = dialErr
+			seen[key] = struct{}{}
+			if ipAddr.IP.To4() != nil {
+				v4IPs = append(v4IPs, ipAddr.IP)
+			} else {
+				v6IPs = append(v6IPs, ipAddr.IP)
+			}
 		}
-		return nil, lastErr
+		validIPs := append(v4IPs, v6IPs...)
+
+		return dialValidatedIPs(ctx, dialer, network, port, validIPs)
 	}
+}
+
+// dialValidatedIPs реализует staggered Happy Eyeballs подключение по проверенным IP-адресам,
+// чтобы один недоступный/blackholed IP в DNS-ротации CDN не вызывал 15-секундный таймаут.
+func dialValidatedIPs(ctx context.Context, dialer *net.Dialer, network, port string, ips []net.IP) (net.Conn, error) {
+	if len(ips) == 0 {
+		return nil, errors.New("no valid IP addresses to dial")
+	}
+	if len(ips) == 1 {
+		return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].String(), port))
+	}
+
+	timeout := dialer.Timeout
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	var (
+		mu     sync.Mutex
+		closed bool
+	)
+	winCh := make(chan net.Conn, 1)
+	errCh := make(chan error, len(ips))
+
+	startAttempt := func(ip net.IP) {
+		target := net.JoinHostPort(ip.String(), port)
+		go func() {
+			conn, err := dialer.DialContext(dialCtx, network, target)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			mu.Lock()
+			if closed {
+				mu.Unlock()
+				_ = conn.Close()
+				return
+			}
+			closed = true
+			mu.Unlock()
+			cancel()
+			winCh <- conn
+		}()
+	}
+
+	const stagger = 250 * time.Millisecond
+	timer := time.NewTimer(stagger)
+	defer timer.Stop()
+
+	nextIdx := 0
+	completedErrs := 0
+	var lastErr error
+
+	startAttempt(ips[nextIdx])
+	nextIdx++
+
+	for completedErrs < len(ips) {
+		if nextIdx >= len(ips) {
+			timer.Stop()
+		}
+		select {
+		case conn := <-winCh:
+			return conn, nil
+		case err := <-errCh:
+			lastErr = err
+			completedErrs++
+			if nextIdx < len(ips) {
+				startAttempt(ips[nextIdx])
+				nextIdx++
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				timer.Reset(stagger)
+			}
+		case <-timer.C:
+			if nextIdx < len(ips) {
+				startAttempt(ips[nextIdx])
+				nextIdx++
+				timer.Reset(stagger)
+			}
+		case <-dialCtx.Done():
+			mu.Lock()
+			closed = true
+			mu.Unlock()
+			select {
+			case conn := <-winCh:
+				return conn, nil
+			default:
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, dialCtx.Err()
+		}
+	}
+
+	mu.Lock()
+	closed = true
+	mu.Unlock()
+	select {
+	case conn := <-winCh:
+		return conn, nil
+	default:
+	}
+	return nil, lastErr
 }

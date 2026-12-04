@@ -1,6 +1,6 @@
 # Дорожная карта разработки (Roadmap) — Artifact Registry
 
-> **Текущий статус:** **Релиз v1.1.0 полностью завершён и проверен (Фазы 0–4.5 ✅; 14 пакетов unit `-race` + live PostgreSQL E2E по всем форматам, Mirroring RPM/APT и подсистемам + единый статический бинарник с React 19 SPA).**  
+> **Текущий статус:** **Релиз v1.1.0 + эксплуатационные патчи `v1.1.1`–`v1.1.4` полностью завершены и проверены (Фазы 0–4.5 ✅; 16 пакетов unit `-race` + live PostgreSQL E2E + стендовая проверка RPM, APT и PyPI Proxy + единый статический бинарник с React 19 SPA).**  
 > **Следующая фаза (v2.0):** **Фаза 5 — OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA, форматы `maven2`, `helm` (classic `index.yaml`), `nuget` и Air-Gap Transfer**  
 > **Техническое задание:** [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md) (Редакция v2.0)  
 > **Целевой стек:** Go 1.27+, PostgreSQL 16+, `chi`, `huma/v2` (OpenAPI 3.1), `pgx/v5` + `goose`, `FileBlobStore`, React 19 + TS + Vite 6 + Tailwind v4 (`//go:embed`, сине-бежевая палитра, RU)
