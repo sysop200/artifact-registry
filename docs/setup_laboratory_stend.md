@@ -18,8 +18,8 @@ flowchart LR
 
 | Узел | IP / FQDN | ОС и ресурсы | Роль и ключевое состояние |
 |---|---|---|---|
-| **Сервер Artifact Registry** | `172.31.6.8` / `repo.cisec.local` | RED OS 8.0.3 (`x86_64`), `2 vCPU`, `4 ГБ RAM`, `/` (`44 ГБ`) + `/opt` (`200 ГБ ext4`, `/dev/nvme0n2p1`) | **Nginx 1.30.7** (TLS 443 + HTTP→HTTPS 301) → **Artifact Registry `v1.1.4`** (`127.0.0.1:8081`, `/opt/artifact-registry`, BlobStore `default`, `astralinux`, `pypi`) + **PostgreSQL 18.6** (`127.0.0.1:5432`). SELinux `Disabled`, `firewalld` неактивен. |
-| **Клиентская АРМ №1 (RPM)** | `172.31.6.9` | RED OS 8.0.3 (`x86_64`, обновлена с 8.0 через `redos-8.0-proxy`), `2 vCPU`, `2 ГБ RAM`, `/` (`46 ГБ`) | Клиентская ОС для тестирования (`dnf`, `pip`, `curl`, далее `npm`, `docker`/`oci`). SELinux `Disabled`, `firewalld` удалён, `/etc/hosts` (`172.31.6.8 repo.cisec.local`), CA truststore, `/etc/yum.repos.d/RedOS-{Base,Updates}.repo` → `redos-8.0-proxy` (оригиналы в `/home/localadmin/yum.repos.d.backup/`), установлен `python3-pip` (`25.1.1`) и настроены `~/.config/pip/pip.conf` + `~/.netrc` → `pypi-proxy`. |
+| **Сервер Artifact Registry** | `172.31.6.8` / `repo.cisec.local` | RED OS 8.0.3 (`x86_64`), `2 vCPU`, `4 ГБ RAM`, `/` (`44 ГБ`) + `/opt` (`200 ГБ ext4`, `/dev/nvme0n2p1`) | **Nginx 1.30.7** (TLS 443 + HTTP→HTTPS 301) → **Artifact Registry `v1.1.4`** (`127.0.0.1:8081`, `/opt/artifact-registry`, BlobStore `default`, `astralinux`, `pypi`, `npm`) + **PostgreSQL 18.6** (`127.0.0.1:5432`). SELinux `Disabled`, `firewalld` неактивен. |
+| **Клиентская АРМ №1 (RPM)** | `172.31.6.9` | RED OS 8.0.3 (`x86_64`, обновлена с 8.0 через `redos-8.0-proxy`), `2 vCPU`, `2 ГБ RAM`, `/` (`46 ГБ`) | Клиентская ОС для тестирования (`dnf`, `pip`, `npm`, `curl`, далее `docker`/`oci`). SELinux `Disabled`, `firewalld` удалён, `/etc/hosts` (`172.31.6.8 repo.cisec.local`), CA truststore, `/etc/yum.repos.d/RedOS-{Base,Updates}.repo` → `redos-8.0-proxy` (оригиналы в `/home/localadmin/yum.repos.d.backup/`), `python3-pip 25.1.1` (`~/.config/pip/pip.conf` + `~/.netrc` → `pypi-proxy`), `nodejs v26.13.0` + `npm 11.20.0` (`~/.npmrc` + PAT → `npm-proxy`). |
 | **Клиентская АРМ №2 (APT/DEB)** | `172.31.6.10` (`astra-funtst`) | Astra Linux `1.8.7` (`1.8_x86-64`, Variant `se`, обновлена с `1.8.5` через `astralinux-1.8-proxy`, ядро `6.12.95-1-generic`), `2 vCPU`, `1.9 GiB RAM` (+ `4 GiB` swap), диск `50 ГБ` LVM (`/` `15G`, `/home` `11G`, `/boot` `1G`) | Клиентская ОС для тестирования APT/DEB (`apt 2.6.1`, `dpkg 1.21.22`, `dpkg-deb`, `curl`, `wget`, `gpg`, `openssl`, `python3 3.11.2`). Переведена в `multi-user.target` без GUI и лишних пакетов, `firewalld`/`ufw`/`apparmor` неактивны, в `/etc/hosts` добавлено `172.31.6.8 repo.cisec.local`, самоподписной сертификат `repo.cisec.local.crt` добавлен в системный CA truststore, `/etc/apt/sources.list` переключён на `https://repo.cisec.local/repository/astralinux-1.8-proxy/{repository-main,repository-extended}/` (оригинал сохранён в `/home/localadmin/apt.sources.list.backup`). |
 
 > **Разрешение на работу с клиентскими ВМ стенда:** на лабораторном стенде на клиентских ВМ **`172.31.6.9`** и **`172.31.6.10`** разрешено выполнять любые команды (включая установку/удаление пакетов, настройку ОС, перезагрузку и отключение) **без дополнительных запросов подтверждения**.
@@ -427,6 +427,21 @@ sudo dnf install -y postgresql18-server.x86_64 postgresql18-contrib.x86_64 nginx
   - Тест 2 (`rich==13.9.4 pyyaml==6.0.2`, холодный кэш, `--no-cache-dir`): установлены `rich-13.9.4`, `pyyaml-6.0.2`, `pygments-2.21.0`, `markdown-it-py-4.3.0`, `mdurl-0.1.2` (включая бинарный C-wheel `PyYAML`) за **`4,78 с`**, `import` успешен.
   - Тест 3 (`requests==2.32.3` в чистом `venv`, `--no-cache-dir`, повторное получение из кэша AR): установлено за **`2,50 с`**.
   - В Nginx зафиксированы **`48 × HTTP 200`**, **`0 ERROR / 0 WARN`** в `registry.log`, в BlobStore `pypi` закэширован **`31` блоб** (`5 394 952` байт / `5,4M` на диске: `21` `pypi_metadata` + `10` `pypi_package`), `download_bytes: 8 004 412`.
+
+### 8.4. `npm-proxy` (npm Proxy → `https://registry.npmjs.org`)
+
+- **Имя:** `npm-proxy`
+- **Формат / Тип:** `npm` / `proxy`
+- **Upstream URL:** `https://registry.npmjs.org`
+- **BlobStore:** `npm` (`/opt/artifact-registry/data/blobs/npm`)
+- **Политики кэширования:** `content_max_age_minutes: 1440`, `metadata_max_age_minutes: 60`, `negative_cache_enabled: true`, `negative_cache_ttl_minutes: 1440`, `auto_block: true`
+- **URL для `npm` (`~/.npmrc`):** `https://repo.cisec.local/repository/npm-proxy/` (с `cafile=/etc/pki/tls/certs/ca-bundle.crt` и Bearer `_authToken`, выданным через `PUT /-/user/org.couchdb.user:admin`)
+- **Проверка на клиенте `172.31.6.9` (`node v26.13.0`, `npm 11.20.0`):**
+  - `npm ping` → `PONG 43ms`, `npm whoami` → `admin`.
+  - Тест 1 (`lodash@4.17.21` + scoped `@types/node@22.10.0`, холодный кэш `--cache /tmp/npm-cache-1`): `added 3 packages` за **`4,06 с`**, `require('lodash')` и `@types/node/index.d.ts` проверены.
+  - Тест 2 (`axios@1.7.9` с транзитивными зависимостями, холодный кэш): `added 23 packages` за **`6,00 с`**, `require('axios')` проверен.
+  - Тест 3 (`lodash@4.17.21` + `@types/node@22.10.0` в новый каталог с пустым локальным кэшем `--cache /tmp/npm-cache-2`, отдача из кэша AR): `added 3 packages` за **`1,22 с`**.
+  - В Nginx зафиксированы **`60 × HTTP 200`**, **`1 × HTTP 201`** (`npm login`) и `3 × HTTP 405` (фоновый `POST /-/npm/v1/security/advisories/bulk`), **`0 ERROR`** в `registry.log`, в BlobStore `npm` закэшировано **`52` блоба** (`15 176 361` байт / `15M` на диске: `26` `npm_metadata` + `26` `npm_tarball`), `download_bytes: 27 776 644`.
 
 ---
 
