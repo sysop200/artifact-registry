@@ -26,8 +26,9 @@ import (
 )
 
 const (
-	FormatName    = "rpm"
-	kvCategoryXML = "rpm_xml"
+	FormatName             = "rpm"
+	kvCategoryXML          = "rpm_xml"
+	kvCategoryProxySources = "rpm_proxy_sources"
 )
 
 type cachedRPMFragments struct {
@@ -79,6 +80,7 @@ func (p *Plugin) ValidateConfig(repoType string, cfg *repository.RepositoryConfi
 				(repoType == repository.TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == repository.MirrorSignReSign),
 		}
 	}
+	cfg.RPM.Subpaths = repository.NormalizeSubpaths(cfg.RPM.Subpaths)
 	if repoType == repository.TypeMirroring && cfg.Mirroring != nil && cfg.Mirroring.SigningMode == repository.MirrorSignReSign {
 		cfg.RPM.GPGSign = true
 	}
@@ -113,6 +115,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 				repository.WriteDomainHTTPError(w, err)
 				return
 			}
+			p.recordProxyRepomdPath(r.Context(), repo, assetPath, rt)
 			repository.ServeAsset(w, r, rt, ab, repository.ServeOptions{})
 			return
 		}
@@ -614,6 +617,10 @@ func renderOtherPackage(m *RPMMetadata, sha256Sum string) string {
 }
 
 func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asset *repository.Asset) []repository.Snippet {
+	return p.BuildSnippetsWithContext(context.Background(), baseURL, repo, asset, nil)
+}
+
+func (p *Plugin) BuildSnippetsWithContext(ctx context.Context, baseURL string, repo *repository.Repository, asset *repository.Asset, rt *repository.PluginRuntime) []repository.Snippet {
 	base := strings.TrimRight(baseURL, "/")
 	repoURL := fmt.Sprintf("%s/repository/%s", base, repo.Name)
 	gpgLine := "gpgcheck=0"
@@ -623,9 +630,40 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 	if hasLocalGPG {
 		gpgLine = fmt.Sprintf("repo_gpgcheck=1\ngpgcheck=0\ngpgkey=%s/api/v1/repositories/%s/gpg-key", base, repo.Name)
 	}
+	authLines := ""
+	if rt != nil && !repository.CanAnonymousReadRepo(ctx, rt, repo) {
+		authLines = "\nusername=<user>\npassword=<token>"
+	}
 
-	repoFileBody := fmt.Sprintf("[%s]\nname=Artifact Registry - %s\nbaseurl=%s/\nenabled=1\n%s",
-		repo.Name, repo.Name, repoURL, gpgLine)
+	subpaths := []string{""}
+	if repo.Type == repository.TypeProxy {
+		subpaths = p.resolveProxySubpaths(ctx, repo, rt)
+	}
+
+	var repoSections []string
+	usedIDs := make(map[string]int)
+	for _, sp := range subpaths {
+		cleanSP := strings.Trim(sp, "/")
+		secID := repo.Name
+		secTitle := fmt.Sprintf("Artifact Registry - %s", repo.Name)
+		baseURLVal := repoURL + "/"
+		if cleanSP != "" {
+			suffix := sanitizeRepoSectionSuffix(path.Base(cleanSP))
+			if suffix != "" {
+				secID = repo.Name + "-" + suffix
+			}
+			secTitle = fmt.Sprintf("Artifact Registry - %s (%s)", repo.Name, cleanSP)
+			baseURLVal = fmt.Sprintf("%s/%s/", repoURL, cleanSP)
+		}
+		usedIDs[secID]++
+		if usedIDs[secID] > 1 {
+			secID = fmt.Sprintf("%s-%d", secID, usedIDs[secID])
+		}
+		repoSections = append(repoSections, fmt.Sprintf("[%s]\nname=%s\nbaseurl=%s\nenabled=1\n%s%s",
+			secID, secTitle, baseURLVal, gpgLine, authLines))
+	}
+	repoFileBody := strings.Join(repoSections, "\n\n")
+
 	out := []repository.Snippet{
 		{
 			Title:    "Подключить RPM-репозиторий в ОС (YUM / DNF)",
@@ -656,4 +694,89 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 		}
 	}
 	return out
+}
+
+func parseRPMRepomdSubpath(assetPath string) (string, bool) {
+	p := strings.TrimLeft(strings.TrimSpace(assetPath), "/")
+	if p == "repodata/repomd.xml" {
+		return "", true
+	}
+	if strings.HasSuffix(p, "/repodata/repomd.xml") {
+		return strings.Trim(strings.TrimSuffix(p, "/repodata/repomd.xml"), "/"), true
+	}
+	return "", false
+}
+
+func (p *Plugin) recordProxyRepomdPath(ctx context.Context, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
+	if rt == nil || rt.Manager == nil {
+		return
+	}
+	sp, ok := parseRPMRepomdSubpath(assetPath)
+	if !ok {
+		return
+	}
+	key := sp
+	if key == "" {
+		key = "_root"
+	}
+	_ = rt.Manager.SetKV(ctx, repo.ID, kvCategoryProxySources, key, sp)
+}
+
+func (p *Plugin) resolveProxySubpaths(ctx context.Context, repo *repository.Repository, rt *repository.PluginRuntime) []string {
+	if repo.Config.RPM != nil {
+		if explicit := repository.NormalizeSubpaths(repo.Config.RPM.Subpaths); len(explicit) > 0 {
+			return explicit
+		}
+	}
+	if rt == nil || rt.Manager == nil {
+		return []string{""}
+	}
+	if entries, err := rt.Manager.ListKV(ctx, repo.ID, kvCategoryProxySources); err == nil && len(entries) > 0 {
+		out := make([]string, 0, len(entries))
+		for _, e := range entries {
+			out = append(out, strings.Trim(e.Value, "/"))
+		}
+		sort.Strings(out)
+		return out
+	}
+	if rt.Content == nil {
+		return []string{""}
+	}
+	assets, err := rt.Content.ListAssetsByRepo(ctx, repo.ID, "rpm_metadata", "")
+	if err != nil {
+		return []string{""}
+	}
+	seen := make(map[string]struct{})
+	var out []string
+	for _, a := range assets {
+		sp, ok := parseRPMRepomdSubpath(a.Asset.Path)
+		if !ok {
+			continue
+		}
+		if _, dup := seen[sp]; dup {
+			continue
+		}
+		seen[sp] = struct{}{}
+		key := sp
+		if key == "" {
+			key = "_root"
+		}
+		_ = rt.Manager.SetKV(ctx, repo.ID, kvCategoryProxySources, key, sp)
+		out = append(out, sp)
+	}
+	if len(out) == 0 {
+		return []string{""}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sanitizeRepoSectionSuffix(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	return strings.Trim(b.String(), "-_")
 }

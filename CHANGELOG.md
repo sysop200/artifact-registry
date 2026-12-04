@@ -18,6 +18,21 @@
 
 ---
 
+## [1.1.3] — 2026-12-04
+
+### Добавлено
+- **Комбинированная генерация сниппетов подключения и автоопределение подпутей для `APT` и `RPM` Proxy:**
+  - В `APTConfig` и `RPMConfig` (`internal/repository/types.go`, форма создания/редактирования в `RepositoriesPage.tsx`) добавлено опциональное поле `subpaths` для объединения нескольких подрепозиториев под общим `remote_url` (например, `repository-main`, `repository-extended` для Astra Linux или `x86_64/os`, `x86_64/updates` для РЕД ОС).
+  - Реализовано автоопределение реальных источников из кэша `InRelease` / `Release` (`apt_proxy_sources` в `format_kv`, парсинг `Codename`/`Suite`/`Components` с поддержкой fallback-сканирования уже закэшированных ассетов) и `*/repodata/repomd.xml` (`rpm_proxy_sources` в `format_kv`) через `ContextualSnippetBuilder` (`internal/repository/plugin.go`).
+  - Для `APT` и `RPM` добавлена генерация подсказок аутентификации (`/etc/apt/auth.conf.d/<repo>.conf` и `username`/`password` в `.repo`) при закрытом анонимном доступе к репозиторию (`CanAnonymousReadRepo`).
+- **Навигация по форматам в левом меню «Обзор» (`Layout.tsx`, `BrowsePage.tsx`):**
+  - Под пунктом **«Обзор»** добавлено подменю форматов (`RAW`, `APT`, `RPM`, `PyPI`, `npm`, `OCI`) со счётчиками репозиториев: выбор «Обзор» показывает все репозитории, а выбор формата фильтрует список через `/browse?format=<fmt>`.
+
+### Исправлено
+- **`isAPTMetadataPath` (`internal/formats/apt/apt.go`):** проверка путей метаданных теперь учитывает `/dists/` в подпутях (по аналогии с `/repodata/` в `rpm.go`), благодаря чему `InRelease`/`Packages` объединённого прокси корректно обновляются по `metadata_max_age_minutes`.
+
+---
+
 ## [1.1.2] — 2026-12-03
 
 ### Изменено

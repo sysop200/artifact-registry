@@ -132,6 +132,7 @@ export interface ProxyConfig {
 export interface APTConfig {
   distribution?: string;
   component?: string;
+  subpaths?: string[];
   flat?: boolean;
   gpg_public_key?: string;
   gpg_key_fingerprint?: string;
@@ -139,6 +140,7 @@ export interface APTConfig {
 
 export interface RPMConfig {
   repodata_depth?: number;
+  subpaths?: string[];
   gpg_sign: boolean;
   gpg_public_key?: string;
   gpg_key_fingerprint?: string;

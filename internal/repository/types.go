@@ -64,21 +64,23 @@ type ProxyConfig struct {
 
 // APTConfig задаёт настройки формата APT (Debian/Ubuntu/Kali).
 type APTConfig struct {
-	Distribution      string `json:"distribution,omitempty"`
-	Component         string `json:"component,omitempty"`
-	Flat              bool   `json:"flat,omitempty"`
-	GPGKeySecretID    string `json:"gpg_key_secret_id,omitempty"`
-	GPGPublicKey      string `json:"gpg_public_key,omitempty"`
-	GPGKeyFingerprint string `json:"gpg_key_fingerprint,omitempty"`
+	Distribution      string   `json:"distribution,omitempty"`
+	Component         string   `json:"component,omitempty"`
+	Subpaths          []string `json:"subpaths,omitempty"`
+	Flat              bool     `json:"flat,omitempty"`
+	GPGKeySecretID    string   `json:"gpg_key_secret_id,omitempty"`
+	GPGPublicKey      string   `json:"gpg_public_key,omitempty"`
+	GPGKeyFingerprint string   `json:"gpg_key_fingerprint,omitempty"`
 }
 
 // RPMConfig задаёт настройки формата RPM (YUM/DNF).
 type RPMConfig struct {
-	RepodataDepth     int    `json:"repodata_depth,omitempty"`
-	GPGSign           bool   `json:"gpg_sign,omitempty"`
-	GPGKeySecretID    string `json:"gpg_key_secret_id,omitempty"`
-	GPGPublicKey      string `json:"gpg_public_key,omitempty"`
-	GPGKeyFingerprint string `json:"gpg_key_fingerprint,omitempty"`
+	RepodataDepth     int      `json:"repodata_depth,omitempty"`
+	Subpaths          []string `json:"subpaths,omitempty"`
+	GPGSign           bool     `json:"gpg_sign,omitempty"`
+	GPGKeySecretID    string   `json:"gpg_key_secret_id,omitempty"`
+	GPGPublicKey      string   `json:"gpg_public_key,omitempty"`
+	GPGKeyFingerprint string   `json:"gpg_key_fingerprint,omitempty"`
 }
 
 // RawConfig задаёт настройки формата Raw.

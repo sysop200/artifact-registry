@@ -2,10 +2,12 @@ package repository
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"sort"
+	"strings"
 	"sync"
 
 	"artifact-registry/internal/blobstore"
@@ -59,6 +61,53 @@ type FormatPlugin interface {
 	OnAssetDeleted(ctx context.Context, repo *Repository, assetPath string, rt *PluginRuntime)
 	// BuildSnippets формирует готовые сниппеты подключения/установки для карточки ассета/репозитория в UI.
 	BuildSnippets(baseURL string, repo *Repository, asset *Asset) []Snippet
+}
+
+// ContextualSnippetBuilder — опциональный интерфейс для плагинов, использующих
+// кэшированные метаданные БД или настройки безопасности при генерации сниппетов.
+type ContextualSnippetBuilder interface {
+	BuildSnippetsWithContext(ctx context.Context, baseURL string, repo *Repository, asset *Asset, rt *PluginRuntime) []Snippet
+}
+
+// BuildSnippetsForRepo выбирает контекстный генератор сниппетов при его наличии у плагина.
+func BuildSnippetsForRepo(ctx context.Context, plug FormatPlugin, baseURL string, repo *Repository, asset *Asset, rt *PluginRuntime) []Snippet {
+	if plug == nil {
+		return nil
+	}
+	if cb, ok := plug.(ContextualSnippetBuilder); ok && rt != nil {
+		return cb.BuildSnippetsWithContext(ctx, baseURL, repo, asset, rt)
+	}
+	return plug.BuildSnippets(baseURL, repo, asset)
+}
+
+// CanAnonymousReadRepo проверяет, разрешено ли анонимное чтение данного репозитория.
+func CanAnonymousReadRepo(ctx context.Context, rt *PluginRuntime, repo *Repository) bool {
+	if rt == nil || rt.Sec == nil || repo == nil {
+		return true
+	}
+	anon, err := rt.Sec.AnonymousPrincipal(ctx)
+	if err != nil || anon == nil {
+		return false
+	}
+	return anon.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name))
+}
+
+// NormalizeSubpaths нормализует список подпутей прокси-репозитория (убирает пустые значения и крайние слэши).
+func NormalizeSubpaths(raw []string) []string {
+	out := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, s := range raw {
+		clean := strings.Trim(strings.TrimSpace(s), "/")
+		if clean == "" {
+			continue
+		}
+		if _, ok := seen[clean]; ok {
+			continue
+		}
+		seen[clean] = struct{}{}
+		out = append(out, clean)
+	}
+	return out
 }
 
 // PluginRegistry хранит зарегистрированные форматные плагины.

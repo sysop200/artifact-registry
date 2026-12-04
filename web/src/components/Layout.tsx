@@ -1,6 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
@@ -52,6 +52,28 @@ export function Layout({ me }: LayoutProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [dark, setDark] = useState(() => localStorage.getItem('ar_theme') === 'dark');
   const [quickQuery, setQuickQuery] = useState('');
+  const [browseHover, setBrowseHover] = useState(false);
+
+  const { data: repos = [] } = useQuery({
+    queryKey: ['repositories'],
+    queryFn: api.listRepositories,
+    enabled: Boolean(me.authenticated || me.anonymous.enabled),
+  });
+
+  const formatCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const r of repos) {
+      const f = r.format.toLowerCase();
+      counts[f] = (counts[f] || 0) + 1;
+    }
+    return counts;
+  }, [repos]);
+
+  const browseFormats = ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci'] as const;
+  const isBrowseArea = location.pathname.startsWith('/browse');
+  const activeBrowseFormat = isBrowseArea
+    ? (new URLSearchParams(location.search).get('format') || '').toLowerCase()
+    : '';
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', dark);
@@ -194,10 +216,86 @@ export function Layout({ me }: LayoutProps) {
               <Search className="w-4 h-4 shrink-0" />
               {!collapsed && <span>{t('nav.search')}</span>}
             </NavLink>
-            <NavLink to="/browse" className={navLinkClass}>
-              <FolderTree className="w-4 h-4 shrink-0" />
-              {!collapsed && <span>{t('nav.browse')}</span>}
-            </NavLink>
+            <div
+              className="relative"
+              onMouseEnter={() => setBrowseHover(true)}
+              onMouseLeave={() => setBrowseHover(false)}
+            >
+              <NavLink
+                to="/browse"
+                className={() =>
+                  `flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition-colors ${
+                    isBrowseArea && !activeBrowseFormat
+                      ? 'bg-[var(--ar-sidebar-active)] text-white shadow-sm'
+                      : 'text-[var(--ar-sidebar-text)] hover:bg-[var(--ar-sidebar-hover)]'
+                  }`
+                }
+              >
+                <FolderTree className="w-4 h-4 shrink-0" />
+                {!collapsed && <span>{t('nav.browse')}</span>}
+              </NavLink>
+
+              {!collapsed && (isBrowseArea || browseHover) && (
+                <div className="mt-1 ml-4 pl-2.5 border-l border-white/15 space-y-0.5">
+                  {browseFormats.map((fmt) => {
+                    const isFmtActive = isBrowseArea && activeBrowseFormat === fmt;
+                    const cnt = formatCounts[fmt] || 0;
+                    return (
+                      <Link
+                        key={fmt}
+                        to={`/browse?format=${fmt}`}
+                        className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors no-underline ${
+                          isFmtActive
+                            ? 'bg-[var(--ar-sidebar-active)] text-white shadow-sm'
+                            : 'text-[var(--ar-sidebar-text)]/85 hover:bg-[var(--ar-sidebar-hover)] hover:text-white'
+                        }`}
+                      >
+                        <span className="font-mono uppercase tracking-wide">{fmt}</span>
+                        {cnt > 0 && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/15 text-white/90">
+                            {cnt}
+                          </span>
+                        )}
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+
+              {collapsed && browseHover && (
+                <div className="absolute left-full top-0 ml-1 w-36 rounded-lg bg-[var(--ar-sidebar-bg)] border border-white/15 shadow-lg p-1.5 space-y-0.5 z-40">
+                  <Link
+                    to="/browse"
+                    className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium no-underline ${
+                      isBrowseArea && !activeBrowseFormat
+                        ? 'bg-[var(--ar-sidebar-active)] text-white'
+                        : 'text-[var(--ar-sidebar-text)] hover:bg-[var(--ar-sidebar-hover)]'
+                    }`}
+                  >
+                    <span>Все</span>
+                    <span className="text-[10px] opacity-80">{repos.length}</span>
+                  </Link>
+                  {browseFormats.map((fmt) => {
+                    const isFmtActive = isBrowseArea && activeBrowseFormat === fmt;
+                    const cnt = formatCounts[fmt] || 0;
+                    return (
+                      <Link
+                        key={fmt}
+                        to={`/browse?format=${fmt}`}
+                        className={`flex items-center justify-between px-2.5 py-1.5 rounded-md text-xs font-medium no-underline ${
+                          isFmtActive
+                            ? 'bg-[var(--ar-sidebar-active)] text-white'
+                            : 'text-[var(--ar-sidebar-text)] hover:bg-[var(--ar-sidebar-hover)]'
+                        }`}
+                      >
+                        <span className="font-mono uppercase">{fmt}</span>
+                        {cnt > 0 && <span className="text-[10px] opacity-80">{cnt}</span>}
+                      </Link>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             {canUpload && (
               <NavLink to="/upload" className={navLinkClass}>
                 <Upload className="w-4 h-4 shrink-0" />

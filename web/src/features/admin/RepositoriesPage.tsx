@@ -121,8 +121,10 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   // APT / RPM + GPG
   const [aptDist, setAptDist] = useState('stable');
   const [aptComp, setAptComp] = useState('main');
+  const [aptSubpaths, setAptSubpaths] = useState('');
   const [aptFlat, setAptFlat] = useState(false);
   const [rpmDepth, setRpmDepth] = useState('0');
+  const [rpmSubpaths, setRpmSubpaths] = useState('');
   const [rpmGpgSign, setRpmGpgSign] = useState(true);
   const [gpgPrivateKey, setGpgPrivateKey] = useState('');
   const [gpgPassphrase, setGpgPassphrase] = useState('');
@@ -189,10 +191,12 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     setMirrorIncludeRegex('');
     setMirrorExcludeRegex('');
     setMirrorKeepLastN('0');
-    setAptDist('stable');
-    setAptComp('main');
+    setAptDist('');
+    setAptComp('');
+    setAptSubpaths('');
     setAptFlat(false);
     setRpmDepth('0');
+    setRpmSubpaths('');
     setRpmGpgSign(true);
     setGpgPrivateKey('');
     setGpgPassphrase('');
@@ -244,10 +248,12 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
       setProxyUsername(r.config.proxy?.username || '');
       setProxyPassword('');
     }
-    setAptDist(r.config.apt?.distribution || 'stable');
-    setAptComp(r.config.apt?.component || 'main');
+    setAptDist(r.config.apt?.distribution || (r.type === 'proxy' ? '' : 'stable'));
+    setAptComp(r.config.apt?.component || (r.type === 'proxy' ? '' : 'main'));
+    setAptSubpaths((r.config.apt?.subpaths || []).join(', '));
     setAptFlat(Boolean(r.config.apt?.flat));
     setRpmDepth(String(r.config.rpm?.repodata_depth ?? 0));
+    setRpmSubpaths((r.config.rpm?.subpaths || []).join(', '));
     setRpmGpgSign(r.config.rpm?.gpg_sign ?? true);
     setGpgPrivateKey('');
     setGpgPassphrase('');
@@ -308,14 +314,18 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
           redirect_index: rawRedirectIndex,
         };
       } else if (format === 'apt') {
+        const subList = repoType === 'proxy' ? splitCSV(aptSubpaths) : undefined;
         cfg.apt = {
-          distribution: aptDist.trim() || 'stable',
-          component: aptComp.trim() || 'main',
+          distribution: aptDist.trim() || (repoType === 'proxy' ? undefined : 'stable'),
+          component: aptComp.trim() || (repoType === 'proxy' ? undefined : 'main'),
+          subpaths: subList && subList.length > 0 ? subList : undefined,
           flat: aptFlat,
         };
       } else if (format === 'rpm') {
+        const subList = repoType === 'proxy' ? splitCSV(rpmSubpaths) : undefined;
         cfg.rpm = {
           repodata_depth: Math.max(0, Math.min(5, Number(rpmDepth) || 0)),
+          subpaths: subList && subList.length > 0 ? subList : undefined,
           gpg_sign: repoType === 'mirroring' ? mirrorSigningMode === 're_sign' : rpmGpgSign,
         };
       } else if (format === 'oci') {
@@ -679,16 +689,16 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                   <input
                     value={aptDist}
                     onChange={(e) => setAptDist(e.target.value)}
-                    placeholder="stable / bookworm / noble / kali-rolling"
+                    placeholder={repoType === 'proxy' ? 'Авто по InRelease / stable' : 'stable / bookworm / noble'}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
                   />
                 </div>
                 <div>
-                  <label className="block text-xs font-medium mb-1">Компонент (Component)</label>
+                  <label className="block text-xs font-medium mb-1">Компоненты (Components)</label>
                   <input
                     value={aptComp}
                     onChange={(e) => setAptComp(e.target.value)}
-                    placeholder="main"
+                    placeholder={repoType === 'proxy' ? 'Авто / main contrib non-free' : 'main'}
                     className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
                   />
                 </div>
@@ -705,6 +715,19 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                   </div>
                 )}
               </div>
+              {repoType === 'proxy' && (
+                <div>
+                  <label className="block text-xs font-medium mb-1">
+                    Подпути прокси (через запятую, опционально — при пустом значении определяются автоматически из кэша)
+                  </label>
+                  <input
+                    value={aptSubpaths}
+                    onChange={(e) => setAptSubpaths(e.target.value)}
+                    placeholder="repository-main, repository-extended"
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm font-mono"
+                  />
+                </div>
+              )}
               {(repoType === 'hosted' || (repoType === 'mirroring' && mirrorSigningMode === 're_sign')) && (
                 <div className="space-y-2">
                   <label className="block text-xs font-medium">
@@ -745,6 +768,19 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                     className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
                   />
                 </div>
+                {repoType === 'proxy' && (
+                  <div>
+                    <label className="block text-xs font-medium mb-1">
+                      Подпути прокси (через запятую, опционально — автоопределяются по repomd.xml)
+                    </label>
+                    <input
+                      value={rpmSubpaths}
+                      onChange={(e) => setRpmSubpaths(e.target.value)}
+                      placeholder="x86_64/os, x86_64/updates"
+                      className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm font-mono"
+                    />
+                  </div>
+                )}
                 {repoType === 'hosted' && (
                   <div className="flex items-end pb-2">
                     <label className="inline-flex items-center gap-2 text-sm cursor-pointer">

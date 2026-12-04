@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
   ArrowLeft,
   Check,
@@ -144,6 +144,8 @@ function TreeBranch({
 
 export function BrowsePage({ me }: { me: MeResponse }) {
   const { repo: repoParam } = useParams();
+  const [searchParams] = useSearchParams();
+  const formatFilter = (searchParams.get('format') || '').trim().toLowerCase();
   const navigate = useNavigate();
   const qc = useQueryClient();
 
@@ -175,7 +177,11 @@ export function BrowsePage({ me }: { me: MeResponse }) {
 
   const currentRepo = repos.find((r) => r.name === selectedRepo);
 
-  const filteredRepos = repos.filter((r) => {
+  const formatFilteredRepos = formatFilter
+    ? repos.filter((r) => r.format.toLowerCase() === formatFilter)
+    : repos;
+
+  const filteredRepos = formatFilteredRepos.filter((r) => {
     const q = repoFilter.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -185,16 +191,18 @@ export function BrowsePage({ me }: { me: MeResponse }) {
     );
   });
 
+  const formatQuerySuffix = formatFilter ? `?format=${encodeURIComponent(formatFilter)}` : '';
+
   const enterRepo = (name: string) => {
     setSelectedRepo(name);
     setSelectedAssetId(null);
-    navigate(`/browse/${encodeURIComponent(name)}`);
+    navigate(`/browse/${encodeURIComponent(name)}${formatQuerySuffix}`);
   };
 
   const exitToRepoList = () => {
     setSelectedRepo('');
     setSelectedAssetId(null);
-    navigate('/browse');
+    navigate(`/browse${formatQuerySuffix}`);
   };
 
   const { data: repoDetail, isLoading: repoDetailLoading } = useQuery({
@@ -291,10 +299,12 @@ export function BrowsePage({ me }: { me: MeResponse }) {
               <div className="space-y-2">
                 <div className="px-2 pb-2 border-b border-[var(--ar-border)] flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold uppercase tracking-wide text-[var(--ar-text-muted)]">
-                    Репозитории ({repos.length})
+                    {formatFilter
+                      ? `Репозитории: ${formatFilter.toUpperCase()} (${formatFilteredRepos.length})`
+                      : `Репозитории (${repos.length})`}
                   </span>
                 </div>
-                {repos.length > 3 && (
+                {formatFilteredRepos.length > 3 && (
                   <div className="relative px-1">
                     <SearchIcon className="w-3.5 h-3.5 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ar-text-muted)]" />
                     <input
@@ -308,7 +318,9 @@ export function BrowsePage({ me }: { me: MeResponse }) {
                 )}
                 {filteredRepos.length === 0 ? (
                   <div className="p-4 text-xs text-[var(--ar-text-muted)]">
-                    По фильтру «{repoFilter}» репозитории не найдены.
+                    {formatFilter && !repoFilter
+                      ? `Репозитории формата ${formatFilter.toUpperCase()} не найдены.`
+                      : `По фильтру «${repoFilter}» репозитории не найдены.`}
                   </div>
                 ) : (
                   <div className="space-y-1">
@@ -340,9 +352,11 @@ export function BrowsePage({ me }: { me: MeResponse }) {
                             </div>
                           </div>
                           <div className="flex items-center gap-1.5 shrink-0">
-                            <span className="text-[11px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-[var(--ar-text-muted)]">
-                              {r.format}
-                            </span>
+                            {!formatFilter && (
+                              <span className="text-[11px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-[var(--ar-text-muted)]">
+                                {r.format}
+                              </span>
+                            )}
                             <span className={`text-[11px] font-mono px-1.5 py-0.5 rounded border ${typeBadgeClass}`}>
                               {r.type}
                             </span>
@@ -363,7 +377,11 @@ export function BrowsePage({ me }: { me: MeResponse }) {
                     className="w-full px-2 py-1.5 rounded-md flex items-center gap-1.5 text-xs font-medium text-[var(--ar-text-muted)] hover:text-[var(--ar-text)] hover:bg-[var(--ar-hover)] transition-colors cursor-pointer"
                   >
                     <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                    <span>Все репозитории ({repos.length})</span>
+                    <span>
+                      {formatFilter
+                        ? `${formatFilter.toUpperCase()} репозитории (${formatFilteredRepos.length})`
+                        : `Все репозитории (${repos.length})`}
+                    </span>
                   </button>
                   <button
                     type="button"

@@ -131,7 +131,7 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 		}
 		var snippets []repository.Snippet
 		if plug, ok := s.repoRT.Manager.Registry().Get(repo.Format); ok {
-			snippets = plug.BuildSnippets(s.cfg.Server.BaseURL, repo, nil)
+			snippets = repository.BuildSnippetsForRepo(ctx, plug, s.cfg.Server.BaseURL, repo, nil, s.repoRT)
 		}
 		repoCopy := *repo
 		if !isAdmin && repoCopy.Config.Proxy != nil {
@@ -508,7 +508,7 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 				if len(comp.Assets) > 0 {
 					firstAsset = &comp.Assets[0]
 				}
-				snippets = plug.BuildSnippets(s.cfg.Server.BaseURL, repo, firstAsset)
+				snippets = repository.BuildSnippetsForRepo(ctx, plug, s.cfg.Server.BaseURL, repo, firstAsset, s.repoRT)
 			}
 		}
 		return &struct{ Body componentDetailResponse }{
@@ -576,7 +576,7 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 		var snippets []repository.Snippet
 		if repo, err := s.repoRT.Manager.GetByID(ab.Asset.RepositoryID); err == nil {
 			if plug, ok := s.repoRT.Manager.Registry().Get(repo.Format); ok {
-				snippets = plug.BuildSnippets(s.cfg.Server.BaseURL, repo, &ab.Asset)
+				snippets = repository.BuildSnippetsForRepo(ctx, plug, s.cfg.Server.BaseURL, repo, &ab.Asset, s.repoRT)
 			}
 		}
 		return &struct{ Body assetDetailResponse }{

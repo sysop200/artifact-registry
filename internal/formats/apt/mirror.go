@@ -31,6 +31,8 @@ func NewMirrorDriver(rt *repository.PluginRuntime) *MirrorDriver {
 func (d *MirrorDriver) Format() string { return FormatName }
 
 type parsedRelease struct {
+	Codename      string
+	Suite         string
 	Components    []string
 	Architectures []string
 	Files         map[string]string // relPath (relative to dists/<dist>/) -> sha256 (if available)
@@ -308,6 +310,12 @@ func parseReleaseFile(body string) parsedRelease {
 		k = strings.TrimSpace(k)
 		v = strings.TrimSpace(v)
 		switch k {
+		case "Codename":
+			res.Codename = v
+			section = ""
+		case "Suite":
+			res.Suite = v
+			section = ""
 		case "Components":
 			res.Components = strings.Fields(v)
 			section = ""
