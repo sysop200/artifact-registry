@@ -28,7 +28,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.4"
+var AppVersion = "1.1.5"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -218,18 +218,21 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 	if clean == "" || clean == "." {
 		clean = "index.html"
 	}
-	if f, err := s.spaFS.Open(clean); err == nil {
-		_ = f.Close()
-		http.FileServerFS(s.spaFS).ServeHTTP(w, r)
-		return
+	if clean != "index.html" {
+		if f, err := s.spaFS.Open(clean); err == nil {
+			_ = f.Close()
+			http.FileServerFS(s.spaFS).ServeHTTP(w, r)
+			return
+		}
 	}
-	// History API fallback -> index.html
+	// History API fallback и корневой index.html (без кэширования, чтобы после обновления всегда загружался свежий SPA)
 	raw, err := fs.ReadFile(s.spaFS, "index.html")
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }

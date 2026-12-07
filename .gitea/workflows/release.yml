@@ -29,10 +29,12 @@ jobs:
           apt-get install -y --no-install-recommends \
             ca-certificates \
             curl \
+            dpkg \
             git \
             jq \
             gcc \
-            libc6-dev
+            libc6-dev \
+            rpm
           rm -rf /var/lib/apt/lists/*
           node -v
           npm -v
@@ -111,7 +113,7 @@ jobs:
           go vet ./...
           go test -race -count=1 ./...
 
-      - name: Build static Linux x86_64 binary
+      - name: Build static Linux x86_64 binary and packages (.deb, .rpm)
         shell: bash
         run: |
           set -euo pipefail
@@ -127,9 +129,16 @@ jobs:
           chmod +x "${OUT}"
           "${OUT}" version
 
-          (cd dist && sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256)
+          ./deploy/packaging/build-packages.sh "${VERSION}" "${OUT}"
+
+          (
+            cd dist
+            sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256
+            sha256sum "artifact-registry_${VERSION}_amd64.deb" > "artifact-registry_${VERSION}_amd64.deb.sha256"
+            sha256sum "artifact-registry-${VERSION}-1.x86_64.rpm" > "artifact-registry-${VERSION}-1.x86_64.rpm.sha256"
+          )
           ls -lh dist/
-          cat dist/artifact-registry-linux-amd64.sha256
+          cat dist/*.sha256
 
       - name: Create or update Gitea Release and upload binary
         shell: bash
@@ -210,3 +219,7 @@ jobs:
 
           upload_asset "dist/artifact-registry-linux-amd64"
           upload_asset "dist/artifact-registry-linux-amd64.sha256"
+          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb"
+          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb.sha256"
+          upload_asset "dist/artifact-registry-${VERSION}-1.x86_64.rpm"
+          upload_asset "dist/artifact-registry-${VERSION}-1.x86_64.rpm.sha256"

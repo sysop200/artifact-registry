@@ -84,9 +84,16 @@ export function Layout({ me }: LayoutProps) {
   const logoutMut = useMutation({
     mutationFn: api.logout,
     onSuccess: async () => {
-      queryClient.clear();
-      await queryClient.invalidateQueries({ queryKey: ['me'] });
-      navigate('/login');
+      try {
+        const freshMe = await api.me();
+        queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+        navigate(freshMe.anonymous?.enabled ? '/browse' : '/login', { replace: true });
+        queryClient.setQueryData(['me'], freshMe);
+      } catch {
+        queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+        navigate('/login', { replace: true });
+        await queryClient.refetchQueries({ queryKey: ['me'] });
+      }
     },
   });
 

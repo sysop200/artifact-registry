@@ -1,0 +1,247 @@
+# ==============================================================================
+# Конфигурация Artifact Registry (установка в /opt/artifact-registry)
+# ==============================================================================
+# Расположение файла: /opt/artifact-registry/config.yaml (права: root:artifact-registry 0640)
+# Перезапуск после правок: sudo systemctl restart artifact-registry
+#
+# ПОРЯДОК ПРИОРИТЕТА НАСТРОЕК:
+#   1. Встроенные значения по умолчанию (Defaults)
+#   2. Этот файл (/opt/artifact-registry/config.yaml)
+#   3. Переменные окружения с префиксом AR_* (наивысший приоритет)
+#      Для вложенных ключей используется двойное подчёркивание "__", например:
+#        AR_SERVER__HOST="0.0.0.0"
+#        AR_SERVER__PORT="8081"
+#        AR_SERVER__BASE_URL="https://repo.example.com"
+#        AR_DATABASE__DSN="postgres://registry:PASS@127.0.0.1:5432/artifact_registry?sslmode=disable"
+#        AR_SECURITY__MASTER_KEY="<64-hex-символа>"
+#        AR_SECURITY__COOKIE_SECURE="true"
+#        AR_LOGGING__LEVEL="debug"
+#      Дополнительный необязательный файл окружения для systemd:
+#        /opt/artifact-registry/env
+#
+# ПОЛЕЗНЫЕ КОМАНДЫ ЭКСПЛУАТАЦИИ:
+#   - Версия ПО:        /opt/artifact-registry/bin/artifact-registry version
+#   - Миграции БД:      sudo -u artifact-registry /opt/artifact-registry/bin/artifact-registry migrate -c /opt/artifact-registry/config.yaml
+#   - Сброс пароля adm: sudo -u artifact-registry /opt/artifact-registry/bin/artifact-registry reset-password -c /opt/artifact-registry/config.yaml
+#   - Первичный пароль: sudo cat /opt/artifact-registry/data/admin.password (удаляется после смены пароля в Web UI)
+#   - Мастер-ключ:      /opt/artifact-registry/data/master.key (ОБЯЗАТЕЛЬНО сохраните резервную копию!)
+# ==============================================================================
+
+server:
+  # IP-адрес прослушивания HTTP/HTTPS-сервера.
+  #   "0.0.0.0"   — принимать подключения со всех сетевых интерфейсов (прямой доступ к :8081).
+  #   "127.0.0.1" — принимать подключения только локально (рекомендуется, если перед сервисом стоит Nginx/HAProxy с TLS).
+  # ENV: AR_SERVER__HOST
+  host: "0.0.0.0"
+
+  # TCP-порт основного HTTP/HTTPS-сервера (диапазон: 1..65535, по умолчанию: 8081).
+  # При изменении убедитесь, что порт открыт в firewalld/ufw и учтён в SELinux/Reverse Proxy.
+  # ENV: AR_SERVER__PORT
+  port: 8081
+
+  # Внешний публичный URL, по которому к серверу обращаются пользователи, браузеры и пакетные менеджеры.
+  # Используется для генерации готовых сниппетов (apt/dnf/pip/npm/docker), ссылок в PyPI/npm/OCI и CORS.
+  # Указывайте БЕЗ завершающего слэша "/", например: "https://repo.example.com" или "http://10.0.0.15:8081".
+  # ENV: AR_SERVER__BASE_URL
+  base_url: "http://localhost:8081"
+
+  # Максимальное время чтения HTTP-заголовков входящего запроса (защита от Slowloris).
+  # Формат Go duration: "15s", "1m" и т.д. По умолчанию: "15s".
+  # ENV: AR_SERVER__READ_HEADER_TIMEOUT
+  read_header_timeout: "15s"
+
+  # Таймаут простоя keep-alive TCP-соединения до его закрытия сервером. По умолчанию: "120s".
+  # ENV: AR_SERVER__IDLE_TIMEOUT
+  idle_timeout: "120s"
+
+  # Время ожидания корректного завершения (graceful shutdown) активных загрузок и скачиваний при остановке systemd.
+  # Должно быть меньше TimeoutStopSec в artifact-registry.service (35s). По умолчанию: "30s".
+  # ENV: AR_SERVER__SHUTDOWN_TIMEOUT
+  shutdown_timeout: "30s"
+
+  tls:
+    # Включить встроенную терминацию HTTPS/TLS непосредственно процессом artifact-registry (без Nginx).
+    # Если TLS терминируется на внешнем Nginx/HAProxy/Traefik — оставьте false.
+    # ENV: AR_SERVER__TLS__ENABLED
+    enabled: false
+
+    # Абсолютный путь к файлу сертификата в формате PEM (fullchain.pem). Обязателен при tls.enabled: true.
+    # Файл должен быть доступен на чтение пользователю artifact-registry (права 0644 или группа artifact-registry).
+    # ENV: AR_SERVER__TLS__CERT_FILE
+    cert_file: ""
+
+    # Абсолютный путь к приватному ключу сертификата в формате PEM (privkey.pem). Обязателен при tls.enabled: true.
+    # Рекомендуемые права: root:artifact-registry 0640.
+    # ENV: AR_SERVER__TLS__KEY_FILE
+    key_file: ""
+
+  cors:
+    # Включить передачу заголовков CORS (Cross-Origin Resource Sharing) для браузерных клиентов.
+    # ENV: AR_SERVER__CORS__ENABLED
+    enabled: true
+
+    # Список доверенных Origin (протокол + домен + порт), которым разрешены кросс-доменные запросы.
+    # При работе через HTTPS укажите ваш внешний адрес, например: ["https://repo.example.com"].
+    # ENV: AR_SERVER__CORS__ALLOWED_ORIGINS
+    allowed_origins:
+      - "http://localhost:8081"
+      - "http://127.0.0.1:8081"
+
+    # Разрешённые HTTP-методы для CORS preflight-запросов.
+    # ENV: AR_SERVER__CORS__ALLOWED_METHODS
+    allowed_methods:
+      - "GET"
+      - "POST"
+      - "PUT"
+      - "PATCH"
+      - "DELETE"
+      - "HEAD"
+      - "OPTIONS"
+
+    # Разрешённые HTTP-заголовки запросов (включая X-CSRF-Token для Web UI и X-NuGet-ApiKey).
+    # ENV: AR_SERVER__CORS__ALLOWED_HEADERS
+    allowed_headers:
+      - "Accept"
+      - "Authorization"
+      - "Content-Type"
+      - "X-CSRF-Token"
+      - "X-NuGet-ApiKey"
+
+    # Разрешать передачу cookie и заголовков авторизации в CORS-запросах (должно быть true для Web UI).
+    # ENV: AR_SERVER__CORS__ALLOW_CREDENTIALS
+    allow_credentials: true
+
+database:
+  # Строка подключения (DSN) к PostgreSQL 15+ (рекомендуется 16+) с расширениями pgcrypto и pg_trgm.
+  # Формат: postgres://<USER>:<PASSWORD>@<HOST>:<PORT>/<DB_NAME>?<PARAMS>
+  # Примеры:
+  #   Локальная БД (автоматически создаётся пакетом при установке):
+  #     "postgres://registry:ПАРОЛЬ@127.0.0.1:5432/artifact_registry?sslmode=disable&application_name=artifact-registry"
+  #   Удалённая БД с TLS и проверкой CA:
+  #     "postgres://registry:ПАРОЛЬ@10.0.0.20:5432/artifact_registry?sslmode=verify-full&sslrootcert=/opt/artifact-registry/pg-ca.crt&connect_timeout=10"
+  # ВАЖНО: если пароль содержит спецсимволы (@ : / ? # % +), закодируйте их в URL-encoding!
+  # ENV: AR_DATABASE__DSN
+  dsn: "postgres://registry:REPLACE_WITH_AUTO_DB_PASSWORD@127.0.0.1:5432/artifact_registry?sslmode=disable&application_name=artifact-registry"
+
+  # Максимальное число одновременных соединений пула pgxpool к PostgreSQL.
+  # Должно быть меньше max_connections в postgresql.conf с запасом под административные подключения. По умолчанию: 25.
+  # ENV: AR_DATABASE__MAX_CONNS
+  max_conns: 25
+
+  # Минимальное число постоянно поддерживаемых свободных соединений в пуле. По умолчанию: 2.
+  # ENV: AR_DATABASE__MIN_CONNS
+  min_conns: 2
+
+  # Максимальное время жизни одного соединения в пуле до планового переподключения. По умолчанию: "30m".
+  # ENV: AR_DATABASE__MAX_CONN_LIFETIME
+  max_conn_lifetime: "30m"
+
+  # Максимальное время простоя неиспользуемого соединения (сверх min_conns) до закрытия. По умолчанию: "5m".
+  # ENV: AR_DATABASE__MAX_CONN_IDLE_TIME
+  max_conn_idle_time: "5m"
+
+storage:
+  # Корневой рабочий каталог данных Artifact Registry.
+  # Внутри создаются: master.key, admin.password (до первого входа), временные файлы и каталог blobs/.
+  # ВАЖНО: при вынесении на другой диск добавьте этот путь в ReadWritePaths в systemd-юните.
+  # ENV: AR_STORAGE__DATA_DIR
+  data_dir: "/opt/artifact-registry/data"
+
+  # Имя файлового BlobStore, автоматически создаваемого при первом запуске системы. По умолчанию: "default".
+  # ENV: AR_STORAGE__DEFAULT_BLOBSTORE_NAME
+  default_blobstore_name: "default"
+
+  # Путь к каталогу хранения бинарных блобов для default BlobStore.
+  # Дополнительные BlobStore для отдельных форматов/репозиториев создаются через Web UI (Хранилища).
+  # ENV: AR_STORAGE__DEFAULT_BLOBSTORE_PATH
+  default_blobstore_path: "/opt/artifact-registry/data/blobs/default"
+
+  # Принудительный вызов fsync() при записи каждого артефакта и meta.json на диск.
+  #   true  — максимальная сохранность данных при сбое питания (рекомендуется для production).
+  #   false — выше скорость массовой загрузки за счёт кэша ОС (удобно для тестовых стендов).
+  # ENV: AR_STORAGE__FSYNC_WRITES
+  fsync_writes: true
+
+security:
+  # 32-байтный мастер-ключ шифрования AES-256-GCM (64 hex-символа или base64) для защиты секретов в БД
+  # (приватные GPG-ключи APT/RPM, пароли upstream-прокси, зеркал и SMTP).
+  # Если оставить "" (пусто) — при первом запуске ключ сгенерируется автоматически в <data_dir>/master.key (0600).
+  # КРИТИЧЕСКИ ВАЖНО: сохраните резервную копию master.key (без него невозможно расшифровать секреты при восстановлении БД)!
+  # ENV: AR_SECURITY__MASTER_KEY
+  master_key: ""
+
+  # Секрет подписи сессионных JWT-токенов Web UI (минимум 32 символа).
+  # Если оставить "" (пусто) — детерминированно выводится из master_key.
+  # ENV: AR_SECURITY__JWT_SECRET
+  jwt_secret: ""
+
+  # Время жизни сессии пользователя Web UI (скользящее продление при активности). По умолчанию: "30m".
+  # ENV: AR_SECURITY__SESSION_TTL
+  session_ttl: "30m"
+
+  # Имя HTTP cookie для хранения JWT-сессии Web UI. По умолчанию: "AR_SESSION".
+  # ENV: AR_SECURITY__COOKIE_NAME
+  cookie_name: "AR_SESSION"
+
+  # Флаг Secure для cookie сессии (AR_SESSION и AR_CSRF):
+  #   false — разрешает вход в Web UI по обычному HTTP (например, http://IP:8081 при первичной установке).
+  #   true  — ОБЯЗАТЕЛЬНО включите при работе по HTTPS (через Nginx или server.tls.enabled=true)!
+  #           Внимание: при cookie_secure: true вход по чистому http:// не сохранит cookie в браузере.
+  # ENV: AR_SECURITY__COOKIE_SECURE
+  cookie_secure: false
+
+  # Включить защиту от CSRF (Cross-Site Request Forgery: проверка Sec-Fetch-Site и X-CSRF-Token).
+  # Настоятельно рекомендуется оставлять true.
+  # ENV: AR_SECURITY__CSRF_ENABLED
+  csrf_enabled: true
+
+  # Политика анонимного доступа при самом первом запуске (до настройки в Web UI -> Безопасность -> Анонимный доступ).
+  # После первоначальной инициализации управляется динамически через Web UI и БД (system_settings).
+  # ENV: AR_SECURITY__ALLOW_ANONYMOUS_BY_DEFAULT
+  allow_anonymous_by_default: false
+
+  # Минимальная длина пароля для новых пользователей и при смене пароля (не ниже 6). По умолчанию: 8.
+  # ENV: AR_SECURITY__PASSWORD_MIN_LENGTH
+  password_min_length: 8
+
+outbound:
+  # Общий таймаут исходящих HTTP-запросов к внешним upstream-репозиториям (proxy и mirroring), включая передачу тела.
+  # Для медленных каналов и крупных слоёв Docker/RPM рекомендуется "300s" (5 минут). По умолчанию: "60s".
+  # ENV: AR_OUTBOUND__TIMEOUT
+  timeout: "300s"
+
+  # Таймаут установки TCP-соединения с upstream-сервером (для каждого адреса в Happy Eyeballs). По умолчанию: "15s".
+  # ENV: AR_OUTBOUND__DIAL_TIMEOUT
+  dial_timeout: "15s"
+
+  # HTTP-заголовок User-Agent, отправляемый при проксировании и зеркалировании upstream-репозиториев.
+  # ENV: AR_OUTBOUND__USER_AGENT
+  user_agent: "Artifact-Registry/1.1.5"
+
+  # Белый список приватных IP/подсетей (CIDR) для защиты Anti-SSRF (динамический список также настраивается в Web UI -> HTTP Прокси).
+  # Если вы проксируете или зеркалируете ВНУТРЕННИЕ корпоративные репозитории (например, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]),
+  # перечислите их подсети здесь. Адреса облачных метаданных (169.254.169.254 и др.) заблокированы безусловно.
+  # ENV: AR_OUTBOUND__ALLOW_PRIVATE_CIDRS
+  allow_private_cidrs: []
+
+  # Разрешать исходящие proxy/mirroring-запросы на loopback-адреса (127.0.0.0/8, ::1).
+  # В production должно быть false! Включайте true только для локальных интеграционных тестов.
+  # ENV: AR_OUTBOUND__ALLOW_LOOPBACK
+  allow_loopback: false
+
+logging:
+  # Уровень детализации логов: debug | info | warn | error.
+  # Можно также переключать на лету без перезапуска сервиса в Web UI (Поддержка -> Логи и Support ZIP).
+  # ENV: AR_LOGGING__LEVEL
+  level: "info"
+
+  # Формат вывода логов:
+  #   json — структурированный JSON (удобно для SIEM / ELK / Vector / Loki).
+  #   text — человекочитаемый текстовый формат.
+  # ENV: AR_LOGGING__FORMAT
+  format: "json"
+
+  # Путь к файлу журнала приложения (помимо вывода в stdout/journald).
+  # Если оставить пустым "" — логи пишутся только в journald и кольцевой буфер Live Logs.
+  # ENV: AR_LOGGING__FILE
+  file: "/opt/artifact-registry/logs/registry.log"

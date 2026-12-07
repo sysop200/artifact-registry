@@ -1,0 +1,25 @@
+[Unit]
+Description=Artifact Registry — Universal Package & Artifact Repository Manager
+Documentation=https://git.cisec.ru/admin/artifact-registry
+After=network-online.target postgresql.service postgresql-15.service postgresql-16.service postgresql-17.service postgresql-18.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=artifact-registry
+Group=artifact-registry
+WorkingDirectory=/opt/artifact-registry
+EnvironmentFile=-/opt/artifact-registry/env
+ExecStart=/opt/artifact-registry/bin/artifact-registry serve -c /opt/artifact-registry/config.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=35s
+LimitNOFILE=65536
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/artifact-registry
+
+[Install]
+WantedBy=multi-user.target

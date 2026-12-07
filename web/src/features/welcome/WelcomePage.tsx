@@ -17,7 +17,8 @@ function formatBytes(b = 0): string {
 }
 
 export function WelcomePage({ me }: { me: MeResponse }) {
-  const canReadBlobs = hasPermission(me.user, 'ar:blobstores:read');
+  const isAuthenticated = Boolean(me.authenticated && me.user && !me.user.anonymous);
+  const canReadBlobs = isAuthenticated && hasPermission(me.user, 'ar:blobstores:read');
   const { data: stores } = useQuery({
     queryKey: ['blobstores'],
     queryFn: api.listBlobStores,
@@ -55,50 +56,56 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         </span>
       </div>
 
-      {/* Сводные карточки */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
-          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
-            <span>Репозитории</span>
-            <Database className="w-4 h-4 text-[var(--ar-primary)]" />
+      {/* Сводные карточки статистики — только для авторизованного пользователя */}
+      {isAuthenticated && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+            <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+              <span>Репозитории</span>
+              <Database className="w-4 h-4 text-[var(--ar-primary)]" />
+            </div>
+            <div className="text-2xl font-bold mt-2">{repos.length}</div>
+            <div className="text-xs text-[var(--ar-text-muted)] mt-1">
+              Hosted: {repos.filter((r) => r.type === 'hosted').length} · Proxy:{' '}
+              {repos.filter((r) => r.type === 'proxy').length} · Mirroring:{' '}
+              {repos.filter((r) => r.type === 'mirroring').length}
+            </div>
           </div>
-          <div className="text-2xl font-bold mt-2">{repos.length}</div>
-          <div className="text-xs text-[var(--ar-text-muted)] mt-1">
-            Hosted: {repos.filter((r) => r.type === 'hosted').length} · Proxy:{' '}
-            {repos.filter((r) => r.type === 'proxy').length} · Mirroring:{' '}
-            {repos.filter((r) => r.type === 'mirroring').length}
-          </div>
-        </div>
 
-        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
-          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
-            <span>Файловых BlobStore</span>
-            <HardDrive className="w-4 h-4 text-[var(--ar-primary)]" />
-          </div>
-          <div className="text-2xl font-bold mt-2">{stores ? stores.length : '—'}</div>
-          <div className="text-xs text-[var(--ar-text-muted)] mt-1">Тип v1: Local FileBlobStore</div>
-        </div>
+          {canReadBlobs && (
+            <>
+              <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+                <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+                  <span>Файловых BlobStore</span>
+                  <HardDrive className="w-4 h-4 text-[var(--ar-primary)]" />
+                </div>
+                <div className="text-2xl font-bold mt-2">{stores ? stores.length : '—'}</div>
+                <div className="text-xs text-[var(--ar-text-muted)] mt-1">Тип v1: Local FileBlobStore</div>
+              </div>
 
-        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
-          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
-            <span>Объектов в хранилище</span>
-            <Package className="w-4 h-4 text-[var(--ar-primary)]" />
-          </div>
-          <div className="text-2xl font-bold mt-2">{totalBlobs}</div>
-          <div className="text-xs text-[var(--ar-text-muted)] mt-1">Занято: {formatBytes(totalSize)}</div>
-        </div>
+              <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+                <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+                  <span>Объектов в хранилище</span>
+                  <Package className="w-4 h-4 text-[var(--ar-primary)]" />
+                </div>
+                <div className="text-2xl font-bold mt-2">{totalBlobs}</div>
+                <div className="text-xs text-[var(--ar-text-muted)] mt-1">Занято: {formatBytes(totalSize)}</div>
+              </div>
+            </>
+          )}
 
-        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
-          <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
-            <span>Текущий пользователь</span>
-            <ShieldCheck className="w-4 h-4 text-[var(--ar-success)]" />
-          </div>
-          <div className="text-2xl font-bold mt-2">{me.user?.username ?? 'Гость'}</div>
-          <div className="text-xs text-[var(--ar-text-muted)] mt-1">
-            Роли: {me.user?.roles.join(', ') || 'нет'}
+          <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+            <div className="flex items-center justify-between text-xs text-[var(--ar-text-muted)]">
+              <span>Текущий пользователь</span>
+              <ShieldCheck className="w-4 h-4 text-[var(--ar-success)]" />
+            </div>
+            <div className="text-2xl font-bold mt-2">{me.user?.username ?? 'Гость'}</div>
+            <div className="text-xs text-[var(--ar-text-muted)] mt-1">
+              Роли: {me.user?.roles.join(', ') || 'нет'}
+            </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Форматы v1 и быстрые действия */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">

@@ -15,7 +15,8 @@ export function LoginPage({ me }: { me: MeResponse }) {
   const loginMut = useMutation({
     mutationFn: () => api.login(username, password),
     onSuccess: async (res) => {
-      await queryClient.invalidateQueries({ queryKey: ['me'] });
+      queryClient.removeQueries({ predicate: (q) => q.queryKey[0] !== 'me' });
+      await queryClient.refetchQueries({ queryKey: ['me'] });
       if (res.onboarding_required) {
         navigate('/onboarding');
       } else {

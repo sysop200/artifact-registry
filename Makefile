@@ -1,4 +1,4 @@
-.PHONY: all build build-backend web-install web-build web-dev test test-race lint dev-up dev-down dev-pg-start dev-pg-stop migrate run clean
+.PHONY: all build build-backend web-install web-build web-dev package test test-race lint dev-up dev-down dev-pg-start dev-pg-stop migrate run clean
 
 BINARY_NAME := artifact-registry
 BIN_DIR := bin
@@ -23,6 +23,9 @@ build-backend:
 	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(BIN_DIR)/$(BINARY_NAME) $(CMD_PATH)
 
 build: web-build build-backend
+
+package: build
+	./deploy/packaging/build-packages.sh
 
 run:
 	go run $(CMD_PATH) serve -c configs/config.example.yaml

@@ -647,7 +647,7 @@ export function AnonymousPage() {
 
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
   const [saved, setSaved] = useState(false);
-  const [reposSaved, setReposSaved] = useState(false);
+  const [reposSavedMsg, setReposSavedMsg] = useState('');
   const [err, setErr] = useState('');
 
   useEffect(() => {
@@ -668,10 +668,23 @@ export function AnonymousPage() {
   });
 
   const reposMut = useMutation({
-    mutationFn: () => api.setAnonymousRepositories(selectedRepos),
-    onSuccess: () => {
-      setReposSaved(true);
+    mutationFn: async () => {
+      await api.setAnonymousRepositories(selectedRepos);
+      let autoEnabled = false;
+      if (selectedRepos.length > 0 && data && !data.enabled) {
+        await api.setAnonymous({ ...data, enabled: true });
+        autoEnabled = true;
+      }
+      return { autoEnabled };
+    },
+    onSuccess: ({ autoEnabled }) => {
+      setReposSavedMsg(
+        autoEnabled
+          ? 'Привилегии роли anonymous обновлены и глобальный анонимный доступ включён.'
+          : 'Привилегии роли anonymous обновлены.'
+      );
       setErr('');
+      qc.invalidateQueries({ queryKey: ['anonymous'] });
       qc.invalidateQueries({ queryKey: ['anonymous-repos'] });
       qc.invalidateQueries({ queryKey: ['roles'] });
       qc.invalidateQueries({ queryKey: ['privileges'] });
@@ -681,7 +694,7 @@ export function AnonymousPage() {
   });
 
   const toggleRepo = (name: string) => {
-    setReposSaved(false);
+    setReposSavedMsg('');
     setSelectedRepos((prev) => (prev.includes(name) ? prev.filter((x) => x !== name) : [...prev, name]));
   };
 
@@ -696,6 +709,18 @@ export function AnonymousPage() {
 
       {err && <div className="p-3 rounded-lg border border-[var(--ar-danger)] text-[var(--ar-danger)] text-sm">{err}</div>}
 
+      {!data.enabled && (
+        <div className="p-3.5 rounded-xl border border-[var(--ar-warning)] bg-[var(--ar-surface)] text-xs space-y-1">
+          <div className="font-semibold text-[var(--ar-warning)]">
+            Глобальный анонимный доступ сейчас выключен
+          </div>
+          <p className="text-[var(--ar-text-muted)]">
+            При обращении к серверу без учётных данных будет запрашиваться пароль, даже если ниже отмечены репозитории.
+            Включите переключатель ниже или отметьте нужные репозитории и нажмите «Сохранить права доступа» — глобальный доступ включится автоматически.
+          </p>
+        </div>
+      )}
+
       <div className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3">
         <label className="flex items-center gap-3 cursor-pointer">
           <input
@@ -703,6 +728,7 @@ export function AnonymousPage() {
             checked={data.enabled}
             onChange={(e) => {
               setSaved(false);
+              setReposSavedMsg('');
               mut.mutate({ ...data, enabled: e.target.checked });
             }}
           />
@@ -717,7 +743,7 @@ export function AnonymousPage() {
       </div>
 
       <div className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-4">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <h2 className="text-sm font-semibold flex items-center gap-2">
               <Database className="w-4 h-4 text-[var(--ar-primary)]" />
@@ -727,6 +753,30 @@ export function AnonymousPage() {
               Отметьте созданные репозитории, к которым разрешён анонимный доступ (<code className="font-mono">browse, read</code>). Неотмеченные репозитории скрыты от неавторизованных пользователей.
             </p>
           </div>
+          {repos.length > 0 && (
+            <div className="flex items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setReposSavedMsg('');
+                  setSelectedRepos(repos.map((r) => r.name));
+                }}
+                className="px-2.5 py-1 rounded-md border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] cursor-pointer"
+              >
+                Выбрать все
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setReposSavedMsg('');
+                  setSelectedRepos([]);
+                }}
+                className="px-2.5 py-1 rounded-md border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] cursor-pointer"
+              >
+                Снять все
+              </button>
+            </div>
+          )}
         </div>
 
         {repos.length === 0 ? (
@@ -777,9 +827,9 @@ export function AnonymousPage() {
             <Save className="w-4 h-4" />
             <span>{reposMut.isPending ? 'Сохранение...' : 'Сохранить права доступа'}</span>
           </button>
-          {reposSaved && (
+          {reposSavedMsg && (
             <span className="text-xs text-[var(--ar-success)] font-medium">
-              Привилегии роли anonymous обновлены.
+              {reposSavedMsg}
             </span>
           )}
         </div>

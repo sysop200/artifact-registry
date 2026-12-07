@@ -64,7 +64,7 @@ export function App() {
   }
 
   const guard = (allowed: boolean, element: React.ReactElement) =>
-    allowed ? element : <Navigate to={me.authenticated ? '/welcome' : '/login'} replace />;
+    allowed ? element : <Navigate to={canEnterApp ? '/welcome' : '/login'} replace />;
 
   const isAuth = me.authenticated && Boolean(me.user) && !me.user?.anonymous;
   const canAdmin = canAccessAdmin(me);
