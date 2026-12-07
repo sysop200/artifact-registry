@@ -20,6 +20,7 @@ type BrowseService struct {
 	logger *slog.Logger
 
 	mu      sync.Mutex
+	flushMu sync.Mutex
 	pending []AssetEventPayload
 	stopCh  chan struct{}
 	doneCh  chan struct{}
@@ -97,6 +98,9 @@ func (b *BrowseService) flushLoop() {
 }
 
 func (b *BrowseService) flushNow() {
+	b.flushMu.Lock()
+	defer b.flushMu.Unlock()
+
 	b.mu.Lock()
 	if len(b.pending) == 0 {
 		b.mu.Unlock()
@@ -160,22 +164,36 @@ func (b *BrowseService) UpsertAssetNode(ctx context.Context, repoID uuid.UUID, a
 	return nil
 }
 
-// DeleteAssetNode удаляет лист ассета и рекурсивно подчищает ставшие пустыми директории.
+// DeleteAssetNode удаляет лист ассета (или очищает asset_id, если у узла есть дочерние узлы) и рекурсивно подчищает пустые директории.
 func (b *BrowseService) DeleteAssetNode(ctx context.Context, repoID uuid.UUID, assetPath string) error {
 	clean, err := NormalizeAssetPath(assetPath)
 	if err != nil || clean == "" {
 		return nil
 	}
-	var parentID int64
+	var (
+		nodeID   int64
+		parentID int64
+		hasChild bool
+	)
 	err = b.db.Pool.QueryRow(ctx, `
-		DELETE FROM browse_nodes
-		WHERE repository_id = $1 AND request_path = $2
-		RETURNING parent_id
-	`, repoID, clean).Scan(&parentID)
+		SELECT b.id, b.parent_id,
+		       EXISTS(SELECT 1 FROM browse_nodes ch WHERE ch.repository_id = b.repository_id AND ch.parent_id = b.id)
+		FROM browse_nodes b
+		WHERE b.repository_id = $1 AND b.request_path = $2
+	`, repoID, clean).Scan(&nodeID, &parentID, &hasChild)
 	if err != nil {
 		if err == pgx.ErrNoRows {
 			return nil
 		}
+		return err
+	}
+	if hasChild {
+		_, err = b.db.Pool.Exec(ctx, `
+			UPDATE browse_nodes SET asset_id = NULL, component_id = NULL WHERE id = $1
+		`, nodeID)
+		return err
+	}
+	if _, err := b.db.Pool.Exec(ctx, `DELETE FROM browse_nodes WHERE id = $1`, nodeID); err != nil {
 		return err
 	}
 
@@ -259,10 +277,12 @@ func (b *BrowseService) ListNodes(ctx context.Context, repoID uuid.UUID, parentP
 	}
 
 	rows, err := b.db.Pool.Query(ctx, `
-		SELECT id, parent_id, display_name, request_path, component_id, asset_id, package_url
-		FROM browse_nodes
-		WHERE repository_id = $1 AND parent_id = $2
-		ORDER BY (asset_id IS NOT NULL) ASC, display_name ASC
+		SELECT b.id, b.parent_id, b.display_name, b.request_path, b.component_id, b.asset_id, b.package_url,
+		       EXISTS(SELECT 1 FROM browse_nodes ch WHERE ch.repository_id = b.repository_id AND ch.parent_id = b.id) AS has_children
+		FROM browse_nodes b
+		WHERE b.repository_id = $1 AND b.parent_id = $2
+		ORDER BY (NOT EXISTS(SELECT 1 FROM browse_nodes ch WHERE ch.repository_id = b.repository_id AND ch.parent_id = b.id) AND b.asset_id IS NOT NULL) ASC,
+		         b.display_name ASC
 	`, repoID, parentID)
 	if err != nil {
 		return nil, err
@@ -271,11 +291,14 @@ func (b *BrowseService) ListNodes(ctx context.Context, repoID uuid.UUID, parentP
 
 	var out []BrowseNode
 	for rows.Next() {
-		var n BrowseNode
-		if err := rows.Scan(&n.ID, &n.ParentID, &n.DisplayName, &n.RequestPath, &n.ComponentID, &n.AssetID, &n.PackageURL); err != nil {
+		var (
+			n        BrowseNode
+			hasChild bool
+		)
+		if err := rows.Scan(&n.ID, &n.ParentID, &n.DisplayName, &n.RequestPath, &n.ComponentID, &n.AssetID, &n.PackageURL, &hasChild); err != nil {
 			return nil, err
 		}
-		n.IsLeaf = n.AssetID != nil
+		n.IsLeaf = !hasChild && n.AssetID != nil
 		out = append(out, n)
 	}
 	if out == nil {

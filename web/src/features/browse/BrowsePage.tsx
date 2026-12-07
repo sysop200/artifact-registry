@@ -52,9 +52,11 @@ function TreeBranch({
   onSelectAsset,
   refreshKey,
 }: TreeBranchProps) {
-  const { data: nodes = [], isLoading } = useQuery({
+  const { data: nodes = [], isLoading, isError, error } = useQuery({
     queryKey: ['browse-nodes', repoName, path, refreshKey],
     queryFn: () => api.browseRepository(repoName, path),
+    staleTime: 0,
+    refetchOnWindowFocus: true,
   });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -62,6 +64,13 @@ function TreeBranch({
     return (
       <div style={{ paddingLeft: `${depth * 16 + 12}px` }} className="py-1 text-xs text-[var(--ar-text-muted)]">
         Загрузка...
+      </div>
+    );
+  }
+  if (isError) {
+    return (
+      <div style={{ paddingLeft: `${depth * 16 + 12}px` }} className="p-3 text-xs text-[var(--ar-danger)]">
+        Не удалось загрузить дерево файлов: {error instanceof ApiError ? error.message : 'ошибка запроса'}
       </div>
     );
   }
@@ -93,6 +102,9 @@ function TreeBranch({
                   onSelectAsset(node.asset_id);
                 } else {
                   setExpanded((prev) => ({ ...prev, [node.request_path]: !prev[node.request_path] }));
+                  if (node.asset_id) {
+                    onSelectAsset(node.asset_id);
+                  }
                 }
               }}
               style={{ paddingLeft: `${depth * 16 + 10}px` }}

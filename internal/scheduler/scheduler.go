@@ -340,9 +340,22 @@ func (s *Scheduler) Create(ctx context.Context, name, taskType string, enabled b
 	return &t, nil
 }
 
-func (s *Scheduler) Update(ctx context.Context, id uuid.UUID, name string, enabled bool, schedType, schedExpr string, props map[string]any) (*Task, error) {
+func (s *Scheduler) Update(ctx context.Context, id uuid.UUID, name, taskType string, enabled bool, schedType, schedExpr string, props map[string]any) (*Task, error) {
 	if err := s.db.Freeze.CheckWritable(); err != nil {
 		return nil, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return nil, fmt.Errorf("%w: не указано название задачи", ErrInvalidSchedule)
+	}
+	taskType = strings.TrimSpace(taskType)
+	if taskType != "" {
+		s.mu.Lock()
+		_, ok := s.handlers[taskType]
+		s.mu.Unlock()
+		if !ok {
+			return nil, fmt.Errorf("%w: %s", ErrUnknownTaskType, taskType)
+		}
 	}
 	if _, err := validateSchedule(schedType, schedExpr); err != nil {
 		return nil, err
@@ -356,10 +369,17 @@ func (s *Scheduler) Update(ctx context.Context, id uuid.UUID, name string, enabl
 	var outRaw []byte
 	err := s.db.Pool.QueryRow(ctx, `
 		UPDATE scheduled_tasks
-		SET name = $2, enabled = $3, schedule_type = $4, schedule_expr = $5, properties = $6, updated_at = NOW()
+		SET name = $2,
+		    type = COALESCE(NULLIF($3, ''), type),
+		    enabled = $4,
+		    schedule_type = $5,
+		    schedule_expr = $6,
+		    properties = $7,
+		    next_run_at = NULL,
+		    updated_at = NOW()
 		WHERE id = $1
 		RETURNING id, name, type, enabled, schedule_type, schedule_expr, properties, last_run_at, last_status, next_run_at, created_at, updated_at
-	`, id, strings.TrimSpace(name), enabled, strings.ToLower(schedType), strings.TrimSpace(schedExpr), pJSON).Scan(
+	`, id, name, taskType, enabled, strings.ToLower(strings.TrimSpace(schedType)), strings.TrimSpace(schedExpr), pJSON).Scan(
 		&t.ID, &t.Name, &t.Type, &t.Enabled, &t.ScheduleType, &t.ScheduleExpr,
 		&outRaw, &t.LastRunAt, &t.LastStatus, &t.NextRunAt, &t.CreatedAt, &t.UpdatedAt,
 	)
@@ -374,6 +394,13 @@ func (s *Scheduler) Update(ctx context.Context, id uuid.UUID, name string, enabl
 
 	s.mu.Lock()
 	s.scheduleLocked(&t)
+	_, t.Running = s.cancels[t.ID]
+	if eid, ok := s.entries[t.ID]; ok {
+		if e := s.cron.Entry(eid); !e.Next.IsZero() {
+			nxt := e.Next.UTC()
+			t.NextRunAt = &nxt
+		}
+	}
 	s.mu.Unlock()
 	return &t, nil
 }

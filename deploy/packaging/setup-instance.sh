@@ -63,10 +63,66 @@ if [[ -n "${AR_INSTALL_DB_DSN:-}" && -f "${AR_CONF}" ]]; then
 fi
 
 # 3. Автоинициализация локальной PostgreSQL (если пароль в config.yaml ещё не задан)
+PG_BIN_DIR=""
+PSQL_BIN=""
+PG_ISREADY_BIN=""
+
+resolve_pg_tools() {
+  local hint_dir="${1:-}"
+  local candidate_dirs=()
+  if [[ -n "${hint_dir}" ]]; then
+    candidate_dirs+=("${hint_dir}")
+  fi
+  candidate_dirs+=("/usr/bin" "/usr/local/bin")
+  local ver
+  for ver in 18 17 16 15; do
+    candidate_dirs+=("/usr/pgsql-${ver}/bin")
+  done
+
+  PSQL_BIN=""
+  PG_BIN_DIR=""
+  if [[ -n "${hint_dir}" && -x "${hint_dir}/psql" ]]; then
+    PSQL_BIN="${hint_dir}/psql"
+    PG_BIN_DIR="${hint_dir}"
+  elif command -v psql >/dev/null 2>&1; then
+    PSQL_BIN="$(command -v psql)"
+    PG_BIN_DIR="$(dirname "${PSQL_BIN}")"
+  else
+    local dir
+    for dir in "${candidate_dirs[@]}"; do
+      if [[ -x "${dir}/psql" ]]; then
+        PSQL_BIN="${dir}/psql"
+        PG_BIN_DIR="${dir}"
+        break
+      fi
+    done
+  fi
+
+  PG_ISREADY_BIN=""
+  if [[ -n "${hint_dir}" && -x "${hint_dir}/pg_isready" ]]; then
+    PG_ISREADY_BIN="${hint_dir}/pg_isready"
+  elif command -v pg_isready >/dev/null 2>&1; then
+    PG_ISREADY_BIN="$(command -v pg_isready)"
+  else
+    local dir
+    for dir in "${candidate_dirs[@]}"; do
+      if [[ -x "${dir}/pg_isready" ]]; then
+        PG_ISREADY_BIN="${dir}/pg_isready"
+        break
+      fi
+    done
+  fi
+
+  if [[ -n "${PG_BIN_DIR}" && ":${PATH}:" != *":${PG_BIN_DIR}:"* ]]; then
+    export PATH="${PG_BIN_DIR}:${PATH}"
+  fi
+}
+
 ensure_local_postgres() {
   local pg_unit=""
   local pg_setup=""
   local pg_data=""
+  local pg_hint_dir=""
 
   systemctl daemon-reload >/dev/null 2>&1 || true
 
@@ -88,11 +144,14 @@ ensure_local_postgres() {
       if [[ -x "/usr/pgsql-${ver}/bin/postgresql-${ver}-setup" ]]; then
         pg_setup="/usr/pgsql-${ver}/bin/postgresql-${ver}-setup"
         pg_data="/var/lib/pgsql/${ver}/data"
+        pg_hint_dir="/usr/pgsql-${ver}/bin"
         [[ -z "${pg_unit}" ]] && pg_unit="postgresql-${ver}"
         break
       fi
     done
   fi
+
+  resolve_pg_tools "${pg_hint_dir}"
 
   if [[ -n "${pg_setup}" && -n "${pg_data}" && ! -f "${pg_data}/PG_VERSION" ]]; then
     echo "[artifact-registry] Инициализация локального кластера PostgreSQL (${pg_setup})..."
@@ -100,8 +159,8 @@ ensure_local_postgres() {
   fi
 
   if [[ -n "${pg_data}" && -f "${pg_data}/pg_hba.conf" ]]; then
-    sed -i -E "s|^(host[[:space:]]+all[[:space:]]+all[[:space:]]+127\.0\.0\.1/32[[:space:]]+)(ident\|peer)|\1scram-sha-256|" "${pg_data}/pg_hba.conf"
-    sed -i -E "s|^(host[[:space:]]+all[[:space:]]+all[[:space:]]+::1/128[[:space:]]+)(ident\|peer)|\1scram-sha-256|" "${pg_data}/pg_hba.conf"
+    sed -i -E "s|^(host[[:space:]]+all[[:space:]]+all[[:space:]]+127\.0\.0\.1/32[[:space:]]+)(ident|peer)|\1scram-sha-256|" "${pg_data}/pg_hba.conf"
+    sed -i -E "s|^(host[[:space:]]+all[[:space:]]+all[[:space:]]+::1/128[[:space:]]+)(ident|peer)|\1scram-sha-256|" "${pg_data}/pg_hba.conf"
   fi
 
   # Для Debian / Astra: проверяем наличие кластера и запускаем службу
@@ -119,8 +178,14 @@ ensure_local_postgres() {
     systemctl enable "${pg_unit}.service" >/dev/null 2>&1 || true
     systemctl restart "${pg_unit}.service" 2>/dev/null || systemctl start "${pg_unit}.service"
     for _ in $(seq 1 20); do
-      if su -s /bin/sh postgres -c "pg_isready -q" >/dev/null 2>&1; then
-        break
+      if [[ -n "${PG_ISREADY_BIN}" ]]; then
+        if su -s /bin/sh postgres -c "'${PG_ISREADY_BIN}' -q" >/dev/null 2>&1; then
+          break
+        fi
+      elif [[ -n "${PSQL_BIN}" ]]; then
+        if su -s /bin/sh postgres -c "'${PSQL_BIN}' -Atqc 'SELECT 1'" >/dev/null 2>&1; then
+          break
+        fi
       fi
       sleep 0.5
     done
@@ -132,12 +197,13 @@ if [[ "${AR_INSTALL_SKIP_DB:-0}" != "1" ]] && grep -q "REPLACE_WITH_AUTO_DB_PASS
     ensure_local_postgres
   fi
 
-  if id -u postgres >/dev/null 2>&1 && command -v psql >/dev/null 2>&1; then
+  resolve_pg_tools
+  if id -u postgres >/dev/null 2>&1 && [[ -n "${PSQL_BIN}" && -x "${PSQL_BIN}" ]]; then
     DB_PASS="$(openssl rand -hex 16)"
     echo "[artifact-registry] Настройка локальной БД PostgreSQL (роль registry, БД artifact_registry)..."
     (
       cd /tmp
-      su -s /bin/sh postgres -c "psql -v ON_ERROR_STOP=1" <<SQL
+      su -s /bin/sh postgres -c "'${PSQL_BIN}' -v ON_ERROR_STOP=1" <<SQL
 DO \$\$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'registry') THEN

@@ -490,6 +490,39 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 		})
 
 		huma.Register(api, huma.Operation{
+			OperationID: "tasks-update",
+			Method:      http.MethodPut,
+			Path:        "/api/v1/tasks/{id}",
+			Summary:     "Обновить фоновую задачу",
+			Tags:        []string{"Tasks"},
+		}, func(ctx context.Context, in *struct {
+			ID   string `path:"id"`
+			Body struct {
+				Name         string         `json:"name" required:"true"`
+				Type         string         `json:"type,omitempty"`
+				Enabled      bool           `json:"enabled"`
+				ScheduleType string         `json:"schedule_type" required:"true"`
+				ScheduleExpr string         `json:"schedule_expr,omitempty"`
+				Properties   map[string]any `json:"properties,omitempty"`
+			}
+		}) (*struct{ Body *scheduler.Task }, error) {
+			p, err := requirePerm(ctx, "ar:settings:update")
+			if err != nil {
+				return nil, err
+			}
+			tid, err := uuid.Parse(in.ID)
+			if err != nil {
+				return nil, huma.Error400BadRequest("некорректный UUID задачи")
+			}
+			t, err := s.ops.Scheduler.Update(ctx, tid, in.Body.Name, in.Body.Type, in.Body.Enabled, in.Body.ScheduleType, in.Body.ScheduleExpr, in.Body.Properties)
+			if err != nil {
+				return nil, mapOpsErr(err)
+			}
+			s.sec.RecordAudit(ctx, p.Username, "", "task", "update", t.Name, "success", map[string]any{"type": t.Type, "enabled": t.Enabled})
+			return &struct{ Body *scheduler.Task }{Body: t}, nil
+		})
+
+		huma.Register(api, huma.Operation{
 			OperationID: "tasks-delete",
 			Method:      http.MethodDelete,
 			Path:        "/api/v1/tasks/{id}",

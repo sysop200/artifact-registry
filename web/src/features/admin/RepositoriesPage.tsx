@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -83,6 +83,15 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci'>('raw');
   const [repoType, setRepoType] = useState<'hosted' | 'proxy' | 'mirroring'>('hosted');
   const [blobStore, setBlobStore] = useState('default');
+  const defaultBlobStoreName =
+    stores.find((s) => s.name === 'default')?.name ?? stores[0]?.name ?? 'default';
+
+  useEffect(() => {
+    if (editingRepo || stores.length === 0) return;
+    if (!stores.some((s) => s.name === blobStore)) {
+      setBlobStore(defaultBlobStoreName);
+    }
+  }, [editingRepo, stores, blobStore, defaultBlobStoreName]);
   const [routingRuleID, setRoutingRuleID] = useState('');
   const [online, setOnline] = useState(true);
   const [strictMime, setStrictMime] = useState(true);
@@ -162,7 +171,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     setName('');
     setFormat('raw');
     setRepoType('hosted');
-    setBlobStore('default');
+    setBlobStore(defaultBlobStoreName);
     setRoutingRuleID('');
     setOnline(true);
     setStrictMime(true);
@@ -340,7 +349,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
         return api.updateRepository(editingRepo.name, {
           online,
           routing_rule_id: repoType === 'proxy' && routingRuleID ? routingRuleID : undefined,
-          clear_routing: repoType === 'proxy' && !routingRuleID,
+          clear_routing_rule: repoType === 'proxy' && !routingRuleID,
           config: cfg,
           proxy_password: repoType === 'proxy' ? proxyPassword || undefined : undefined,
           mirror_password: repoType === 'mirroring' ? proxyPassword || undefined : undefined,
@@ -349,12 +358,17 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
         });
       }
 
+      const selectedBlobStore =
+        stores.length > 0 && !stores.some((s) => s.name === blobStore)
+          ? defaultBlobStoreName
+          : blobStore || defaultBlobStoreName;
+
       return api.createRepository({
         name: name.trim(),
         format,
         type: repoType,
         online,
-        blob_store_name: blobStore || 'default',
+        blob_store_name: selectedBlobStore,
         routing_rule_id: repoType === 'proxy' && routingRuleID ? routingRuleID : undefined,
         config: cfg,
         proxy_password: repoType === 'proxy' ? proxyPassword || undefined : undefined,
@@ -607,7 +621,13 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
               <label className="block text-xs font-medium mb-1">Хранилище BlobStore *</label>
               <select
                 disabled={Boolean(editingRepo)}
-                value={blobStore}
+                value={
+                  stores.length > 0
+                    ? stores.some((s) => s.name === blobStore)
+                      ? blobStore
+                      : defaultBlobStoreName
+                    : blobStore || 'default'
+                }
                 onChange={(e) => setBlobStore(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
               >

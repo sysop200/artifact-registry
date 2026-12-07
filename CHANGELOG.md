@@ -14,7 +14,26 @@
 - **Кластерный HA** (`PostgreSQL LISTEN/NOTIFY` для синхронизации кэшей между несколькими нодами).
 - **Новые форматы репозиториев:** `maven2`, `helm` (classic `index.yaml`), `nuget` v3.
 - **Air-Gap Transfer:** перенос ПО и обновлений зеркалируемых репозиториев в изолированные закрытые контура (`.arbundle.tar`, режимы `FULL` / `DELTA`, контроль GPG и `SHA-256`, `make release-offline`).
-- **Полноценная документация пользователя и администратора:** доработка шаблона `manuals/` (недостающие скриншоты всех форм и максимально подробные пошаговые инструкции по созданию и настройке каждого типа и формата репозитория).
+- **Полноценная документация пользователя и администратора:** написание сайта документации (`manuals/`) заново с нуля после Фазы 5 — полное снятие скриншотов всех страниц и всех открывающихся окон/модалок с `https://repo.cisec.local`, детальное описание каждого окна и поля, пошаговые инструкции по каждому типу и формату репозитория, вынесение `BlobStore` на отдельные диски, штатная очистка `BlobStore` после удаления репозитория (`blobstore.cleanup-unused` → `blobstore.compact` → `blobstore.recalculate`) + добавление ссылки на сайт документации в футер Web UI (`AppFooter.tsx`).
+
+---
+
+## [1.1.6] — 2026-12-07
+
+### Исправлено
+- **Редактирование и создание репозиториев в Web UI (`RepositoriesPage.tsx`, `client.ts`):**
+  - Исправлено несовпадение имени JSON-поля при отправке `PUT /api/v1/repositories/{name}`: вместо `clear_routing` теперь передаётся `clear_routing_rule` в соответствии со структурой `UpdateRepositoryRequest` и строгой JSON-схемой `huma/v2` (`additionalProperties: false`). Устраняет ошибку `422 Unprocessable Entity (validation failed: unexpected property body.clear_routing)` при изменении URL или любых настроек существующего репозитория.
+  - Исправлен выбор `BlobStore` по умолчанию при создании репозитория: если хранилища `default` нет в списке (или список загружается асинхронно), состояние `blobStore` и отправляемый `blob_store_name` автоматически синхронизируются с первым доступным хранилищем в списке без необходимости вручную переключать выпадающий список.
+  - Добавлен unit-тест `TestUpdateRepositoryRequestSchemaValidation` (`internal/api/repositories_test.go`), проверяющий валидацию схемы `huma/v2` для `proxy` и `mirroring` репозиториев.
+- **Установщик пакетов `.rpm` / `.deb` (`deploy/packaging/setup-instance.sh`):**
+  - Добавлено автоопределение каталогов PostgreSQL (`/usr/bin`, `/usr/local/bin`, `/usr/pgsql-{18,17,16,15}/bin`) с явным вызовом `psql` и `pg_isready` и добавлением найденного каталога в `PATH`. Устраняет сбой автонастройки БД при установке на РЕД ОС / RHEL с пакетами `postgresql*-server` (PGDG), где `psql` находится в `/usr/pgsql-<ver>/bin` и не входит в дефолтный `PATH` скриптлета `dnf`/`rpm`.
+  - Исправлено регулярное выражение `sed -i -E` для `pg_hba.conf` (`(ident|peer)` вместо `(ident\|peer)`).
+- **Редактирование задач планировщика (`internal/api/operations.go`, `internal/scheduler/scheduler.go`, `OperationsPages.tsx`, `client.ts`):**
+  - Добавлен эндпоинт `PUT /api/v1/tasks/{id}` (`tasks-update`), подключена кнопка редактирования (карандаш) и форма правки существующих задач в *Система → Задачи* (имя, тип, расписание `manual`/`interval`/`cron`, переключатель `Включена` и JSON-параметры `properties`, например `{"blobstore": "..."}`).
+- **Обновление дерева обзора (`BrowsePage.tsx`, `internal/repository/browse.go`):**
+  - В `BrowseService.ListNodes` признак папки (`is_leaf: false`) теперь определяется по наличию дочерних узлов в `browse_nodes` (`!has_children && asset_id != nil`), а в `DeleteAssetNode` удаление узла с потомками очищает только `asset_id`/`component_id`. Устраняет блокировку раскрытия каталога (напр. `8.0/`), если по этому же пути был случайно закэширован индексный HTML/документ-ассет; в `BrowsePage.tsx` папка с собственным `asset_id` раскрывает дерево и показывает карточку ассета.
+  - Сериализован `BrowseService.flushNow()` через `flushMu`, чтобы чтение `ListNodes` дожидалось завершения активной пачечной записи `browse_nodes` в БД.
+  - В `TreeBranch` (`BrowsePage.tsx`) добавлены `staleTime: 0` и `refetchOnWindowFocus: true` (свежие загруженные пакеты появляются сразу при возврате в раздел «Обзор»), а ошибки запроса дерева теперь выводятся явно вместо ложного сообщения о пустом репозитории.
 
 ---
 

@@ -707,7 +707,7 @@ export const api = {
     payload: {
       online?: boolean;
       routing_rule_id?: string;
-      clear_routing?: boolean;
+      clear_routing_rule?: boolean;
       config: RepositoryConfig;
       proxy_password?: string;
       mirror_password?: string;
@@ -835,6 +835,8 @@ export const api = {
   listTasks: () => request<ScheduledTaskRecord[]>('/api/v1/tasks'),
   createTask: (payload: { name: string; type: string; enabled: boolean; schedule_type: string; schedule_expr?: string; properties?: Record<string, unknown> }) =>
     request<ScheduledTaskRecord>('/api/v1/tasks', { method: 'POST', body: JSON.stringify(payload) }),
+  updateTask: (id: string, payload: { name: string; type?: string; enabled: boolean; schedule_type: string; schedule_expr?: string; properties?: Record<string, unknown> }) =>
+    request<ScheduledTaskRecord>(`/api/v1/tasks/${encodeURIComponent(id)}`, { method: 'PUT', body: JSON.stringify(payload) }),
   deleteTask: (id: string) => request<void>(`/api/v1/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   runTask: (id: string) => request<TaskExecutionRecord>(`/api/v1/tasks/${encodeURIComponent(id)}/run`, { method: 'POST' }),
   stopTask: (id: string) => request<{ stopped: boolean }>(`/api/v1/tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
