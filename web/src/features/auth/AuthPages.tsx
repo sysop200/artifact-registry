@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Box, KeyRound, ShieldAlert } from 'lucide-react';
 import { api, ApiError, type MeResponse } from '../../api/client';
+import { AppFooter } from '../../components/AppFooter';
 
 export function LoginPage({ me }: { me: MeResponse }) {
   const navigate = useNavigate();
@@ -110,15 +111,7 @@ export function LoginPage({ me }: { me: MeResponse }) {
           )}
         </form>
       </div>
-      <footer className="mt-6 text-center text-xs text-[var(--ar-text-muted)] space-y-1">
-        <div>Лицензионная политика: &laquo;Eclipse Public License - v 2.0&raquo;</div>
-        <div>
-          Разработка проекта: Нехорошев М.В, e-mail:{' '}
-          <a href="mailto:sysop200@cisec.ru" className="text-[var(--ar-primary)] hover:underline">
-            sysop200@cisec.ru
-          </a>
-        </div>
-      </footer>
+      <AppFooter variant="auth" />
     </div>
   );
 }
@@ -220,15 +213,7 @@ export function OnboardingPage() {
           </button>
         </form>
       </div>
-      <footer className="mt-6 text-center text-xs text-[var(--ar-text-muted)] space-y-1">
-        <div>Лицензионная политика: &laquo;Eclipse Public License - v 2.0&raquo;</div>
-        <div>
-          Разработка проекта: Нехорошев М.В, e-mail:{' '}
-          <a href="mailto:sysop200@cisec.ru" className="text-[var(--ar-primary)] hover:underline">
-            sysop200@cisec.ru
-          </a>
-        </div>
-      </footer>
+      <AppFooter variant="auth" />
     </div>
   );
 }

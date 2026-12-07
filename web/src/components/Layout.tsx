@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { AppFooter } from './AppFooter';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import {
@@ -465,15 +466,7 @@ export function Layout({ me }: LayoutProps) {
           <main className="flex-1 p-6">
             <Outlet />
           </main>
-          <footer className="border-t border-[var(--ar-border)] bg-[var(--ar-surface)]/80 px-6 py-3 text-xs text-[var(--ar-text-muted)] flex flex-wrap items-center justify-between gap-x-6 gap-y-1">
-            <span>Лицензионная политика: &laquo;Eclipse Public License - v 2.0&raquo;</span>
-            <span>
-              Разработка проекта: Нехорошев М.В, e-mail:{' '}
-              <a href="mailto:sysop200@cisec.ru" className="text-[var(--ar-primary)] hover:underline">
-                sysop200@cisec.ru
-              </a>
-            </span>
-          </footer>
+          <AppFooter variant="layout" />
         </div>
       </div>
     </div>
