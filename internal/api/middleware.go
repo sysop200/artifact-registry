@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -26,10 +27,11 @@ import (
 type ctxKey string
 
 const (
-	ctxPrincipalKey ctxKey = "ar_principal"
-	ctxAuthTypeKey  ctxKey = "ar_auth_type"
-	csrfCookieName         = "AR_CSRF"
-	csrfHeaderName         = "X-CSRF-Token"
+	ctxPrincipalKey    ctxKey = "ar_principal"
+	ctxAuthTypeKey     ctxKey = "ar_auth_type"
+	ctxTrustedProxyKey ctxKey = "ar_trusted_proxy"
+	csrfCookieName            = "AR_CSRF"
+	csrfHeaderName            = "X-CSRF-Token"
 )
 
 var (
@@ -55,17 +57,104 @@ func authTypeFromContext(ctx context.Context) string {
 	return v
 }
 
+func parseTrustedProxies(raw []string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, item := range raw {
+		s := strings.TrimSpace(item)
+		if s == "" {
+			continue
+		}
+		if p, err := netip.ParsePrefix(s); err == nil {
+			out = append(out, p)
+			continue
+		}
+		if addr, err := netip.ParseAddr(s); err == nil {
+			out = append(out, netip.PrefixFrom(addr.Unmap(), addr.Unmap().BitLen()))
+		}
+	}
+	return out
+}
+
+func isTrustedProxyAddr(remoteAddr string, trusted []netip.Prefix) bool {
+	if len(trusted) == 0 {
+		return false
+	}
+	host := remoteAddr
+	if h, _, err := net.SplitHostPort(remoteAddr); err == nil {
+		host = h
+	}
+	addr, err := netip.ParseAddr(strings.Trim(strings.TrimSpace(host), "[]"))
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap()
+	for _, p := range trusted {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+func trustedRealIPMiddleware(trusted []netip.Prefix) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !isTrustedProxyAddr(r.RemoteAddr, trusted) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			resolved := ""
+			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+				parts := strings.Split(xff, ",")
+				// Идём справа налево, пропуская доверенные прокси, чтобы клиент не мог подделать заголовок.
+				for i := len(parts) - 1; i >= 0; i-- {
+					ip := cleanIPString(parts[i])
+					if ip == "" {
+						continue
+					}
+					resolved = ip
+					if addr, err := netip.ParseAddr(ip); err == nil {
+						isProxy := false
+						for _, p := range trusted {
+							if p.Contains(addr.Unmap()) {
+								isProxy = true
+								break
+							}
+						}
+						if !isProxy {
+							break
+						}
+					} else {
+						break
+					}
+				}
+			}
+			if resolved == "" {
+				resolved = cleanIPString(r.Header.Get("X-Real-IP"))
+			}
+			if resolved != "" {
+				if _, port, err := net.SplitHostPort(r.RemoteAddr); err == nil && port != "" {
+					r.RemoteAddr = net.JoinHostPort(resolved, port)
+				} else {
+					r.RemoteAddr = resolved
+				}
+			}
+			ctx := context.WithValue(r.Context(), ctxTrustedProxyKey, true)
+			next.ServeHTTP(w, r.WithContext(ctx))
+		})
+	}
+}
+
 func securityHeadersMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		trustedProxy, _ := r.Context().Value(ctxTrustedProxyKey).(bool)
+		if r.TLS != nil || (trustedProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")) {
 			w.Header().Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
 		}
-		if !strings.HasPrefix(r.URL.Path, "/api/docs") {
-			w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
-		}
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")
 		next.ServeHTTP(w, r)
 	})
 }
@@ -89,17 +178,23 @@ func corsMiddleware(cfg config.CORSConfig) func(http.Handler) http.Handler {
 				return
 			}
 			origin := r.Header.Get("Origin")
-			if origin != "" && (allowAll || allowedOrigins[origin]) {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-				w.Header().Set("Vary", "Origin")
-				if cfg.AllowCredentials {
-					w.Header().Set("Access-Control-Allow-Credentials", "true")
+			if origin != "" {
+				if allowedOrigins[origin] && origin != "*" {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Vary", "Origin")
+					if cfg.AllowCredentials {
+						w.Header().Set("Access-Control-Allow-Credentials", "true")
+					}
+				} else if allowAll && !cfg.AllowCredentials {
+					w.Header().Set("Access-Control-Allow-Origin", "*")
 				}
-				if methods != "" {
-					w.Header().Set("Access-Control-Allow-Methods", methods)
-				}
-				if headers != "" {
-					w.Header().Set("Access-Control-Allow-Headers", headers)
+				if w.Header().Get("Access-Control-Allow-Origin") != "" {
+					if methods != "" {
+						w.Header().Set("Access-Control-Allow-Methods", methods)
+					}
+					if headers != "" {
+						w.Header().Set("Access-Control-Allow-Headers", headers)
+					}
 				}
 			}
 			if r.Method == http.MethodOptions {
@@ -285,9 +380,21 @@ func authMiddleware(sec *security.Service, cfg config.SecurityConfig) func(http.
 					raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(authHeader, "Basic ")))
 					if err == nil {
 						if user, pass, ok := strings.Cut(string(raw), ":"); ok {
+							reqIP := clientIP(r)
+							if !strings.HasPrefix(pass, "ar_pat_") {
+								if rlErr := sec.CheckFailureLockout(reqIP, user); rlErr != nil {
+									security.WriteRateLimitedHTTP(w, rlErr.Error())
+									return
+								}
+							}
 							if p, err := sec.Authenticate(ctx, user, pass); err == nil {
+								if !strings.HasPrefix(pass, "ar_pat_") {
+									sec.RecordAuthResult(reqIP, user, true)
+								}
 								principal = p
 								authType = "basic"
+							} else if !strings.HasPrefix(pass, "ar_pat_") {
+								sec.RecordAuthResult(reqIP, user, false)
 							}
 						}
 					}
@@ -359,17 +466,6 @@ func generateCSRFToken() string {
 }
 
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		if ip := cleanIPString(first); ip != "" {
-			return ip
-		}
-	}
-	if xri := r.Header.Get("X-Real-IP"); xri != "" {
-		if ip := cleanIPString(xri); ip != "" {
-			return ip
-		}
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
 		return cleanIPString(r.RemoteAddr)

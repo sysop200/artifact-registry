@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Database, Lock, Pencil, Plus, Save, Search, Shield, ShieldCheck, Trash2, UserCheck, Users, FileCode2, X } from 'lucide-react';
+import { Database, Lock, Pencil, Plus, Save, Search, Shield, ShieldCheck, Trash2, UserCheck, Users, X } from 'lucide-react';
 import { api, ApiError, type PrivilegeRecord } from '../../api/client';
 
 function formatPrivilegeActions(raw?: string): string {
@@ -857,19 +857,19 @@ export function ReadOnlyPage() {
     <div className="max-w-2xl space-y-5">
       <h1 className="text-xl font-bold flex items-center gap-2">
         <Lock className="w-5 h-5 text-[var(--ar-primary)]" />
-        <span>Режим Read-Only (Freeze)</span>
+        <span>Режим обслуживания системы</span>
       </h1>
       <div className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-4">
         <p className="text-sm text-[var(--ar-text-muted)]">
           Текущий статус:{' '}
           <strong className={frozen ? 'text-[var(--ar-warning)]' : 'text-[var(--ar-success)]'}>
-            {frozen ? 'ЗАБЛОКИРОВАНО (только чтение)' : 'Штатный режим (чтение и запись)'}
+            {frozen ? 'ВКЛЮЧЁН (только чтение, запись заблокирована)' : 'Штатный режим (чтение и запись)'}
           </strong>
         </p>
         <input
           value={reason}
           onChange={(e) => setReason(e.target.value)}
-          placeholder="Причина блокировки"
+          placeholder="Причина перевода в режим обслуживания"
           className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
         />
         <button
@@ -879,42 +879,8 @@ export function ReadOnlyPage() {
             frozen ? 'bg-[var(--ar-success)]' : 'bg-[var(--ar-warning)]'
           }`}
         >
-          {frozen ? 'Снять блокировку Read-Only' : 'Включить режим Read-Only (Freeze)'}
+          {frozen ? 'Отключить режим обслуживания' : 'Включить режим обслуживания системы'}
         </button>
-      </div>
-    </div>
-  );
-}
-
-export function ApiDocsPage() {
-  return (
-    <div className="max-w-4xl space-y-4">
-      <h1 className="text-xl font-bold flex items-center gap-2">
-        <FileCode2 className="w-5 h-5 text-[var(--ar-primary)]" />
-        <span>Документация REST API (OpenAPI 3.1)</span>
-      </h1>
-      <div className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3 text-sm">
-        <p className="text-[var(--ar-text-muted)]">
-          Спецификация OpenAPI 3.1 генерируется автоматически из Go-контрактов (Huma v2).
-        </p>
-        <div className="flex flex-wrap gap-3">
-          <a
-            href="/api/docs"
-            target="_blank"
-            rel="noreferrer"
-            className="px-4 py-2 rounded-lg bg-[var(--ar-primary)] text-white font-semibold no-underline"
-          >
-            Открыть интерактивный UI (/api/docs) ↗
-          </a>
-          <a
-            href="/api/openapi.json"
-            target="_blank"
-            rel="noreferrer"
-            className="px-4 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] text-[var(--ar-text)] font-medium no-underline"
-          >
-            Скачать openapi.json ↗
-          </a>
-        </div>
       </div>
     </div>
   );

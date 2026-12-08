@@ -88,3 +88,13 @@ func TestParseDebGzipAndZstd(t *testing.T) {
 		t.Fatal("expected error for invalid .deb")
 	}
 }
+
+func TestParseDebRejectsOversizedControlHeader(t *testing.T) {
+	var ar bytes.Buffer
+	ar.WriteString("!<arch>\n")
+	// 10-значный размер control.tar.gz = 999999999 (~1 ГБ), тела нет -> должен отклониться до make([]byte, size)
+	fmt.Fprintf(&ar, "%-16s%-12d%-6d%-6d%-8o%-10d`\n", "control.tar.gz/", 0, 0, 0, 0o100644, 999999999)
+	if _, err := ParseDeb(bytes.NewReader(ar.Bytes())); err == nil {
+		t.Fatal("expected error for oversized control.tar.gz header")
+	}
+}

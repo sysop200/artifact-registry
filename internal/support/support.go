@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"runtime"
 	"strings"
 	"sync"
@@ -155,6 +156,7 @@ func GenerateSupportZIP(
 	blobMgr *blobstore.Manager,
 	repoMgr *repository.Manager,
 	logHub *LogHub,
+	auditLogs ...any,
 ) error {
 	zw := zip.NewWriter(w)
 	defer func() { _ = zw.Close() }()
@@ -238,7 +240,7 @@ func GenerateSupportZIP(
 		_, _ = f.Write(buf[:n])
 	}
 
-	// 5. recent.log
+	// 5. recent.log (буфер в памяти) и хвост основного файла лога (до 2 МБ)
 	if logHub != nil {
 		if f, err := zw.Create("recent.log"); err == nil {
 			for _, e := range logHub.Recent(500) {
@@ -246,6 +248,28 @@ func GenerateSupportZIP(
 				_, _ = fmt.Fprintf(f, "%s [%s] %s %s\n", e.Time.Format(time.RFC3339), e.Level, e.Message, string(attrsJSON))
 			}
 		}
+	}
+	if cfg != nil && strings.TrimSpace(cfg.Logging.File) != "" {
+		if lf, err := os.Open(cfg.Logging.File); err == nil {
+			defer func() { _ = lf.Close() }()
+			if st, err := lf.Stat(); err == nil {
+				const maxLogTail int64 = 2 * 1024 * 1024
+				offset := int64(0)
+				if st.Size() > maxLogTail {
+					offset = st.Size() - maxLogTail
+				}
+				if _, err := lf.Seek(offset, io.SeekStart); err == nil {
+					if f, err := zw.Create("registry.log"); err == nil {
+						_, _ = io.CopyN(f, lf, maxLogTail)
+					}
+				}
+			}
+		}
+	}
+
+	// 6. audit_logs.json (журнал аудита)
+	if len(auditLogs) > 0 && auditLogs[0] != nil {
+		_ = writeJSON("audit_logs.json", auditLogs[0])
 	}
 
 	return nil

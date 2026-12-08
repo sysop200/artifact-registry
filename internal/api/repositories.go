@@ -746,9 +746,10 @@ func (s *Server) handleComponentUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.db.Freeze.IsFrozen() {
-		http.Error(w, "система переведена в режим «только чтение» (Read-Only Freeze)", http.StatusServiceUnavailable)
+		http.Error(w, "система находится в режиме обслуживания (запись временно заблокирована)", http.StatusServiceUnavailable)
 		return
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
 	if err := r.ParseMultipartForm(256 << 20); err != nil {
 		http.Error(w, "некорректная multipart-форма: "+err.Error(), http.StatusBadRequest)
 		return

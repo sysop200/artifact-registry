@@ -9,7 +9,6 @@ import { BlobStoresPage } from './features/admin/BlobStoresPage';
 import { RepositoriesPage } from './features/admin/RepositoriesPage';
 import { CleanupPoliciesPage, ContentSelectorsPage, RoutingRulesPage } from './features/admin/PoliciesPages';
 import {
-  AuditLogPage,
   EmailSMTPPage,
   HTTPProxyPage,
   SSLCertificatesPage,
@@ -20,9 +19,10 @@ import {
 import { BrowsePage } from './features/browse/BrowsePage';
 import { SearchPage } from './features/search/SearchPage';
 import { UploadPage } from './features/upload/UploadPage';
+import { ApiDocsPage } from './features/docs/ApiDocsPage';
+import { SystemDocsPage } from './features/docs/SystemDocsPage';
 import {
   AnonymousPage,
-  ApiDocsPage,
   PrivilegesPage,
   ReadOnlyPage,
   RolesPage,
@@ -95,6 +95,7 @@ export function App() {
           <Route path="/browse" element={<BrowsePage me={me} />} />
           <Route path="/browse/:repo" element={<BrowsePage me={me} />} />
           <Route path="/upload" element={guard(isAuth && canUploadAny(me.user), <UploadPage me={me} />)} />
+          <Route path="/docs" element={<SystemDocsPage me={me} />} />
 
           <Route
             path="/admin/repositories"
@@ -138,7 +139,7 @@ export function App() {
           />
           <Route
             path="/admin/security/audit"
-            element={guard(isAuth && hasPermission(me.user, 'ar:settings:read'), <AuditLogPage />)}
+            element={<Navigate to="/admin/support/logs?tab=audit" replace />}
           />
           <Route
             path="/admin/system/tasks"

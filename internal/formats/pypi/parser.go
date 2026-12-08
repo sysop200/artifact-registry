@@ -87,7 +87,7 @@ func parseTarGzDist(filePath, filename string) (*PackageMetadata, error) {
 	}
 	defer func() { _ = gz.Close() }()
 
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(io.LimitReader(gz, 256*1024*1024))
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {

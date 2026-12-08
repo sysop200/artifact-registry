@@ -112,8 +112,9 @@ type Service struct {
 	jwtSecret []byte
 	logger    *slog.Logger
 
-	mu     sync.RWMutex
-	realms []AuthRealm
+	mu        sync.RWMutex
+	realms    []AuthRealm
+	protector *AuthProtector
 }
 
 func NewService(db *database.DB, cfg config.SecurityConfig, dataDir string, box *SecretBox, logger *slog.Logger) *Service {
@@ -124,9 +125,30 @@ func NewService(db *database.DB, cfg config.SecurityConfig, dataDir string, box 
 		secretBox: box,
 		jwtSecret: box.DeriveJWTSecret(cfg.JWTSecret),
 		logger:    logger,
+		protector: NewAuthProtector(),
 	}
 	s.realms = []AuthRealm{&localRealm{svc: s}}
 	return s
+}
+
+func (s *Service) CheckLoginRateLimit(ip, username string) error {
+	if s.protector == nil {
+		return nil
+	}
+	return s.protector.CheckLoginAllowed(ip, username)
+}
+
+func (s *Service) CheckFailureLockout(ip, username string) error {
+	if s.protector == nil {
+		return nil
+	}
+	return s.protector.CheckFailureLockout(ip, username)
+}
+
+func (s *Service) RecordAuthResult(ip, username string, success bool) {
+	if s.protector != nil {
+		s.protector.RecordAuthResult(ip, username, success)
+	}
 }
 
 func (s *Service) SecretBox() *SecretBox { return s.secretBox }
@@ -351,6 +373,12 @@ func (r *localRealm) Authenticate(ctx context.Context, username, secret string) 
 	}
 	if status != "active" {
 		return nil, ErrInvalidCredentials
+	}
+	if r.svc.protector != nil {
+		if err := r.svc.protector.acquireArgon2(ctx); err != nil {
+			return nil, err
+		}
+		defer r.svc.protector.releaseArgon2()
 	}
 	ok, err := VerifyPassword(secret, passwordHash)
 	if err != nil || !ok {

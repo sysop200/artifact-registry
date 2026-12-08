@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"path"
 	"runtime"
@@ -28,7 +29,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.6"
+var AppVersion = "1.1.7-2"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -115,7 +116,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) buildRouter() {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
-	r.Use(middleware.RealIP)
+	r.Use(trustedRealIPMiddleware(parseTrustedProxies(s.cfg.Server.TrustedProxies)))
 	r.Use(slogRecovererMiddleware(s.logger))
 	r.Use(securityHeadersMiddleware)
 	r.Use(corsMiddleware(s.cfg.Server.CORS))
@@ -140,18 +141,20 @@ func (s *Server) buildRouter() {
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte(`{"status":"ready"}`))
 	})
-	r.Handle("/metrics", promhttp.Handler())
+	r.Handle("/metrics", s.metricsAccessMiddleware(promhttp.Handler()))
 
 	// SSE поток реального времени
 	r.Get("/api/v1/events/stream", s.handleSSE)
 
-	// OpenAPI 3.1 (Huma v2 поверх chi)
+	// OpenAPI 3.1 (Huma v2 поверх chi) — DocsPath отключаем, отдаём автономный /api/docs без внешних CDN
 	humaCfg := huma.DefaultConfig("Artifact Registry API", AppVersion)
 	humaCfg.Info.Description = "Единый REST API менеджера артефактов Artifact Registry (OpenAPI 3.1, RFC 7807)"
 	humaCfg.OpenAPIPath = "/api/openapi"
-	humaCfg.DocsPath = "/api/docs"
+	humaCfg.DocsPath = ""
 	humaCfg.SchemasPath = "/api/schemas"
 	api := humachi.New(r, humaCfg)
+	r.Get("/api/docs", s.handleAutonomousAPIDocs)
+	r.Get("/api/docs.js", s.handleAutonomousAPIDocsJS)
 
 	s.registerAuthRoutes(api)
 	s.registerBlobStoreRoutes(api)
@@ -264,7 +267,9 @@ func requirePerm(ctx context.Context, perm string) (*security.Principal, error) 
 func mapDomainErr(err error) error {
 	switch {
 	case errors.Is(err, database.ErrReadOnlyFrozen):
-		return huma.Error503ServiceUnavailable("система переведена в режим «только чтение» (Read-Only Freeze)")
+		return huma.Error503ServiceUnavailable("система находится в режиме обслуживания (запись временно заблокирована)")
+	case errors.Is(err, security.ErrRateLimited):
+		return huma.NewError(http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, security.ErrInvalidCredentials):
 		return huma.Error401Unauthorized(err.Error())
 	case errors.Is(err, security.ErrUserNotFound),
@@ -337,17 +342,25 @@ func (s *Server) registerAuthRoutes(api huma.API) {
 		Summary:     "Вход в систему (JWT Cookie + CSRF)",
 		Tags:        []string{"Auth"},
 	}, func(ctx context.Context, in *loginInput) (*loginOutput, error) {
-		p, err := s.sec.Authenticate(ctx, strings.TrimSpace(in.Body.Username), in.Body.Password)
-		if err != nil {
-			s.sec.RecordAudit(ctx, in.Body.Username, "", "security", "login", in.Body.Username, "failure", nil)
+		username := strings.TrimSpace(in.Body.Username)
+		ip := security.ClientIPFromContext(ctx)
+		if err := s.sec.CheckLoginRateLimit(ip, username); err != nil {
+			s.sec.RecordAudit(ctx, username, ip, "security", "login", username, "rate_limited", nil)
 			return nil, mapDomainErr(err)
 		}
+		p, err := s.sec.Authenticate(ctx, username, in.Body.Password)
+		if err != nil {
+			s.sec.RecordAuthResult(ip, username, false)
+			s.sec.RecordAudit(ctx, username, ip, "security", "login", username, "failure", nil)
+			return nil, mapDomainErr(err)
+		}
+		s.sec.RecordAuthResult(ip, username, true)
 		jwtStr, _, exp, err := s.sec.IssueSessionJWT(p)
 		if err != nil {
 			return nil, huma.Error500InternalServerError("failed to issue session")
 		}
 		csrf := generateCSRFToken()
-		s.sec.RecordAudit(ctx, p.Username, "", "security", "login", p.Username, "success", nil)
+		s.sec.RecordAudit(ctx, p.Username, ip, "security", "login", p.Username, "success", nil)
 
 		out := &loginOutput{
 			SetCookie: []http.Cookie{
@@ -400,8 +413,8 @@ func (s *Server) registerAuthRoutes(api huma.API) {
 			}
 		}{
 			SetCookie: []http.Cookie{
-				{Name: s.cfg.Security.CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, SameSite: http.SameSiteLaxMode},
-				{Name: csrfCookieName, Value: "", Path: "/", MaxAge: -1, SameSite: http.SameSiteLaxMode},
+				{Name: s.cfg.Security.CookieName, Value: "", Path: "/", MaxAge: -1, HttpOnly: true, Secure: s.cfg.Security.CookieSecure, SameSite: http.SameSiteLaxMode},
+				{Name: csrfCookieName, Value: "", Path: "/", MaxAge: -1, Secure: s.cfg.Security.CookieSecure, SameSite: http.SameSiteLaxMode},
 			},
 		}
 		out.Body.OK = true
@@ -554,6 +567,9 @@ func (s *Server) registerBlobStoreRoutes(api huma.API) {
 		if in.Body.Type != "" && in.Body.Type != blobstore.TypeFile {
 			return nil, huma.Error400BadRequest("в v1 поддерживается только файловый тип хранилища (file); S3 запланирован на v2")
 		}
+		if err := normalizeAndValidateSoftQuota(&in.Body.SoftQuota); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		rec, err := s.blobMgr.CreateFile(ctx, strings.TrimSpace(in.Body.Name), strings.TrimSpace(in.Body.Path), in.Body.SoftQuota)
 		if err != nil {
 			return nil, mapDomainErr(err)
@@ -581,11 +597,15 @@ func (s *Server) registerBlobStoreRoutes(api huma.API) {
 		if err != nil {
 			return nil, err
 		}
+		if err := normalizeAndValidateSoftQuota(&in.Body.SoftQuota); err != nil {
+			return nil, huma.Error400BadRequest(err.Error())
+		}
 		rec, err := s.blobMgr.UpdateQuota(ctx, in.Name, in.Body.SoftQuota)
 		if err != nil {
 			return nil, mapDomainErr(err)
 		}
-		s.sec.RecordAudit(ctx, p.Username, "", "blobstore", "update", rec.Name, "success", nil)
+		s.sec.RecordAudit(ctx, p.Username, "", "blobstore", "update", rec.Name, "success", map[string]any{"soft_quota": rec.SoftQuota})
+		s.bus.Publish("blobstore.changed", map[string]any{"name": rec.Name, "action": "updated"})
 		return &struct{ Body *blobstore.StoreConfigRecord }{Body: rec}, nil
 	})
 
@@ -1134,7 +1154,7 @@ func (s *Server) registerSystemRoutes(api huma.API) {
 		OperationID: "system-read-only-get",
 		Method:      http.MethodGet,
 		Path:        "/api/v1/system/read-only",
-		Summary:     "Статус режима Read-Only (Freeze)",
+		Summary:     "Статус режима обслуживания системы",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, _ *struct{}) (*struct {
 		Body struct {
@@ -1154,7 +1174,7 @@ func (s *Server) registerSystemRoutes(api huma.API) {
 		OperationID: "system-read-only-set",
 		Method:      http.MethodPut,
 		Path:        "/api/v1/system/read-only",
-		Summary:     "Включить или отключить режим Read-Only (Freeze)",
+		Summary:     "Включить или отключить режим обслуживания системы",
 		Tags:        []string{"System"},
 	}, func(ctx context.Context, in *struct {
 		Body struct {
@@ -1215,4 +1235,46 @@ func (s *Server) registerSystemRoutes(api huma.API) {
 			},
 		}, nil
 	})
+}
+
+func (s *Server) metricsAccessMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.cfg != nil && s.cfg.Server.MetricsPublic {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if ip := net.ParseIP(clientIP(r)); ip != nil && ip.IsLoopback() {
+			next.ServeHTTP(w, r)
+			return
+		}
+		p := PrincipalFromContext(r.Context())
+		if p != nil && !p.Anonymous {
+			if p.HasPermission("ar:settings:read") {
+				next.ServeHTTP(w, r)
+				return
+			}
+			http.Error(w, "недостаточно прав: требуется ar:settings:read", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "доступ к /metrics ограничен (loopback или ar:settings:read)", http.StatusUnauthorized)
+	})
+}
+
+func normalizeAndValidateSoftQuota(q *blobstore.SoftQuotaConfig) error {
+	if q == nil {
+		return nil
+	}
+	q.Type = strings.TrimSpace(q.Type)
+	switch q.Type {
+	case "":
+		q.Limit = 0
+		return nil
+	case "spaceUsedQuota", "spaceRemainingQuota":
+		if q.Limit <= 0 {
+			return fmt.Errorf("лимит мягкой квоты должен быть больше 0 байт")
+		}
+		return nil
+	default:
+		return fmt.Errorf("неизвестный тип мягкой квоты %q (ожидается spaceUsedQuota или spaceRemainingQuota)", q.Type)
+	}
 }

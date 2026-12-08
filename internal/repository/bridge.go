@@ -38,9 +38,8 @@ func ActorFromContext(ctx context.Context) Actor {
 }
 
 func extractRemoteIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		return strings.TrimSpace(first)
+	if ip := security.ClientIPFromContext(r.Context()); ip != "" {
+		return ip
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

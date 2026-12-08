@@ -76,9 +76,18 @@ jobs:
             TAG="${{ gitea.ref_name }}"
           fi
           VERSION="${TAG#v}"
+          RPM_VERSION="${VERSION%%-*}"
+          if [[ "${VERSION}" == *-* ]]; then
+            RPM_RELEASE="${VERSION#*-}"
+          else
+            RPM_RELEASE="1"
+          fi
+          RPM_RELEASE="${RPM_RELEASE//-/.}"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "Сборка релиза: tag=${TAG}, version=${VERSION}"
+          echo "rpm_version=${RPM_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "rpm_release=${RPM_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Сборка релиза: tag=${TAG}, version=${VERSION}, rpm=${RPM_VERSION}-${RPM_RELEASE}"
 
       - name: Install Go (from go.mod)
         shell: bash
@@ -106,12 +115,14 @@ jobs:
           npm run build
           touch dist/.gitkeep
 
-      - name: Run go vet and unit tests
+      - name: Run go vet, security checks and unit tests
         shell: bash
         run: |
           set -euo pipefail
+          (cd web && npm audit --audit-level=high)
           go vet ./...
           go test -race -count=1 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
       - name: Build static Linux x86_64 binary and packages (.deb, .rpm)
         shell: bash
@@ -131,11 +142,12 @@ jobs:
 
           ./deploy/packaging/build-packages.sh "${VERSION}" "${OUT}"
 
+          RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
           (
             cd dist
             sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256
             sha256sum "artifact-registry_${VERSION}_amd64.deb" > "artifact-registry_${VERSION}_amd64.deb.sha256"
-            sha256sum "artifact-registry-${VERSION}-1.x86_64.rpm" > "artifact-registry-${VERSION}-1.x86_64.rpm.sha256"
+            sha256sum "${RPM_NAME}" > "${RPM_NAME}.sha256"
           )
           ls -lh dist/
           cat dist/*.sha256
@@ -221,5 +233,6 @@ jobs:
           upload_asset "dist/artifact-registry-linux-amd64.sha256"
           upload_asset "dist/artifact-registry_${VERSION}_amd64.deb"
           upload_asset "dist/artifact-registry_${VERSION}_amd64.deb.sha256"
-          upload_asset "dist/artifact-registry-${VERSION}-1.x86_64.rpm"
-          upload_asset "dist/artifact-registry-${VERSION}-1.x86_64.rpm.sha256"
+          RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
+          upload_asset "dist/${RPM_NAME}"
+          upload_asset "dist/${RPM_NAME}.sha256"

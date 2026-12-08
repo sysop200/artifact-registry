@@ -400,7 +400,37 @@ export interface SSLCertificateRecord {
   not_before?: string;
   not_after?: string;
   pem: string;
+  source_type?: string;
+  source_target?: string;
+  note?: string;
+  created_by?: string;
+  is_ca?: boolean;
+  role?: string;
+  dns_names?: string[];
   created_at: string;
+}
+
+export interface TLSCheckChainCert {
+  fingerprint_sha256: string;
+  subject: string;
+  issuer: string;
+  not_before?: string;
+  not_after?: string;
+  is_ca: boolean;
+  role: string;
+  dns_names?: string[];
+  in_truststore: boolean;
+  pem: string;
+}
+
+export interface TLSCheckResult {
+  url: string;
+  host_port: string;
+  scheme: string;
+  trusted: boolean;
+  via_proxy?: string;
+  error?: string;
+  chain: TLSCheckChainCert[];
 }
 
 export interface AuditLogRecord {
@@ -423,6 +453,9 @@ export interface HTTPProxySettings {
   timeout_sec?: number;
   allow_private_cidrs?: string[];
   config_allow_private_cidrs?: string[];
+  env_http_proxy?: string;
+  env_https_proxy?: string;
+  env_no_proxy?: string;
 }
 
 export interface SMTPSettings {
@@ -585,6 +618,11 @@ export const api = {
     request<BlobStoreRecord>('/api/v1/blobstores', {
       method: 'POST',
       body: JSON.stringify({ type: 'file', ...payload }),
+    }),
+  updateBlobStore: (name: string, payload: { soft_quota: SoftQuotaConfig }) =>
+    request<BlobStoreRecord>(`/api/v1/blobstores/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
     }),
   deleteBlobStore: (name: string) =>
     request<void>(`/api/v1/blobstores/${encodeURIComponent(name)}`, { method: 'DELETE' }),
@@ -844,8 +882,27 @@ export const api = {
   getTaskLogs: (id: string) => request<{ log: string }>(`/api/v1/tasks/${encodeURIComponent(id)}/logs`),
 
   listSSLCerts: () => request<SSLCertificateRecord[]>('/api/v1/security/ssl-certificates'),
-  addSSLCert: (payload: { pem?: string; host_port?: string }) =>
-    request<SSLCertificateRecord>('/api/v1/security/ssl-certificates', { method: 'POST', body: JSON.stringify(payload) }),
+  addSSLCert: (payload: {
+    pem?: string;
+    host_port?: string;
+    source_type?: string;
+    source_target?: string;
+    note?: string;
+  }) =>
+    request<SSLCertificateRecord>('/api/v1/security/ssl-certificates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateSSLCertNote: (id: string, note: string) =>
+    request<SSLCertificateRecord>(`/api/v1/security/ssl-certificates/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify({ note }),
+    }),
+  checkTLS: (url: string) =>
+    request<TLSCheckResult>('/api/v1/security/ssl-certificates/check', {
+      method: 'POST',
+      body: JSON.stringify({ url }),
+    }),
   deleteSSLCert: (id: string) => request<void>(`/api/v1/security/ssl-certificates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
   listAuditLogs: (params?: { domain?: string; actor?: string; limit?: string }) => {

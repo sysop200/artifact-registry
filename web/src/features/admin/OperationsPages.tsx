@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router-dom';
 import {
   Archive,
   Clock,
@@ -10,6 +11,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Save,
   ScrollText,
   ShieldAlert,
   Square,
@@ -256,121 +258,246 @@ export function TasksPage() {
 
 // --- SSL TrustStore ---
 
+function sslSourceLabel(sourceType?: string): string {
+  switch (sourceType) {
+    case 'network_import':
+      return 'Импорт по сети';
+    case 'repository_check':
+      return 'Проверка репозитория';
+    default:
+      return 'PEM вручную';
+  }
+}
+
 export function SSLCertificatesPage() {
   const qc = useQueryClient();
   const { data: certs = [] } = useQuery({ queryKey: ['ssl-certs'], queryFn: api.listSSLCerts });
   const [hostPort, setHostPort] = useState('');
+  const [note, setNote] = useState('');
   const [pem, setPem] = useState('');
   const [err, setErr] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingNote, setEditingNote] = useState('');
+  const [viewingPemId, setViewingPemId] = useState<string | null>(null);
 
   const addMut = useMutation({
-    mutationFn: () => api.addSSLCert(hostPort.trim() ? { host_port: hostPort.trim() } : { pem }),
-    onSuccess: () => { setHostPort(''); setPem(''); setErr(''); qc.invalidateQueries({ queryKey: ['ssl-certs'] }); },
+    mutationFn: () =>
+      api.addSSLCert(
+        hostPort.trim()
+          ? {
+              host_port: hostPort.trim(),
+              source_type: 'network_import',
+              note: note.trim() || undefined,
+            }
+          : {
+              pem,
+              source_type: 'manual_pem',
+              note: note.trim() || undefined,
+            }
+      ),
+    onSuccess: () => {
+      setHostPort('');
+      setNote('');
+      setPem('');
+      setErr('');
+      qc.invalidateQueries({ queryKey: ['ssl-certs'] });
+    },
     onError: (e) => setErr(e instanceof ApiError ? e.message : 'Ошибка импорта сертификата'),
+  });
+  const noteMut = useMutation({
+    mutationFn: ({ id, nextNote }: { id: string; nextNote: string }) => api.updateSSLCertNote(id, nextNote),
+    onSuccess: () => {
+      setEditingId(null);
+      setEditingNote('');
+      qc.invalidateQueries({ queryKey: ['ssl-certs'] });
+    },
+    onError: (e) => setErr(e instanceof ApiError ? e.message : 'Ошибка обновления примечания'),
   });
   const delMut = useMutation({
     mutationFn: api.deleteSSLCert,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['ssl-certs'] }),
   });
 
+  const viewingCert = certs.find((c) => c.id === viewingPemId);
+
   return (
-    <div className="max-w-6xl space-y-6">
+    <div className="max-w-7xl space-y-6">
       <div>
         <h1 className="text-xl font-bold flex items-center gap-2">
           <ShieldAlert className="w-5 h-5 text-[var(--ar-primary)]" />
           <span>SSL TrustStore (Доверенные сертификаты)</span>
         </h1>
         <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-          Пользовательские корневые и корпоративные TLS-сертификаты для исходящих соединений (Proxy, Webhooks, SMTP).
+          Пользовательские корневые и корпоративные TLS-сертификаты для исходящих соединений (Proxy, Mirroring, Webhooks, SMTP).
         </p>
       </div>
       <form onSubmit={(e) => { e.preventDefault(); setErr(''); addMut.mutate(); }} className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3">
         {err && <div className="p-3 rounded-lg border border-[var(--ar-danger)] text-[var(--ar-danger)] text-sm">{err}</div>}
-        <input value={hostPort} onChange={(e) => setHostPort(e.target.value)} placeholder="Импорт по сети: host:443 (опционально)" className="w-full md:w-1/2 px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm font-mono" />
-        <textarea rows={4} value={pem} onChange={(e) => setPem(e.target.value)} placeholder="Или вставьте PEM: -----BEGIN CERTIFICATE-----" className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-xs font-mono" />
-        <button type="submit" className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] text-white text-sm font-semibold cursor-pointer">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <input
+            value={hostPort}
+            onChange={(e) => setHostPort(e.target.value)}
+            placeholder="Импорт по сети: host:443 или https://registry.npmjs.org (опционально)"
+            className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm font-mono"
+          />
+          <input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="Примечание / назначение (напр.: Корпоративный прокси Sub-CA)"
+            className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+          />
+        </div>
+        <textarea rows={4} value={pem} onChange={(e) => setPem(e.target.value)} placeholder="Или вставьте PEM (поддерживается цепочка из нескольких сертификатов): -----BEGIN CERTIFICATE-----" className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-xs font-mono" />
+        <button type="submit" disabled={addMut.isPending} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] text-white text-sm font-semibold cursor-pointer disabled:opacity-60">
           <Plus className="w-4 h-4" /> Добавить сертификат
         </button>
       </form>
       <div className="rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] overflow-x-auto">
         <table className="w-full text-sm text-left border-collapse">
           <thead className="bg-[var(--ar-surface-alt)] text-xs uppercase text-[var(--ar-text-muted)] border-b border-[var(--ar-border)]">
-            <tr><th className="px-4 py-3">Subject</th><th className="px-4 py-3">Issuer</th><th className="px-4 py-3">SHA-256</th><th className="px-4 py-3">Действителен до</th><th className="px-4 py-3 text-right">Удалить</th></tr>
-          </thead>
-          <tbody className="divide-y divide-[var(--ar-border)]">
-            {certs.map((c) => (
-              <tr key={c.id}>
-                <td className="px-4 py-3 text-xs font-semibold">{c.subject}</td>
-                <td className="px-4 py-3 text-xs text-[var(--ar-text-muted)]">{c.issuer}</td>
-                <td className="px-4 py-3 font-mono text-xs">{c.fingerprint_sha256.slice(0, 20)}…</td>
-                <td className="px-4 py-3 text-xs">{c.not_after ? new Date(c.not_after).toLocaleDateString('ru-RU') : '—'}</td>
-                <td className="px-4 py-3 text-right"><button type="button" onClick={() => delMut.mutate(c.id)} className="p-1.5 text-[var(--ar-danger)] cursor-pointer"><Trash2 className="w-4 h-4" /></button></td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-// --- Журнал аудита ---
-
-export function AuditLogPage() {
-  const [domain, setDomain] = useState('');
-  const [actor, setActor] = useState('');
-  const { data: logs = [], refetch } = useQuery({
-    queryKey: ['audit-logs', domain, actor],
-    queryFn: () => api.listAuditLogs({ domain, actor, limit: '150' }),
-  });
-
-  return (
-    <div className="max-w-7xl space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-bold flex items-center gap-2">
-            <ScrollText className="w-5 h-5 text-[var(--ar-primary)]" />
-            <span>Журнал аудита (Audit Log)</span>
-          </h1>
-          <p className="text-sm text-[var(--ar-text-muted)] mt-1">Фиксация административных операций, изменений RBAC, загрузок и удалений.</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="Домен (security, repository...)" className="px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm" />
-          <input value={actor} onChange={(e) => setActor(e.target.value)} placeholder="Пользователь" className="px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm" />
-          <button type="button" onClick={() => refetch()} className="p-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] cursor-pointer"><RefreshCw className="w-4 h-4" /></button>
-        </div>
-      </div>
-
-      <div className="rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] max-h-[600px] overflow-auto">
-        <table className="w-full text-xs text-left border-collapse">
-          <thead className="bg-[var(--ar-surface-alt)] uppercase text-[var(--ar-text-muted)] border-b border-[var(--ar-border)] sticky top-0 z-10">
             <tr>
-              <th className="px-4 py-3 whitespace-nowrap">Дата / Время</th>
-              <th className="px-4 py-3 whitespace-nowrap">Пользователь</th>
-              <th className="px-4 py-3 whitespace-nowrap">IP</th>
-              <th className="px-4 py-3 whitespace-nowrap">Действие</th>
-              <th className="px-4 py-3">Объект действия</th>
-              <th className="px-4 py-3 whitespace-nowrap">Статус</th>
+              <th className="px-4 py-3">Сертификат и роль</th>
+              <th className="px-4 py-3">Источник и примечание</th>
+              <th className="px-4 py-3">SHA-256</th>
+              <th className="px-4 py-3">Действителен до</th>
+              <th className="px-4 py-3 text-right">Действия</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--ar-border)]">
-            {logs.map((l) => (
-              <tr key={l.id} className="hover:bg-[var(--ar-hover)]/30">
-                <td className="px-4 py-2.5 font-mono whitespace-nowrap">{new Date(l.occurred_at).toLocaleString('ru-RU')}</td>
-                <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{l.actor_username}</td>
-                <td className="px-4 py-2.5 font-mono whitespace-nowrap text-[var(--ar-text-muted)]">{l.actor_ip || '—'}</td>
-                <td className="px-4 py-2.5 font-mono whitespace-nowrap">{l.domain}:{l.action}</td>
-                <td className="px-4 py-2.5 font-mono break-all">{l.target}</td>
-                <td className="px-4 py-2.5 whitespace-nowrap">
-                  <span className={l.outcome === 'success' ? 'text-[var(--ar-success)] font-semibold' : 'text-[var(--ar-danger)] font-semibold'}>
-                    {l.outcome}
-                  </span>
-                </td>
-              </tr>
-            ))}
+            {certs.map((c) => {
+              const role = c.role || (c.is_ca ? 'CA' : 'Leaf');
+              const sans = c.dns_names ?? [];
+              const isEditing = editingId === c.id;
+              return (
+                <tr key={c.id} className="align-top hover:bg-[var(--ar-hover)]/30">
+                  <td className="px-4 py-3 text-xs space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                          c.is_ca
+                            ? 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)]'
+                            : 'bg-[var(--ar-surface-alt)] text-[var(--ar-text-muted)] border border-[var(--ar-border)]'
+                        }`}
+                      >
+                        {role}
+                      </span>
+                      <span className="font-semibold break-all">{c.subject}</span>
+                    </div>
+                    <div className="text-[var(--ar-text-muted)] break-all">Издатель: {c.issuer}</div>
+                    {sans.length > 0 && (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {sans.slice(0, 3).map((d) => (
+                          <span key={d} className="px-1.5 py-0.5 rounded bg-[var(--ar-bg)] border border-[var(--ar-border)] font-mono text-[10px]">
+                            {d}
+                          </span>
+                        ))}
+                        {sans.length > 3 && (
+                          <span className="text-[10px] text-[var(--ar-text-muted)]" title={sans.join(', ')}>
+                            +{sans.length - 3}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 text-xs space-y-1 min-w-[230px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-1.5 py-0.5 rounded border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] text-[10px] font-medium">
+                        {sslSourceLabel(c.source_type)}
+                      </span>
+                      {c.created_by && (
+                        <span className="text-[11px] text-[var(--ar-text-muted)]">({c.created_by})</span>
+                      )}
+                    </div>
+                    {c.source_target && (
+                      <div className="font-mono text-[11px] text-[var(--ar-primary)] break-all">
+                        {c.source_target}
+                      </div>
+                    )}
+                    {isEditing ? (
+                      <div className="flex items-center gap-1 pt-1">
+                        <input
+                          value={editingNote}
+                          onChange={(e) => setEditingNote(e.target.value)}
+                          placeholder="Примечание..."
+                          className="flex-1 px-2 py-1 rounded border border-[var(--ar-border)] bg-[var(--ar-bg)] text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => noteMut.mutate({ id: c.id, nextNote: editingNote })}
+                          title="Сохранить примечание"
+                          className="p-1 text-[var(--ar-success)] cursor-pointer"
+                        >
+                          <Save className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingId(null)}
+                          title="Отмена"
+                          className="p-1 text-[var(--ar-text-muted)] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="flex items-center gap-1.5 text-[var(--ar-text-muted)]">
+                        <span>{c.note || '—'}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingId(c.id);
+                            setEditingNote(c.note || '');
+                          }}
+                          title="Редактировать примечание"
+                          className="p-0.5 text-[var(--ar-primary)] cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </td>
+                  <td className="px-4 py-3 font-mono text-xs whitespace-nowrap" title={c.fingerprint_sha256}>
+                    {c.fingerprint_sha256.slice(0, 16)}…
+                  </td>
+                  <td className="px-4 py-3 text-xs whitespace-nowrap">
+                    {c.not_after ? new Date(c.not_after).toLocaleDateString('ru-RU') : '—'}
+                  </td>
+                  <td className="px-4 py-3 text-right whitespace-nowrap space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => setViewingPemId(viewingPemId === c.id ? null : c.id)}
+                      title="Показать PEM"
+                      className="p-1.5 text-[var(--ar-primary)] cursor-pointer"
+                    >
+                      <FileText className="w-4 h-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => delMut.mutate(c.id)}
+                      title="Удалить сертификат"
+                      className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
+      {viewingCert && (
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-2">
+          <div className="flex items-center justify-between text-xs font-semibold">
+            <span>PEM сертификата: {viewingCert.subject}</span>
+            <button type="button" onClick={() => setViewingPemId(null)} className="text-[var(--ar-text-muted)] cursor-pointer">
+              Закрыть
+            </button>
+          </div>
+          <pre className="p-3 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-xs font-mono overflow-x-auto">
+            {viewingCert.pem}
+          </pre>
+        </div>
+      )}
     </div>
   );
 }
@@ -421,21 +548,66 @@ export function HTTPProxyPage() {
   });
 
   const staticCIDRs = data?.config_allow_private_cidrs ?? [];
+  const envHttp = data?.env_http_proxy ?? '';
+  const envHttps = data?.env_https_proxy ?? '';
+  const envNoProxy = data?.env_no_proxy ?? '';
+  const hasEnvProxy = Boolean(envHttp || envHttps || envNoProxy);
+
+  const applyEnvProxy = () => {
+    setEnabled(true);
+    if (envHttp) setHttpProxy(envHttp);
+    if (envHttps) setHttpsProxy(envHttps);
+    else if (envHttp && !httpsProxy) setHttpsProxy(envHttp);
+    if (envNoProxy) setNonProxy(envNoProxy);
+  };
 
   return (
     <div className="max-w-3xl space-y-5">
       <div>
         <h1 className="text-xl font-bold flex items-center gap-2"><Globe className="w-5 h-5 text-[var(--ar-primary)]" /><span>Исходящий HTTP/HTTPS Прокси и Anti-SSRF</span></h1>
         <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-          Настройка корпоративного исходящего прокси и белого списка приватных IP/CIDR для каскадного проксирования и зеркалирования внутренних серверов.
+          Настройка корпоративного исходящего прокси и белого списка приватных IP/CIDR для проксирования, зеркалирования и импорта SSL-сертификатов.
         </p>
       </div>
+
+      <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] space-y-2 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="font-semibold text-sm">Системный прокси из окружения процесса (ENV)</span>
+          {hasEnvProxy && (
+            <button
+              type="button"
+              onClick={applyEnvProxy}
+              className="px-2.5 py-1 rounded-md border border-[var(--ar-primary)] text-[var(--ar-primary)] bg-[var(--ar-surface)] font-semibold cursor-pointer hover:bg-[var(--ar-primary-soft)]"
+            >
+              Подставить в поля ниже
+            </button>
+          )}
+        </div>
+        {hasEnvProxy ? (
+          <div className="grid grid-cols-1 gap-1 font-mono text-[var(--ar-text)]">
+            <div>HTTP_PROXY: {envHttp || '—'}</div>
+            <div>HTTPS_PROXY: {envHttps || '—'}</div>
+            <div>NO_PROXY: {envNoProxy || '—'}</div>
+          </div>
+        ) : (
+          <p className="text-[var(--ar-text-muted)]">
+            В окружении процесса системные переменные <code>HTTP_PROXY</code> / <code>HTTPS_PROXY</code> не обнаружены
+            (при запуске через <code>systemd</code> их можно задать в <code>/opt/artifact-registry/env</code> или настроить вручную ниже).
+          </p>
+        )}
+      </div>
+
       <form onSubmit={(e) => { e.preventDefault(); setMsg(''); setErr(''); saveMut.mutate(); }} className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-4">
         {msg && <div className="p-2.5 rounded border border-[var(--ar-success)] text-[var(--ar-success)] text-sm">{msg}</div>}
         {err && <div className="p-2.5 rounded border border-[var(--ar-danger)] text-[var(--ar-danger)] text-sm">{err}</div>}
-        <label className="inline-flex items-center gap-2 text-sm cursor-pointer">
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
-          <span>Использовать корпоративный исходящий прокси</span>
+        <label className="inline-flex items-start gap-2 text-sm cursor-pointer">
+          <input type="checkbox" className="mt-1" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
+          <span>
+            Переопределить исходящий корпоративный прокси вручную{' '}
+            <span className="block text-xs text-[var(--ar-text-muted)]">
+              Если выключено — автоматически используются системные переменные окружения процесса (если заданы), либо прямое подключение.
+            </span>
+          </span>
         </label>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
           <input value={httpProxy} onChange={(e) => setHttpProxy(e.target.value)} placeholder="http://proxy.corp:3128" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
@@ -579,15 +751,36 @@ export function WebhooksPage() {
   );
 }
 
-// --- Поддержка: Live Logs + Support ZIP ---
+// --- Журналы системы: Системный журнал (Live Logs) + Журнал аудита + Support ZIP ---
 
 export function SupportLogsPage() {
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const activeTab = searchParams.get('tab') === 'audit' ? 'audit' : 'system';
+
   const { data: lvl } = useQuery({ queryKey: ['log-level'], queryFn: api.getLogLevel });
-  const { data: logs = [], refetch } = useQuery({ queryKey: ['sys-logs'], queryFn: () => api.getLogs(200), refetchInterval: 4000 });
+  const {
+    data: sysLogs = [],
+    refetch: refetchSys,
+  } = useQuery({
+    queryKey: ['sys-logs'],
+    queryFn: () => api.getLogs(200),
+    refetchInterval: activeTab === 'system' ? 4000 : false,
+  });
   const setLvlMut = useMutation({
     mutationFn: api.setLogLevel,
     onSuccess: () => qc.invalidateQueries({ queryKey: ['log-level'] }),
+  });
+
+  const [domain, setDomain] = useState('');
+  const [actor, setActor] = useState('');
+  const {
+    data: auditLogs = [],
+    refetch: refetchAudit,
+  } = useQuery({
+    queryKey: ['audit-logs', domain, actor],
+    queryFn: () => api.listAuditLogs({ domain, actor, limit: '200' }),
+    enabled: activeTab === 'audit',
   });
 
   return (
@@ -596,45 +789,163 @@ export function SupportLogsPage() {
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
             <Archive className="w-5 h-5 text-[var(--ar-primary)]" />
-            <span>Диагностика, Логи и Support ZIP</span>
+            <span>Журналы системы</span>
           </h1>
           <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-            Динамическая смена уровня <code>slog</code>, просмотр логов и выгрузка санитизированного архива Support ZIP.
+            Системный журнал (динамическое управление уровнем <code>slog</code>), журнал аудита и выгрузка журналов и
+            диагностики в ZIP-архив.
           </p>
         </div>
-        <div className="flex items-center gap-2">
-          <select value={lvl?.level ?? 'info'} onChange={(e) => setLvlMut.mutate(e.target.value)} className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm font-mono">
-            <option value="debug">slog: DEBUG</option>
-            <option value="info">slog: INFO</option>
-            <option value="warn">slog: WARN</option>
-            <option value="error">slog: ERROR</option>
-          </select>
-          <button type="button" onClick={() => refetch()} className="p-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] cursor-pointer"><RefreshCw className="w-4 h-4" /></button>
-          <a href="/api/v1/system/support-zip" className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] text-white text-sm font-semibold no-underline">
-            <Archive className="w-4 h-4" /> Скачать Support ZIP
-          </a>
-        </div>
+
+        <a
+          href="/api/v1/system/support-zip"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-sm font-semibold no-underline"
+        >
+          <Archive className="w-4 h-4" />
+          <span>Выгрузить журналы в ZIP</span>
+        </a>
       </div>
 
-      <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
-        <pre className="text-xs font-mono max-h-[65vh] overflow-y-auto whitespace-pre-wrap space-y-1">
-          {logs.map((l, idx) => {
-            const lvlColor =
-              l.level === 'ERROR'
-                ? 'text-[var(--ar-danger)]'
-                : l.level === 'WARN'
-                  ? 'text-[var(--ar-warning)]'
-                  : '';
-            return (
-              <div key={idx} className={lvlColor}>
-                <span className="text-[var(--ar-text-muted)]">{new Date(l.time).toLocaleTimeString('ru-RU')}</span>{' '}
-                <span className="font-semibold">[{l.level}]</span> {l.message}{' '}
-                {l.attrs && Object.keys(l.attrs).length > 0 ? JSON.stringify(l.attrs) : ''}
-              </div>
-            );
-          })}
-        </pre>
+      {/* Вкладки журналов */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--ar-border)] pb-3">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setSearchParams({ tab: 'system' })}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium cursor-pointer border ${
+              activeTab === 'system'
+                ? 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] border-[var(--ar-primary)] font-semibold'
+                : 'bg-[var(--ar-surface)] text-[var(--ar-text)] border-[var(--ar-border)] hover:bg-[var(--ar-hover)]'
+            }`}
+          >
+            <FileText className="w-4 h-4" />
+            <span>Системный журнал (Live Logs)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSearchParams({ tab: 'audit' })}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-sm font-medium cursor-pointer border ${
+              activeTab === 'audit'
+                ? 'bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] border-[var(--ar-primary)] font-semibold'
+                : 'bg-[var(--ar-surface)] text-[var(--ar-text)] border-[var(--ar-border)] hover:bg-[var(--ar-hover)]'
+            }`}
+          >
+            <ScrollText className="w-4 h-4" />
+            <span>Журнал аудита (Audit Log)</span>
+          </button>
+        </div>
+
+        {activeTab === 'system' ? (
+          <div className="flex items-center gap-2">
+            <select
+              value={lvl?.level ?? 'info'}
+              onChange={(e) => setLvlMut.mutate(e.target.value)}
+              className="px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm font-mono"
+            >
+              <option value="debug">slog: DEBUG</option>
+              <option value="info">slog: INFO</option>
+              <option value="warn">slog: WARN</option>
+              <option value="error">slog: ERROR</option>
+            </select>
+            <button
+              type="button"
+              onClick={() => refetchSys()}
+              title="Обновить системный журнал"
+              className="p-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              value={domain}
+              onChange={(e) => setDomain(e.target.value)}
+              placeholder="Домен (security, repository...)"
+              className="px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+            />
+            <input
+              value={actor}
+              onChange={(e) => setActor(e.target.value)}
+              placeholder="Пользователь"
+              className="px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+            />
+            <button
+              type="button"
+              onClick={() => refetchAudit()}
+              title="Обновить журнал аудита"
+              className="p-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] cursor-pointer"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          </div>
+        )}
       </div>
+
+      {activeTab === 'system' ? (
+        <div className="p-4 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)]">
+          <pre className="text-xs font-mono max-h-[65vh] overflow-y-auto whitespace-pre-wrap space-y-1">
+            {sysLogs.map((l, idx) => {
+              const lvlColor =
+                l.level === 'ERROR'
+                  ? 'text-[var(--ar-danger)]'
+                  : l.level === 'WARN'
+                    ? 'text-[var(--ar-warning)]'
+                    : '';
+              return (
+                <div key={idx} className={lvlColor}>
+                  <span className="text-[var(--ar-text-muted)]">{new Date(l.time).toLocaleTimeString('ru-RU')}</span>{' '}
+                  <span className="font-semibold">[{l.level}]</span> {l.message}{' '}
+                  {l.attrs && Object.keys(l.attrs).length > 0 ? JSON.stringify(l.attrs) : ''}
+                </div>
+              );
+            })}
+          </pre>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] max-h-[65vh] overflow-auto">
+          <table className="w-full text-xs text-left border-collapse">
+            <thead className="bg-[var(--ar-surface-alt)] uppercase text-[var(--ar-text-muted)] border-b border-[var(--ar-border)] sticky top-0 z-10">
+              <tr>
+                <th className="px-4 py-3 whitespace-nowrap">Дата / Время</th>
+                <th className="px-4 py-3 whitespace-nowrap">Пользователь</th>
+                <th className="px-4 py-3 whitespace-nowrap">IP</th>
+                <th className="px-4 py-3 whitespace-nowrap">Действие</th>
+                <th className="px-4 py-3">Объект действия</th>
+                <th className="px-4 py-3 whitespace-nowrap">Статус</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--ar-border)]">
+              {auditLogs.map((l) => (
+                <tr key={l.id} className="hover:bg-[var(--ar-hover)]/30">
+                  <td className="px-4 py-2.5 font-mono whitespace-nowrap">
+                    {new Date(l.occurred_at).toLocaleString('ru-RU')}
+                  </td>
+                  <td className="px-4 py-2.5 font-semibold whitespace-nowrap">{l.actor_username}</td>
+                  <td className="px-4 py-2.5 font-mono whitespace-nowrap text-[var(--ar-text-muted)]">
+                    {l.actor_ip || '—'}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono whitespace-nowrap">
+                    {l.domain}:{l.action}
+                  </td>
+                  <td className="px-4 py-2.5 font-mono break-all">{l.target}</td>
+                  <td className="px-4 py-2.5 whitespace-nowrap">
+                    <span
+                      className={
+                        l.outcome === 'success'
+                          ? 'text-[var(--ar-success)] font-semibold'
+                          : 'text-[var(--ar-danger)] font-semibold'
+                      }
+                    >
+                      {l.outcome}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 }

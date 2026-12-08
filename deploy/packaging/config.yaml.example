@@ -45,6 +45,16 @@ server:
   # ENV: AR_SERVER__BASE_URL
   base_url: "http://localhost:8081"
 
+  # Список доверенных обратных прокси (CIDR или IP), чьим заголовкам X-Forwarded-For / X-Forwarded-Proto доверяем.
+  # ENV: AR_SERVER__TRUSTED_PROXIES
+  trusted_proxies:
+    - "127.0.0.1/32"
+    - "::1/128"
+
+  # Публичный доступ к /metrics (false = только loopback или авторизованный пользователь с ar:settings:read).
+  # ENV: AR_SERVER__METRICS_PUBLIC
+  metrics_public: false
+
   # Максимальное время чтения HTTP-заголовков входящего запроса (защита от Slowloris).
   # Формат Go duration: "15s", "1m" и т.д. По умолчанию: "15s".
   # ENV: AR_SERVER__READ_HEADER_TIMEOUT
@@ -216,7 +226,7 @@ outbound:
 
   # HTTP-заголовок User-Agent, отправляемый при проксировании и зеркалировании upstream-репозиториев.
   # ENV: AR_OUTBOUND__USER_AGENT
-  user_agent: "Artifact-Registry/1.1.6"
+  user_agent: "Artifact-Registry/1.1.7-2"
 
   # Белый список приватных IP/подсетей (CIDR) для защиты Anti-SSRF (динамический список также настраивается в Web UI -> HTTP Прокси).
   # Если вы проксируете или зеркалируете ВНУТРЕННИЕ корпоративные репозитории (например, ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]),

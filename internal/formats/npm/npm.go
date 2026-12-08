@@ -195,11 +195,20 @@ func (p *Plugin) handleLogin(w http.ResponseWriter, r *http.Request, rt *reposit
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
-	principal, err := rt.Sec.Authenticate(r.Context(), strings.TrimSpace(body.Name), body.Password)
+	username := strings.TrimSpace(body.Name)
+	ip := repository.ActorFromContext(r.Context()).ClientIP
+	if err := rt.Sec.CheckLoginRateLimit(ip, username); err != nil {
+		w.Header().Set("Retry-After", "60")
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": err.Error()})
+		return
+	}
+	principal, err := rt.Sec.Authenticate(r.Context(), username, body.Password)
 	if err != nil {
+		rt.Sec.RecordAuthResult(ip, username, false)
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid username or password"})
 		return
 	}
+	rt.Sec.RecordAuthResult(ip, username, true)
 	rnd := make([]byte, 4)
 	_, _ = rand.Read(rnd)
 	tokName := fmt.Sprintf("npm-cli-%s", hex.EncodeToString(rnd))
@@ -743,7 +752,7 @@ func extractPackageJSON(tgz []byte) (map[string]any, error) {
 		return nil, err
 	}
 	defer func() { _ = gz.Close() }()
-	tr := tar.NewReader(gz)
+	tr := tar.NewReader(io.LimitReader(gz, 256*1024*1024))
 	for {
 		hdr, err := tr.Next()
 		if errors.Is(err, io.EOF) {

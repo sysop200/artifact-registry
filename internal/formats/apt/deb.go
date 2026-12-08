@@ -32,6 +32,11 @@ type DebMetadata struct {
 	Fields        map[string]string
 }
 
+const (
+	maxDebControlArchiveSize      = 64 * 1024 * 1024
+	maxDebControlDecompressedSize = 128 * 1024 * 1024
+)
+
 var (
 	arMagic = []byte("!<arch>\n")
 )
@@ -78,6 +83,9 @@ func ParseDeb(r io.Reader) (*DebMetadata, error) {
 		}
 
 		if strings.HasPrefix(name, "control.tar") {
+			if size > maxDebControlArchiveSize {
+				return nil, fmt.Errorf("deb %s size %d exceeds maximum allowed %d bytes", name, size, maxDebControlArchiveSize)
+			}
 			data := make([]byte, size)
 			if _, err := io.ReadFull(r, data); err != nil {
 				return nil, fmt.Errorf("read %s: %w", name, err)
@@ -108,14 +116,14 @@ func extractControlTar(memberName string, data []byte) (*DebMetadata, error) {
 			return nil, fmt.Errorf("open control.tar.gz: %w", err)
 		}
 		defer func() { _ = gz.Close() }()
-		tr = tar.NewReader(gz)
+		tr = tar.NewReader(io.LimitReader(gz, maxDebControlDecompressedSize))
 
 	case strings.HasSuffix(memberName, ".xz"):
 		xr, err := xz.NewReader(bytes.NewReader(data))
 		if err != nil {
 			return nil, fmt.Errorf("open control.tar.xz: %w", err)
 		}
-		tr = tar.NewReader(xr)
+		tr = tar.NewReader(io.LimitReader(xr, maxDebControlDecompressedSize))
 
 	case strings.HasSuffix(memberName, ".zst"):
 		zr, err := zstd.NewReader(bytes.NewReader(data))
@@ -123,10 +131,10 @@ func extractControlTar(memberName string, data []byte) (*DebMetadata, error) {
 			return nil, fmt.Errorf("open control.tar.zst: %w", err)
 		}
 		defer zr.Close()
-		tr = tar.NewReader(zr)
+		tr = tar.NewReader(io.LimitReader(zr, maxDebControlDecompressedSize))
 
 	case memberName == "control.tar":
-		tr = tar.NewReader(bytes.NewReader(data))
+		tr = tar.NewReader(io.LimitReader(bytes.NewReader(data), maxDebControlDecompressedSize))
 
 	default:
 		return nil, fmt.Errorf("unsupported control archive compression: %s", memberName)

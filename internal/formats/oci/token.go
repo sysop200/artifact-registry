@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -38,6 +39,10 @@ func (h *Handler) HandleToken(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	principal, err := h.authenticateBasicOrPAT(ctx, r)
 	if err != nil {
+		if errors.Is(err, security.ErrRateLimited) {
+			security.WriteRateLimitedHTTP(w, err.Error())
+			return
+		}
 		writeOCIError(w, http.StatusUnauthorized, "UNAUTHORIZED", "неверные учётные данные")
 		return
 	}
@@ -171,7 +176,17 @@ func (h *Handler) authenticateBasicOrPAT(ctx context.Context, r *http.Request) (
 		if !ok {
 			return nil, security.ErrInvalidCredentials
 		}
-		return h.rt.Sec.Authenticate(ctx, user, pass)
+		ip := security.ClientIPFromContext(ctx)
+		if !strings.HasPrefix(pass, "ar_pat_") {
+			if rlErr := h.rt.Sec.CheckLoginRateLimit(ip, user); rlErr != nil {
+				return nil, rlErr
+			}
+		}
+		p, err := h.rt.Sec.Authenticate(ctx, user, pass)
+		if !strings.HasPrefix(pass, "ar_pat_") {
+			h.rt.Sec.RecordAuthResult(ip, user, err == nil)
+		}
+		return p, err
 	}
 	if strings.HasPrefix(auth, "Bearer ") {
 		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))

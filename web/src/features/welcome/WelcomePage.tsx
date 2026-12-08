@@ -47,7 +47,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Добро пожаловать в Artifact Registry</h1>
           <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-            Универсальный менеджер пакетов и бинарных артефактов на Go 1.27 + PostgreSQL
+            Универсальный менеджер пакетов и бинарных артефактов
           </p>
         </div>
         <span className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold bg-[var(--ar-surface)] border border-[var(--ar-border)]">
@@ -110,7 +110,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
       {/* Форматы v1 и быстрые действия */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="lg:col-span-2 p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-3">
-          <h2 className="text-base font-semibold">Целевые форматы версии v1 (Hosted / Proxy)</h2>
+          <h2 className="text-base font-semibold">Система поддерживает следующие форматы репозиториев:</h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {v1Formats.map((f) => (
               <div
@@ -149,6 +149,12 @@ export function WelcomePage({ me }: { me: MeResponse }) {
               className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
             >
               Поиск пакетов и артефактов →
+            </Link>
+            <Link
+              to="/docs"
+              className="px-3.5 py-2.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] font-medium text-[var(--ar-text)] no-underline"
+            >
+              Документация по системе →
             </Link>
             {me.authenticated && canReadBlobs && (
               <Link

@@ -18,6 +18,7 @@
 | **Фаза 4** | Политики, Планировщик и Эксплуатация (**Релиз v1.0.0**) | ✅ Завершена | CSEL Content Selectors, Routing Rules (`ALLOW`/`BLOCK`), Cleanup Policies (+ Preview & CSV Dry-Run), Cron Scheduler + 10 задач v1 + SSE live-логи, SSL TrustStore, Outbound HTTP Proxy, SMTP, Webhooks (HMAC-SHA256), Audit Log UI, Support ZIP, Log Viewer + динамический `slog`. |
 | **Фаза 4.5** | **Mirroring репозиториев ОС (`rpm`, `apt`) — `v1.1.0`** | ✅ Завершена | Самостоятельный тип `mirroring` (только чтение для клиентов), режимы `upstream_verbatim` (1-в-1 с подписями вендора) и `re_sign` (фильтры + локальная переподпись GPG), переключатель `prune`, Dry-Run оценка объёма, пул воркеров + лимит скорости + проверка SHA-256 и квот, SSE live-прогресс, Cron-задача `repository.mirror-sync`. |
 | **Фаза 5** | Расширения версии **v2.0** + **Air-Gap Transfer** | 🟡 Бэклог v2 | OpenLDAP / LDAPv3 Realm, `S3BlobStore` (MinIO/AWS/Ceph/Yandex OS), кластерный HA (`LISTEN/NOTIFY`), форматы `maven2`, `helm` (classic `index.yaml`), `nuget`, **а также Air-Gap Transfer (перенос ПО и обновлений репозиториев в закрытые контура)**. |
+| **Фаза 6** | **Supply Chain Security & Dependency Firewall** | 🟡 Бэклог v3 | Превентивный `Security Gate` на пути запроса (`Audit` / `Block 403` / мягкая фильтрация версий), база угроз (`OSV`/`NVD`/`БДУ ФСТЭК`/`EPSS`/`OpenSSF` + Air-Gap фиды), защита от `Dependency Confusion` и `Typosquatting`, проверка install-скриптов/лицензий/секретов и слоёв OCI, учёт сборок CI, экспорт SBOM и перепроверка при обновлении фида ([ADR-001](adr/ADR-001-dependency-firewall.md)). |
 
 ---
 
@@ -82,3 +83,14 @@
   - **Вынесение `BlobStore` на отдельные диски / нестандартные пути (вне `/opt/artifact-registry`):** подробно описать настройку `systemd` drop-in (`override.conf`) с `ReadWritePaths=` (обход ошибки `read-only file system` при `ProtectSystem=strict`) и `RequiresMountsFor=`, выдачу прав `chown` после монтирования, `restorecon` для SELinux и проверку через `systemctl show artifact-registry -p ReadWritePaths -p RequiresMountsFor` (дополнительно в `INSTALLATION.md` и `manuals/`).
   - **Штатная очистка «хвостов» `BlobStore` после удаления репозитория:** подробно расписать двухэтапное удаление (soft-delete + `asset_blobs`), порядок запуска задач в *Система → Задачи* (`blobstore.cleanup-unused` → `blobstore.compact` → `blobstore.recalculate`, настройку Cron и повторный прогон при >5000 блобов), предупреждение о запрете ручного `rm -rf` внутри `content/` и порядок удаления пустого `BlobStore` без ошибки `ErrStoreInUse`.
   - **Ссылка на сайт документации в футере (`AppFooter.tsx`):** после готовности сайта документации (`manuals/`) добавить в футер веб-интерфейса (и экрана входа) кликабельную ссылку на него.
+
+---
+
+## 🟡 Бэклог v3: Фаза 6 — Supply Chain Security & Dependency Firewall (ToDo)
+
+> **Архитектурная заметка:** [docs/adr/ADR-001-dependency-firewall.md](adr/ADR-001-dependency-firewall.md) *(черновик исследования; к детальной архитектурной проработке, выбору состава MVP и проектированию схемы БД вернёмся после завершения Фазы 5).*
+
+- [ ] **Feeder угроз (онлайн и Air-Gap):** агрегация и локальная индексация в PostgreSQL баз `OSV.dev`, `NVD`, `БДУ ФСТЭК`, `EPSS`, `OpenSSF Malicious Packages`, а также импорт офлайн-бандлов угроз для закрытых контуров.
+- [ ] **Встроенный `Security Gate` в конвейере AR (`ProxyEngine`, `HTTPBridge`, `OCI Bridge`, `Mirroring`):** иерархические политики компании/команд с режимами `Audit` (логирование без запрета), `Block (403)` (с номером политики и карточкой блокировки) и **мягкой блокировкой** (исключение запрещённых версий из манифестов `npm`/`pypi`/индексов).
+- [ ] **Превентивные проверки пакетов и образов:** защита от `Dependency Confusion` (приоритет/резервация имён внутренних `hosted`-пакетов), `Typosquatting`, проверка лицензий (SPDX), поиск install-скриптов (`preinstall`/`postinstall`, `setup.py`, `%pre`/`%post`), послойный анализ Docker/OCI-образов (ОС-пакеты и утечки секретов; опционально выносимый воркер `ar-inspector`).
+- [ ] **Контекст сборок CI, SBOM и перепроверка:** привязка скачиваемых прямых/транзитивных зависимостей и публикуемых образов к сборкам CI, API проверки lock-файлов/SBOM без смены адресов, экспорт **SPDX / CycloneDX**, фоновая перепроверка сохранённых сборок при обновлении фида угроз и интеграция с SecOps/ASOC (Webhooks / SARIF).

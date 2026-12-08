@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, HardDrive, Plus, Trash2 } from 'lucide-react';
-import { api, ApiError } from '../../api/client';
+import { AlertTriangle, HardDrive, Pencil, Plus, Save, Trash2 } from 'lucide-react';
+import { api, ApiError, type BlobStoreRecord, type SoftQuotaConfig } from '../../api/client';
 
 function formatBytes(b = 0): string {
   if (b < 1024) return `${b} Б`;
@@ -15,6 +15,12 @@ function formatBytes(b = 0): string {
   return `${val.toFixed(1)} ${units[idx]}`;
 }
 
+function quotaTypeLabel(type?: string): string {
+  if (type === 'spaceUsedQuota') return 'Макс. занято';
+  if (type === 'spaceRemainingQuota') return 'Мин. свободно';
+  return '';
+}
+
 export function BlobStoresPage() {
   const qc = useQueryClient();
   const { data: stores = [], isLoading, error } = useQuery({
@@ -22,35 +28,74 @@ export function BlobStoresPage() {
     queryFn: api.listBlobStores,
   });
 
+  const [editingStore, setEditingStore] = useState<BlobStoreRecord | null>(null);
   const [name, setName] = useState('');
   const [path, setPath] = useState('');
   const [quotaType, setQuotaType] = useState('');
   const [quotaMB, setQuotaMB] = useState('');
   const [formErr, setFormErr] = useState('');
 
-  const createMut = useMutation({
-    mutationFn: () =>
-      api.createBlobStore({
+  const resetForm = () => {
+    setEditingStore(null);
+    setName('');
+    setPath('');
+    setQuotaType('');
+    setQuotaMB('');
+    setFormErr('');
+  };
+
+  const startEdit = (store: BlobStoreRecord) => {
+    setEditingStore(store);
+    setName(store.name);
+    setPath(store.path ?? '');
+    setQuotaType(store.soft_quota?.type ?? '');
+    const mb = store.soft_quota?.limit ? Math.round(store.soft_quota.limit / (1024 * 1024)) : 0;
+    setQuotaMB(mb > 0 ? String(mb) : '');
+    setFormErr('');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const buildQuotaPayload = (): SoftQuotaConfig => {
+    if (!quotaType) return {};
+    const mb = Number(quotaMB);
+    if (!Number.isFinite(mb) || mb <= 0) {
+      throw new Error('Укажите положительный лимит квоты в МБ');
+    }
+    return { type: quotaType, limit: Math.round(mb * 1024 * 1024) };
+  };
+
+  const saveMut = useMutation({
+    mutationFn: () => {
+      const soft_quota = buildQuotaPayload();
+      if (editingStore) {
+        return api.updateBlobStore(editingStore.name, { soft_quota });
+      }
+      return api.createBlobStore({
         name,
         path: path || undefined,
-        soft_quota: quotaType
-          ? { type: quotaType, limit: Math.max(0, Number(quotaMB) || 0) * 1024 * 1024 }
-          : {},
-      }),
+        soft_quota,
+      });
+    },
     onSuccess: () => {
-      setName('');
-      setPath('');
-      setQuotaType('');
-      setQuotaMB('');
-      setFormErr('');
+      resetForm();
       qc.invalidateQueries({ queryKey: ['blobstores'] });
     },
-    onError: (e) => setFormErr(e instanceof ApiError ? e.message : 'Ошибка создания хранилища'),
+    onError: (e) =>
+      setFormErr(
+        e instanceof ApiError
+          ? e.message
+          : (e as Error).message || (editingStore ? 'Ошибка обновления квоты' : 'Ошибка создания хранилища')
+      ),
   });
 
   const deleteMut = useMutation({
     mutationFn: (storeName: string) => api.deleteBlobStore(storeName),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['blobstores'] }),
+    onSuccess: (_data, deletedName) => {
+      if (editingStore?.name === deletedName) {
+        resetForm();
+      }
+      qc.invalidateQueries({ queryKey: ['blobstores'] });
+    },
     onError: (e) => setFormErr(e instanceof ApiError ? e.message : 'Ошибка удаления'),
   });
 
@@ -66,16 +111,18 @@ export function BlobStoresPage() {
         </p>
       </div>
 
-      {/* Форма создания */}
+      {/* Форма создания / редактирования квоты */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           setFormErr('');
-          createMut.mutate();
+          saveMut.mutate();
         }}
         className="p-5 rounded-xl border border-[var(--ar-border)] bg-[var(--ar-surface)] space-y-4"
       >
-        <h2 className="text-sm font-semibold">Создать файловое хранилище</h2>
+        <h2 className="text-sm font-semibold">
+          {editingStore ? `Редактировать квоту хранилища: ${editingStore.name}` : 'Создать файловое хранилище'}
+        </h2>
         {formErr && (
           <div className="p-3 rounded-lg border border-[var(--ar-danger)] text-[var(--ar-danger)] text-sm">
             {formErr}
@@ -86,26 +133,32 @@ export function BlobStoresPage() {
             <label className="block text-xs font-medium mb-1">Название *</label>
             <input
               required
+              disabled={Boolean(editingStore)}
               value={name}
               onChange={(e) => setName(e.target.value)}
               placeholder="например: docker-local"
-              className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+              className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Путь на диске (опционально)</label>
             <input
+              disabled={Boolean(editingStore)}
               value={path}
               onChange={(e) => setPath(e.target.value)}
               placeholder="./data/blobs/<name>"
-              className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+              className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm disabled:opacity-60"
             />
           </div>
           <div>
             <label className="block text-xs font-medium mb-1">Мягкая квота</label>
             <select
               value={quotaType}
-              onChange={(e) => setQuotaType(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value;
+                setQuotaType(next);
+                if (!next) setQuotaMB('');
+              }}
               className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
             >
               <option value="">Без квоты</option>
@@ -117,7 +170,8 @@ export function BlobStoresPage() {
             <label className="block text-xs font-medium mb-1">Лимит (МБ)</label>
             <input
               type="number"
-              min={0}
+              min={1}
+              required={Boolean(quotaType)}
               disabled={!quotaType}
               value={quotaMB}
               onChange={(e) => setQuotaMB(e.target.value)}
@@ -126,14 +180,25 @@ export function BlobStoresPage() {
             />
           </div>
         </div>
-        <button
-          type="submit"
-          disabled={createMut.isPending}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-sm font-semibold cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Создать хранилище</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="submit"
+            disabled={saveMut.isPending}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+          >
+            {editingStore ? <Save className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
+            <span>{editingStore ? 'Сохранить квоту' : 'Создать хранилище'}</span>
+          </button>
+          {editingStore && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="px-4 py-2 rounded-lg border border-[var(--ar-border)] text-sm cursor-pointer"
+            >
+              Отменить
+            </button>
+          )}
+        </div>
       </form>
 
       {/* Таблица хранилищ */}
@@ -171,17 +236,30 @@ export function BlobStoresPage() {
                   </td>
                   <td className="px-4 py-3 text-xs">
                     {s.quota_status?.is_violation ? (
-                      <span className="inline-flex items-center gap-1 text-[var(--ar-warning)] font-semibold">
+                      <span
+                        className="inline-flex items-center gap-1 text-[var(--ar-warning)] font-semibold"
+                        title={s.quota_status.message}
+                      >
                         <AlertTriangle className="w-3.5 h-3.5" />
-                        Превышена
+                        Превышена ({quotaTypeLabel(s.soft_quota?.type)}: {formatBytes(s.soft_quota?.limit)})
                       </span>
                     ) : s.soft_quota?.type ? (
-                      <span>{formatBytes(s.soft_quota.limit)}</span>
+                      <span>
+                        {quotaTypeLabel(s.soft_quota.type)}: {formatBytes(s.soft_quota.limit)}
+                      </span>
                     ) : (
                       <span className="text-[var(--ar-text-muted)]">—</span>
                     )}
                   </td>
-                  <td className="px-4 py-3 text-right">
+                  <td className="px-4 py-3 text-right space-x-1">
+                    <button
+                      type="button"
+                      onClick={() => startEdit(s)}
+                      className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-primary)] cursor-pointer"
+                      title="Изменить квоту"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => deleteMut.mutate(s.name)}

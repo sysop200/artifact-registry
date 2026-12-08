@@ -343,7 +343,7 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 				}
 			}
 
-			emailSvc := email.NewService(a.DB, a.Security, sslSvc)
+			emailSvc := email.NewService(a.DB, a.Security, sslSvc, a.RepoRT.HTTPClient)
 			whSvc := webhook.NewService(a.DB, a.Security, a.Bus, a.RepoRT.HTTPClient, logger)
 			if err := whSvc.LoadAll(ctx); err != nil {
 				return fmt.Errorf("load webhooks: %w", err)

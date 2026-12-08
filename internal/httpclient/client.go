@@ -1,15 +1,18 @@
 package httpclient
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +52,24 @@ type ProxySettings struct {
 	TimeoutSec              int      `json:"timeout_sec,omitempty"`
 	AllowPrivateCIDRs       []string `json:"allow_private_cidrs,omitempty"`
 	ConfigAllowPrivateCIDRs []string `json:"config_allow_private_cidrs,omitempty"`
+	EnvHTTPProxy            string   `json:"env_http_proxy,omitempty"`
+	EnvHTTPSProxy           string   `json:"env_https_proxy,omitempty"`
+	EnvNoProxy              string   `json:"env_no_proxy,omitempty"`
+}
+
+// ReadEnvProxy возвращает значения системных переменных окружения прокси для процесса.
+func ReadEnvProxy() (httpProxy, httpsProxy, noProxy string) {
+	firstEnv := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := os.LookupEnv(k); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	return firstEnv("HTTP_PROXY", "http_proxy"),
+		firstEnv("HTTPS_PROXY", "https_proxy"),
+		firstEnv("NO_PROXY", "no_proxy")
 }
 
 // ParseCIDRs валидирует и преобразует список IP-адресов и CIDR-подсетей в []netip.Prefix.
@@ -156,6 +177,11 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	hc := c.httpClient
 	c.mu.RUnlock()
 	return hc.Do(req)
+}
+
+// DialContext устанавливает исходящее TCP-соединение с проверкой Anti-SSRF (в т.ч. для SMTP).
+func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return c.dialAddress(ctx, &net.Dialer{Timeout: 10 * time.Second}, network, address, false)
 }
 
 // SetRootCAs горячо обновляет SSL TrustStore для всех исходящих HTTPS-соединений.
@@ -274,49 +300,338 @@ func (c *Client) ValidateIP(ip net.IP) error {
 
 func (c *Client) safeDialContext(dialer *net.Dialer) func(ctx context.Context, network, addr string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
-		host, port, err := net.SplitHostPort(address)
-		if err != nil {
-			return nil, fmt.Errorf("invalid target address %q: %w", address, err)
-		}
-
-		// Если host уже IP-литерал — проверяем и подключаемся напрямую
-		if parsed := net.ParseIP(host); parsed != nil {
-			if err := c.ValidateIP(parsed); err != nil {
-				return nil, err
-			}
-			return dialer.DialContext(ctx, network, net.JoinHostPort(parsed.String(), port))
-		}
-
-		// Резолвим DNS и проверяем каждый IP до установки соединения (защита от DNS rebinding)
-		ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-		if err != nil {
-			return nil, fmt.Errorf("resolve host %q: %w", host, err)
-		}
-		if len(ips) == 0 {
-			return nil, fmt.Errorf("host %q resolved to no addresses", host)
-		}
-
-		var v4IPs, v6IPs []net.IP
-		seen := make(map[string]struct{}, len(ips))
-		for _, ipAddr := range ips {
-			if err := c.ValidateIP(ipAddr.IP); err != nil {
-				return nil, err
-			}
-			key := ipAddr.IP.String()
-			if _, ok := seen[key]; ok {
-				continue
-			}
-			seen[key] = struct{}{}
-			if ipAddr.IP.To4() != nil {
-				v4IPs = append(v4IPs, ipAddr.IP)
-			} else {
-				v6IPs = append(v6IPs, ipAddr.IP)
-			}
-		}
-		validIPs := append(v4IPs, v6IPs...)
-
-		return dialValidatedIPs(ctx, dialer, network, port, validIPs)
+		return c.dialAddress(ctx, dialer, network, address, c.isConfiguredProxyAddress(address))
 	}
+}
+
+func (c *Client) dialAddress(ctx context.Context, dialer *net.Dialer, network, address string, allowPrivateConfiguredProxy bool) (net.Conn, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, fmt.Errorf("invalid target address %q: %w", address, err)
+	}
+
+	validate := c.ValidateIP
+	if allowPrivateConfiguredProxy {
+		validate = validateNonMetadataIP
+	}
+
+	// Если host уже IP-литерал — проверяем и подключаемся напрямую
+	if parsed := net.ParseIP(host); parsed != nil {
+		if err := validate(parsed); err != nil {
+			return nil, err
+		}
+		return dialer.DialContext(ctx, network, net.JoinHostPort(parsed.String(), port))
+	}
+
+	// Резолвим DNS и проверяем каждый IP до установки соединения (защита от DNS rebinding)
+	ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+	if err != nil {
+		return nil, fmt.Errorf("resolve host %q: %w", host, err)
+	}
+	if len(ips) == 0 {
+		return nil, fmt.Errorf("host %q resolved to no addresses", host)
+	}
+
+	var v4IPs, v6IPs []net.IP
+	seen := make(map[string]struct{}, len(ips))
+	for _, ipAddr := range ips {
+		if err := validate(ipAddr.IP); err != nil {
+			return nil, err
+		}
+		key := ipAddr.IP.String()
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		if ipAddr.IP.To4() != nil {
+			v4IPs = append(v4IPs, ipAddr.IP)
+		} else {
+			v6IPs = append(v6IPs, ipAddr.IP)
+		}
+	}
+	validIPs := append(v4IPs, v6IPs...)
+
+	return dialValidatedIPs(ctx, dialer, network, port, validIPs)
+}
+
+func validateNonMetadataIP(ip net.IP) error {
+	addr, ok := netip.AddrFromSlice(ip)
+	if !ok {
+		return fmt.Errorf("%w: invalid IP %v", ErrSSRFBlocked, ip)
+	}
+	addr = addr.Unmap()
+	for _, blocked := range alwaysBlockedPrefixes {
+		if blocked.Contains(addr) {
+			return fmt.Errorf("%w: %s", ErrMetadataAccess, addr)
+		}
+	}
+	return nil
+}
+
+func (c *Client) isConfiguredProxyAddress(address string) bool {
+	c.mu.RLock()
+	cfg := c.proxyCfg
+	c.mu.RUnlock()
+
+	var candidates []string
+	if cfg.Enabled {
+		candidates = append(candidates, cfg.HTTPProxyURL, cfg.HTTPSProxyURL)
+	} else {
+		envHTTP, envHTTPS, _ := ReadEnvProxy()
+		candidates = append(candidates, envHTTP, envHTTPS)
+	}
+	for _, raw := range candidates {
+		raw = strings.TrimSpace(raw)
+		if raw == "" {
+			continue
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		if strings.EqualFold(proxyHostPort(u), address) {
+			return true
+		}
+	}
+	return false
+}
+
+func proxyHostPort(u *url.URL) string {
+	host := u.Hostname()
+	port := u.Port()
+	if port == "" {
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// NormalizeHostPort разбирает host, host:port или URL (например https://registry.npmjs.org) в пару (host, host:port).
+func NormalizeHostPort(raw string, defaultPort string) (string, string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", errors.New("не указан адрес хоста")
+	}
+	if defaultPort == "" {
+		defaultPort = "443"
+	}
+	if strings.Contains(s, "://") {
+		u, err := url.Parse(s)
+		if err != nil || strings.TrimSpace(u.Host) == "" {
+			return "", "", fmt.Errorf("некорректный URL %q", raw)
+		}
+		s = u.Host
+	} else if idx := strings.IndexByte(s, '/'); idx >= 0 {
+		s = s[:idx]
+	}
+
+	if host, port, err := net.SplitHostPort(s); err == nil {
+		if strings.TrimSpace(host) == "" {
+			return "", "", fmt.Errorf("некорректный адрес %q", raw)
+		}
+		if strings.TrimSpace(port) == "" {
+			port = defaultPort
+		}
+		return host, net.JoinHostPort(host, port), nil
+	}
+
+	host := strings.Trim(s, "[]")
+	if host == "" {
+		return "", "", fmt.Errorf("некорректный адрес %q", raw)
+	}
+	return host, net.JoinHostPort(host, defaultPort), nil
+}
+
+// TLSCheckResult содержит результат проверки доверия TLS для upstream-хоста и цепочку его сертификатов.
+type TLSCheckResult struct {
+	HostPort     string
+	Trusted      bool
+	ViaProxy     string
+	VerifyError  string
+	Certificates []*x509.Certificate
+}
+
+func (c *Client) currentRootCAs() *x509.CertPool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	if c.transport != nil && c.transport.TLSClientConfig != nil {
+		return c.transport.TLSClientConfig.RootCAs
+	}
+	return nil
+}
+
+func (c *Client) dialTargetAndHandshake(ctx context.Context, rawTarget string, verify bool) (certs []*x509.Certificate, hostPort, viaProxy string, tlsConnected bool, err error) {
+	host, hostPort, err := NormalizeHostPort(rawTarget, "443")
+	if err != nil {
+		return nil, "", "", false, err
+	}
+
+	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	probeReq := &http.Request{URL: &url.URL{Scheme: "https", Host: hostPort}}
+	proxyURL, err := c.resolveProxy(probeReq)
+	if err != nil {
+		return nil, hostPort, "", false, fmt.Errorf("разбор адреса прокси: %w", err)
+	}
+
+	var conn net.Conn
+	if proxyURL != nil {
+		viaProxy = proxyHostPort(proxyURL)
+		conn, err = c.dialViaHTTPProxy(ctx, dialer, proxyURL, hostPort)
+		if err != nil {
+			return nil, hostPort, viaProxy, false, fmt.Errorf("подключение через прокси %s к %s: %w", viaProxy, hostPort, err)
+		}
+	} else {
+		conn, err = c.dialAddress(ctx, dialer, "tcp", hostPort, false)
+		if err != nil {
+			return nil, hostPort, "", false, err
+		}
+	}
+	defer func() { _ = conn.Close() }()
+
+	tlsConn := tls.Client(conn, &tls.Config{
+		ServerName:         host,
+		RootCAs:            c.currentRootCAs(),
+		MinVersion:         tls.VersionTLS12,
+		InsecureSkipVerify: !verify,
+	})
+	defer func() { _ = tlsConn.Close() }()
+
+	hsCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if err := tlsConn.HandshakeContext(hsCtx); err != nil {
+		return nil, hostPort, viaProxy, true, err
+	}
+
+	certs = tlsConn.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return nil, hostPort, viaProxy, true, fmt.Errorf("сервер %s не предоставил сертификаты", hostPort)
+	}
+	return certs, hostPort, viaProxy, true, nil
+}
+
+// FetchPeerCertificates выполняет TLS handshake до указанного host:port/URL (через настроенный HTTP/HTTPS прокси при его наличии)
+// и возвращает цепочку X.509 сертификатов сервера без проверки доверия к ним.
+func (c *Client) FetchPeerCertificates(ctx context.Context, rawTarget string) ([]*x509.Certificate, string, error) {
+	certs, hostPort, _, _, err := c.dialTargetAndHandshake(ctx, rawTarget, false)
+	return certs, hostPort, err
+}
+
+// VerifyHostTLS проверяет доверие к TLS-цепочке указанного host:port/URL с использованием текущего TrustStore
+// (и корпоративного прокси при наличии). При недоверенной цепочке дополнительно извлекает сертификаты сервера.
+func (c *Client) VerifyHostTLS(ctx context.Context, rawTarget string) (*TLSCheckResult, error) {
+	certs, hostPort, viaProxy, tcpOK, err := c.dialTargetAndHandshake(ctx, rawTarget, true)
+	if err == nil {
+		return &TLSCheckResult{
+			HostPort:     hostPort,
+			Trusted:      true,
+			ViaProxy:     viaProxy,
+			Certificates: certs,
+		}, nil
+	}
+
+	res := &TLSCheckResult{
+		HostPort:    hostPort,
+		Trusted:     false,
+		ViaProxy:    viaProxy,
+		VerifyError: err.Error(),
+	}
+	// Если TCP/CONNECT удался, но проверка доверия TLS не прошла — снимаем цепочку для диагностики и импорта.
+	if tcpOK {
+		if unverifiedCerts, _, _, _, fetchErr := c.dialTargetAndHandshake(ctx, rawTarget, false); fetchErr == nil {
+			res.Certificates = unverifiedCerts
+		}
+	}
+	return res, nil
+}
+
+func (c *Client) dialViaHTTPProxy(ctx context.Context, dialer *net.Dialer, proxyURL *url.URL, targetHostPort string) (net.Conn, error) {
+	proxyAddr := proxyHostPort(proxyURL)
+	conn, err := c.dialAddress(ctx, dialer, "tcp", proxyAddr, true)
+	if err != nil {
+		return nil, err
+	}
+	closeOnErr := true
+	defer func() {
+		if closeOnErr {
+			_ = conn.Close()
+		}
+	}()
+
+	if strings.EqualFold(proxyURL.Scheme, "https") {
+		c.mu.RLock()
+		var rootCAs *x509.CertPool
+		if c.transport != nil && c.transport.TLSClientConfig != nil {
+			rootCAs = c.transport.TLSClientConfig.RootCAs
+		}
+		c.mu.RUnlock()
+		pTLS := tls.Client(conn, &tls.Config{
+			ServerName: proxyURL.Hostname(),
+			RootCAs:    rootCAs,
+		})
+		if err := pTLS.HandshakeContext(ctx); err != nil {
+			return nil, err
+		}
+		conn = pTLS
+	}
+
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(15 * time.Second))
+	}
+
+	var reqBuilder strings.Builder
+	reqBuilder.WriteString("CONNECT ")
+	reqBuilder.WriteString(targetHostPort)
+	reqBuilder.WriteString(" HTTP/1.1\r\nHost: ")
+	reqBuilder.WriteString(targetHostPort)
+	reqBuilder.WriteString("\r\n")
+	if proxyURL.User != nil {
+		var userPass string
+		u := proxyURL.User.Username()
+		p, hasP := proxyURL.User.Password()
+		if hasP {
+			userPass = u + ":" + p
+		} else {
+			userPass = u
+		}
+		reqBuilder.WriteString("Proxy-Authorization: Basic ")
+		reqBuilder.WriteString(base64.StdEncoding.EncodeToString([]byte(userPass)))
+		reqBuilder.WriteString("\r\n")
+	}
+	reqBuilder.WriteString("\r\n")
+
+	if _, err := conn.Write([]byte(reqBuilder.String())); err != nil {
+		return nil, err
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		return nil, err
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("CONNECT вернул HTTP %d %s", resp.StatusCode, resp.Status)
+	}
+	_ = conn.SetDeadline(time.Time{})
+
+	if br.Buffered() > 0 {
+		conn = &bufferedConn{Conn: conn, r: br}
+	}
+	closeOnErr = false
+	return conn, nil
+}
+
+type bufferedConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (b *bufferedConn) Read(p []byte) (int, error) {
+	return b.r.Read(p)
 }
 
 // dialValidatedIPs реализует staggered Happy Eyeballs подключение по проверенным IP-адресам,

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"artifact-registry/internal/database"
+	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/security"
 	"artifact-registry/internal/ssl"
 
@@ -36,10 +37,11 @@ type Service struct {
 	db    *database.DB
 	sec   *security.Service
 	trust *ssl.Service
+	hc    *httpclient.Client
 }
 
-func NewService(db *database.DB, sec *security.Service, trust *ssl.Service) *Service {
-	return &Service{db: db, sec: sec, trust: trust}
+func NewService(db *database.DB, sec *security.Service, trust *ssl.Service, hc *httpclient.Client) *Service {
+	return &Service{db: db, sec: sec, trust: trust, hc: hc}
 }
 
 func (s *Service) GetSettings(ctx context.Context) (*Settings, error) {
@@ -109,18 +111,29 @@ func (s *Service) Send(ctx context.Context, to, subject, body string) error {
 	}
 
 	var client *smtp.Client
-	dialer := &net.Dialer{Timeout: 10 * time.Second}
+	dialTCP := func(c context.Context, network, target string) (net.Conn, error) {
+		if s.hc != nil {
+			return s.hc.DialContext(c, network, target)
+		}
+		return (&net.Dialer{Timeout: 10 * time.Second}).DialContext(c, network, target)
+	}
 	if strings.EqualFold(st.TLSMode, "tls") {
-		conn, err := tls.DialWithDialer(dialer, "tcp", addr, tlsCfg)
+		rawConn, err := dialTCP(ctx, "tcp", addr)
 		if err != nil {
 			return fmt.Errorf("SMTP TLS dial: %w", err)
 		}
-		client, err = smtp.NewClient(conn, st.Host)
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		if err := tlsConn.HandshakeContext(ctx); err != nil {
+			_ = rawConn.Close()
+			return fmt.Errorf("SMTP TLS handshake: %w", err)
+		}
+		client, err = smtp.NewClient(tlsConn, st.Host)
 		if err != nil {
+			_ = tlsConn.Close()
 			return err
 		}
 	} else {
-		conn, err := dialer.DialContext(ctx, "tcp", addr)
+		conn, err := dialTCP(ctx, "tcp", addr)
 		if err != nil {
 			return fmt.Errorf("SMTP dial: %w", err)
 		}

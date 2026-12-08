@@ -2,10 +2,10 @@
 # ==============================================================================
 # Сборка установочных пакетов .deb и .rpm для Artifact Registry (установка в /opt)
 # Использование:
-#   ./deploy/packaging/build-packages.sh [VERSION] [BINARY_PATH]
+#   ./deploy/packaging/build-packages.sh [VERSION] [BINARY_PATH] [RPM_RELEASE]
 # Выходные файлы:
 #   dist/artifact-registry_<VERSION>_amd64.deb
-#   dist/artifact-registry-<VERSION>-1.x86_64.rpm
+#   dist/artifact-registry-<RPM_VERSION>-<RPM_RELEASE>.x86_64.rpm
 # ==============================================================================
 set -euo pipefail
 umask 0022
@@ -18,6 +18,17 @@ if [[ -z "${VERSION}" ]]; then
   VERSION="$(awk -F'"' '/var AppVersion =/ {print $2; exit}' "${PROJECT_ROOT}/internal/api/server.go")"
 fi
 BINARY_PATH="${2:-${PROJECT_ROOT}/bin/artifact-registry}"
+
+RPM_VERSION="${VERSION%%-*}"
+RPM_RELEASE="${3:-${PKG_RELEASE:-}}"
+if [[ -z "${RPM_RELEASE}" ]]; then
+  if [[ "${VERSION}" == *-* ]]; then
+    RPM_RELEASE="${VERSION#*-}"
+  else
+    RPM_RELEASE="1"
+  fi
+fi
+RPM_RELEASE="${RPM_RELEASE//-/.}"
 
 if [[ ! -x "${BINARY_PATH}" ]]; then
   echo "Ошибка: бинарник не найден или не исполняемый: ${BINARY_PATH}" >&2
@@ -47,7 +58,7 @@ chmod 0750 "${DEB_ROOT}/opt/artifact-registry/data" "${DEB_ROOT}/opt/artifact-re
 install -m 0755 "${BINARY_PATH}" "${DEB_ROOT}/opt/artifact-registry/bin/artifact-registry"
 install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${DEB_ROOT}/opt/artifact-registry/bin/setup-instance.sh"
 install -m 0640 "${SCRIPT_DIR}/config.yaml.example" "${DEB_ROOT}/opt/artifact-registry/config.yaml"
-sed "s|Artifact-Registry/1\.1\.[0-9]*|Artifact-Registry/${VERSION}|g" -i "${DEB_ROOT}/opt/artifact-registry/config.yaml"
+sed "s|Artifact-Registry/1\.1\.[0-9-]*|Artifact-Registry/${VERSION}|g" -i "${DEB_ROOT}/opt/artifact-registry/config.yaml"
 install -m 0644 "${SCRIPT_DIR}/artifact-registry.service" "${DEB_ROOT}/lib/systemd/system/artifact-registry.service"
 ln -sf "/opt/artifact-registry/bin/artifact-registry" "${DEB_ROOT}/usr/bin/artifact-registry"
 
@@ -126,7 +137,7 @@ mkdir -p "${SRC_DIR}"
 install -m 0755 "${BINARY_PATH}" "${SRC_DIR}/artifact-registry"
 install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${SRC_DIR}/setup-instance.sh"
 install -m 0640 "${SCRIPT_DIR}/config.yaml.example" "${SRC_DIR}/config.yaml"
-sed "s|Artifact-Registry/1\.1\.[0-9]*|Artifact-Registry/${VERSION}|g" -i "${SRC_DIR}/config.yaml"
+sed "s|Artifact-Registry/1\.1\.[0-9-]*|Artifact-Registry/${VERSION}|g" -i "${SRC_DIR}/config.yaml"
 install -m 0644 "${SCRIPT_DIR}/artifact-registry.service" "${SRC_DIR}/artifact-registry.service"
 
 cat > "${RPM_TOP}/SPECS/artifact-registry.spec" <<EOF
@@ -135,8 +146,8 @@ cat > "${RPM_TOP}/SPECS/artifact-registry.spec" <<EOF
 %global __sysusers_requires %{nil}
 
 Name:           artifact-registry
-Version:        ${VERSION}
-Release:        1
+Version:        ${RPM_VERSION}
+Release:        ${RPM_RELEASE}
 Summary:        Artifact Registry — универсальный менеджер пакетов и артефактов
 License:        EPL-2.0
 URL:            https://git.cisec.ru/admin/artifact-registry
@@ -210,7 +221,7 @@ EOF
 
 rpmbuild --define "_topdir ${RPM_TOP}" --define "_tmppath ${WORK_DIR}/tmp" --define "_dbpath ${WORK_DIR}/rpmdb" -bb "${RPM_TOP}/SPECS/artifact-registry.spec"
 RPM_BUILT="$(find "${RPM_TOP}/RPMS" -name '*.rpm' | head -n1)"
-RPM_OUT="${OUT_DIR}/artifact-registry-${VERSION}-1.x86_64.rpm"
+RPM_OUT="${OUT_DIR}/artifact-registry-${RPM_VERSION}-${RPM_RELEASE}.x86_64.rpm"
 cp -f "${RPM_BUILT}" "${RPM_OUT}"
 
 echo ""

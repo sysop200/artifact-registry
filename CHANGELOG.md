@@ -18,6 +18,41 @@
 
 ---
 
+## [1.1.7-2] — 2026-12-08
+
+### Безопасность (Hardening и Security Gate)
+- **Защита аутентификации и Argon2id DoS (`internal/security/ratelimit.go`, `server.go`, `oci/token.go`, `npm.go`, `middleware.go`):**
+  - Добавлен `AuthProtector`: per-IP rate limiting (`20/мин`) на эндпоинтах логина (`POST /api/v1/auth/login`, `PUT .../-/user/org.couchdb.user:*`, `GET/POST /v2/token`), временная блокировка (`5` ошибок за `15 мин` на `(IP, username)` и `20` ошибок на `IP` со статусом `429 Too Many Requests`), а также семафор параллелизма Argon2id (`8..32` слотов) для предотвращения CPU/RAM-истощения; добавлен unit-тест `TestAuthProtectorLockoutAndRecovery`.
+- **Защита парсера `.deb` и архивов (`internal/formats/apt/deb.go`, `pypi/parser.go`, `npm.go`, `deb_test.go`):**
+  - Добавлены жёсткие лимиты размера `control.tar.*` (`64 MiB` сжато / `128 MiB` распаковано) и `io.LimitReader` на потоковое чтение tar-архивов PyPI/npm (защита от OOM и decompression bomb); добавлен тест `TestParseDebRejectsOversizedControlHeader`.
+- **Сетевое и HTTP-усиление (`middleware.go`, `server.go`, `bridge.go`, `operations.go`, `repositories.go`, `pypi.go`, `apt.go`, `email/service.go`, `config.go`):**
+  - Заменено безусловное доверие `X-Forwarded-For`/`X-Real-IP` на `trustedRealIPMiddleware` со списком `server.trusted_proxies` (по умолчанию `127.0.0.1/32`, `::1/128`); `extractRemoteIP` в `HTTPBridge` и HSTS `X-Forwarded-Proto` также используют доверенный контекст.
+  - Эндпоинт `/metrics` закрыт от внешнего интернета (`metricsAccessMiddleware`: разрешён для loopback или с правом `ar:settings:read`, либо при явном `server.metrics_public: true`).
+  - Включён строгий заголовок `Content-Security-Policy` для `/api/docs*`, запрещён `Access-Control-Allow-Credentials: true` при wildcard CORS `"*"`, проброшен `CookieSecure` на `auth-logout`, добавлен `http.MaxBytesReader` (`2 GiB`) для multipart-загрузок, экранировано имя файла в `Content-Disposition` CSV-экспорта и нормализован trailing-slash редирект в PyPI.
+  - Исходящие SMTP-подключения (`internal/email/service.go`) переведены на `httpclient.Client.DialContext` с проверкой Anti-SSRF.
+  - В `.gitea/workflows/release.yml` добавлены обязательные шаги Security Gate (`npm audit --audit-level=high`, `go vet`, `go test -race`, `govulncheck`), а в `deploy/packaging/build-packages.sh` добавлена корректная сборка RPM/DEB для версий с релизным суффиксом (`1.1.7-2`).
+
+### Исправлено и улучшено
+- **Редактирование мягкой квоты `BlobStore` в Web UI и API (`BlobStoresPage.tsx`, `client.ts`, `internal/api/server.go`):**
+  - В таблицу `BlobStore` добавлена кнопка редактирования квоты (`Pencil`) и режим правки квоты в форме (переиспользование существующего `PUT /api/v1/blobstores/{name}` через новый метод `api.updateBlobStore`); в столбце *Квота* отображаются тип и лимит квоты (в том числе при статусе «Превышена»).
+  - Добавлены клиентская и серверная валидация `soft_quota` (`normalizeAndValidateSoftQuota`: проверка допустимого типа `spaceUsedQuota`/`spaceRemainingQuota`, положительного лимита и сброса `limit: 0` при отключении квоты), публикация SSE-события `blobstore.changed` при обновлении и unit-тест `TestUpdateBlobStoreQuotaSchemaValidation` (`internal/api/blobstores_test.go`).
+- **Автономная документация REST API и раздел «Документация по системе» (`internal/api/apidocs.go`, `ApiDocsPage.tsx`, `SystemDocsPage.tsx`):**
+  - В закрытом контуре страница `/api/docs` больше не обращается к внешнему CDN (`unpkg.com`): отдаётся полностью автономный локальный интерфейс OpenAPI 3.1 (`/api/docs` + `/api/docs.js`), совместимый со строгой CSP `script-src 'self'`.
+  - В Web UI страница *REST API (OpenAPI)* переведена на встроенный автономный интерактивный обозреватель эндпоинтов (с поиском, тегами, раскрытием `$ref`-схем и отправкой запросов), а в главное левое меню добавлен раздел **«Документация»** (`/docs`) для интерактивной справки по системе.
+- **Объединение журналов и улучшение UI (`OperationsPages.tsx`, `WelcomePage.tsx`, `Layout.tsx`, `SecurityPages.tsx`, `internal/support/support.go`):**
+  - Разделы «Логи и Support ZIP» и «Журнал аудита» объединены на одну страницу **«Журналы системы»** с двумя вкладками (*Системный журнал (Live Logs)* и *Журнал аудита*) и кнопкой **«Выгрузить журналы в ZIP»**; в Support ZIP дополнительно включаются `audit_logs.json` и хвост `registry.log`.
+  - На главной странице убрано упоминание `на Go 1.27 + PostgreSQL`, заголовок форматов обновлён на *«Система поддерживает следующие форматы репозиториев:»*; режим `Read-Only (Freeze)` переименован в **«Режим обслуживания системы»**.
+- **SSL TrustStore и Outbound HTTP Proxy (`internal/httpclient/client.go`, `internal/ssl/truststore.go`, `internal/api/operations.go`, `OperationsPages.tsx`):**
+  - Исправлен импорт сертификата по сети (`ImportFromHost`): добавлен разбор полных URL со схемой (`https://registry.npmjs.org` и др., порт `:443` по умолчанию), подключение через корпоративный HTTP/HTTPS прокси (`CONNECT`-туннель, из UI-настроек или `HTTPS_PROXY`/`HTTP_PROXY`) и импорт CA-сертификатов цепочки; добавлена поддержка многосертификатных PEM-бандлов в `AddPEM`.
+  - Для `safeDialContext` разрешено подключение к явно настроенному прокси-серверу в приватной подсети (при сохранении безусловной блокировки адресов облачных метаданных).
+  - В `GET/PUT /api/v1/system/http` и на странице *HTTP Прокси* добавлено отображение обнаруженных системных переменных окружения (`HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`) с кнопкой подстановки в ручную конфигурацию.
+  - Миграция `00006_ssl_cert_metadata.sql`: в таблицу `ssl_certificates` добавлены `source_type`, `source_target`, `note`, `created_by`, а в `SSL TrustStore` — отображение роли (`Root CA` / `Intermediate CA` / `Leaf`), SAN-доменов, источника, автора, просмотр PEM и редактирование примечания (`PUT /api/v1/security/ssl-certificates/{id}`).
+  - Добавлен эндпоинт `POST /api/v1/security/ssl-certificates/check` (`VerifyHostTLS`) и встроенная кнопка **«Проверить цепочку TLS»** в форме создания/редактирования `proxy` и `mirroring` репозиториев (`RepositoriesPage.tsx`) с пошаговой проверкой доверия и импортом недостающего CA / сертификата в 1 клик.
+- **Планирование и ADR (`docs/adr/ADR-001-dependency-firewall.md`, `docs/ROADMAP.md`):**
+  - Зафиксировано архитектурное решение `ADR-001` по подсистеме превентивной защиты цепочки поставок (`Dependency Firewall / Security Gate`) и добавлена **Фаза 6** в дорожную карту.
+
+---
+
 ## [1.1.6] — 2026-12-07
 
 ### Исправлено

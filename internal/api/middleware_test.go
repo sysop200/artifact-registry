@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"artifact-registry/internal/config"
+	"artifact-registry/internal/security"
 	"artifact-registry/internal/support"
 )
 
@@ -77,5 +80,105 @@ func TestRequestLoggingAndRecovererMiddleware(t *testing.T) {
 	}
 	if entries[2].Level != "ERROR" || !strings.Contains(entries[2].Attrs["panic"].(string), "unexpected nil deref") {
 		t.Errorf("expected ERROR entry for panic, got: %+v", entries[2])
+	}
+}
+
+func TestTrustedRealIPAndSecurityHeaders(t *testing.T) {
+	trusted := parseTrustedProxies([]string{"127.0.0.1/32"})
+	var seenIP string
+	handler := trustedRealIPMiddleware(trusted)(securityHeadersMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenIP = clientIP(r)
+		w.WriteHeader(http.StatusOK)
+	})))
+
+	// 1. Недоверенный клиент не может подделать X-Forwarded-For или X-Forwarded-Proto
+	reqUntrusted := httptest.NewRequest(http.MethodGet, "/api/docs", nil)
+	reqUntrusted.RemoteAddr = "203.0.113.5:12345"
+	reqUntrusted.Header.Set("X-Forwarded-For", "127.0.0.1")
+	reqUntrusted.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, reqUntrusted)
+	if seenIP != "203.0.113.5" {
+		t.Fatalf("untrusted X-Forwarded-For spoofed IP: got %q, want 203.0.113.5", seenIP)
+	}
+	if rec.Header().Get("Strict-Transport-Security") != "" {
+		t.Fatalf("untrusted proxy should not trigger HSTS header")
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("/api/docs must include Content-Security-Policy header")
+	}
+
+	// 2. Доверенный прокси (Nginx на 127.0.0.1) передаёт реальный IP клиента
+	reqTrusted := httptest.NewRequest(http.MethodGet, "/api/v1/auth/me", nil)
+	reqTrusted.RemoteAddr = "127.0.0.1:45678"
+	reqTrusted.Header.Set("X-Forwarded-For", "198.51.100.77, 127.0.0.1")
+	reqTrusted.Header.Set("X-Forwarded-Proto", "https")
+	rec2 := httptest.NewRecorder()
+	handler.ServeHTTP(rec2, reqTrusted)
+	if seenIP != "198.51.100.77" {
+		t.Fatalf("expected real client IP 198.51.100.77, got %q", seenIP)
+	}
+	if rec2.Header().Get("Strict-Transport-Security") == "" {
+		t.Fatalf("trusted HTTPS proxy should set Strict-Transport-Security")
+	}
+}
+
+func TestCORSWildcardNeverReflectsCredentials(t *testing.T) {
+	mw := corsMiddleware(config.CORSConfig{
+		Enabled:          true,
+		AllowedOrigins:   []string{"*"},
+		AllowedMethods:   []string{"GET", "POST"},
+		AllowCredentials: true,
+	})(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/system/info", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	rec := httptest.NewRecorder()
+	mw.ServeHTTP(rec, req)
+	if rec.Header().Get("Access-Control-Allow-Credentials") != "" {
+		t.Fatalf("wildcard CORS must never set Access-Control-Allow-Credentials")
+	}
+	if rec.Header().Get("Access-Control-Allow-Origin") == "https://evil.example" {
+		t.Fatalf("wildcard CORS must never reflect arbitrary Origin with credentials")
+	}
+}
+
+func TestMetricsAccessMiddleware(t *testing.T) {
+	s := &Server{cfg: &config.Config{}}
+	mw := s.metricsAccessMiddleware(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 1. Внешний анонимный запрос -> 401
+	reqExt := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqExt.RemoteAddr = "203.0.113.99:4000"
+	recExt := httptest.NewRecorder()
+	mw.ServeHTTP(recExt, reqExt)
+	if recExt.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated external /metrics, got %d", recExt.Code)
+	}
+
+	// 2. Авторизованный пользователь без прав ar:settings:read -> 403
+	reqUser := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqUser.RemoteAddr = "203.0.113.99:4000"
+	reqUser = reqUser.WithContext(context.WithValue(reqUser.Context(), ctxPrincipalKey, &security.Principal{
+		Username:    "dev",
+		Permissions: []string{"ar:search:read"},
+	}))
+	recUser := httptest.NewRecorder()
+	mw.ServeHTTP(recUser, reqUser)
+	if recUser.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for user without ar:settings:read, got %d", recUser.Code)
+	}
+
+	// 3. Loopback запрос (локальный Prometheus) -> 200
+	reqLocal := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqLocal.RemoteAddr = "127.0.0.1:4000"
+	recLocal := httptest.NewRecorder()
+	mw.ServeHTTP(recLocal, reqLocal)
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("expected 200 for loopback /metrics, got %d", recLocal.Code)
 	}
 }

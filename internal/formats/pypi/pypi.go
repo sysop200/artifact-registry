@@ -77,8 +77,11 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			}
 			// PEP 503 требует trailing slash на /simple/<pkg>/
 			if !strings.HasSuffix(r.URL.Path, "/") {
-				http.Redirect(w, r, r.URL.Path+"/", http.StatusMovedPermanently)
-				return
+				target := path.Clean("/"+strings.TrimLeft(r.URL.Path, "/")) + "/"
+				if !strings.HasPrefix(target, "//") {
+					http.Redirect(w, r, target, http.StatusMovedPermanently)
+					return
+				}
 			}
 			if repo.Type == repository.TypeProxy {
 				p.handleProxySimplePkg(w, r, repo, NormalizeName(pkgSeg), rt)
@@ -108,6 +111,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			http.Error(w, "POST не поддерживается для proxy-репозитория", http.StatusMethodNotAllowed)
 			return
 		}
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
 		if err := r.ParseMultipartForm(256 << 20); err != nil {
 			http.Error(w, "invalid multipart form: "+err.Error(), http.StatusBadRequest)
 			return

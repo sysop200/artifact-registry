@@ -6,6 +6,7 @@ import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle,
   Archive,
+  BookOpen,
   Box,
   ChevronLeft,
   ChevronRight,
@@ -24,7 +25,6 @@ import {
   Mail,
   Moon,
   Route as RouteIcon,
-  ScrollText,
   Search,
   Settings,
   Shield,
@@ -310,6 +310,10 @@ export function Layout({ me }: LayoutProps) {
                 {!collapsed && <span>{t('nav.upload')}</span>}
               </NavLink>
             )}
+            <NavLink to="/docs" className={navLinkClass}>
+              <BookOpen className="w-4 h-4 shrink-0" />
+              {!collapsed && <span>{t('nav.docs')}</span>}
+            </NavLink>
 
             {canAdmin && (
               <>
@@ -415,10 +419,6 @@ export function Layout({ me }: LayoutProps) {
                       <ShieldAlert className="w-4 h-4" />
                       <span>SSL TrustStore</span>
                     </NavLink>
-                    <NavLink to="/admin/security/audit" className={subLinkClass}>
-                      <ScrollText className="w-4 h-4" />
-                      <span>Журнал аудита</span>
-                    </NavLink>
                   </>
                 )}
               </div>
@@ -449,7 +449,7 @@ export function Layout({ me }: LayoutProps) {
                     </NavLink>
                     <NavLink to="/admin/support/logs" className={subLinkClass}>
                       <Archive className="w-4 h-4" />
-                      <span>Логи и Support ZIP</span>
+                      <span>Журналы системы</span>
                     </NavLink>
                   </>
                 )}

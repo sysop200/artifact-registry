@@ -2,13 +2,14 @@
   "app": {
     "title": "Artifact Registry",
     "subtitle": "Менеджер артефактов и репозиториев",
-    "readOnlyBanner": "Система работает в режиме «только чтение» (Read-Only Freeze). Изменение данных временно заблокировано."
+    "readOnlyBanner": "Система работает в режиме обслуживания. Изменение и запись данных временно заблокированы."
   },
   "nav": {
     "welcome": "Главная",
     "search": "Поиск",
     "browse": "Обзор",
     "upload": "Загрузка",
+    "docs": "Документация",
     "admin": "Администрирование",
     "repoGroup": "Репозитории",
     "repositories": "Репозитории",
@@ -20,7 +21,7 @@
     "anonymous": "Анонимный доступ",
     "systemGroup": "Система",
     "apiDocs": "REST API (OpenAPI)",
-    "readOnly": "Режим Read-Only",
+    "readOnly": "Режим обслуживания системы",
     "profile": "Мой профиль",
     "tokens": "API-токены (PAT)",
     "logout": "Выйти",

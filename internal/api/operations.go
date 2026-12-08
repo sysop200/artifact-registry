@@ -684,25 +684,101 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 			Tags:        []string{"Security"},
 		}, func(ctx context.Context, in *struct {
 			Body struct {
-				PEM      string `json:"pem,omitempty"`
-				HostPort string `json:"host_port,omitempty"`
+				PEM          string `json:"pem,omitempty"`
+				HostPort     string `json:"host_port,omitempty"`
+				SourceType   string `json:"source_type,omitempty"`
+				SourceTarget string `json:"source_target,omitempty"`
+				Note         string `json:"note,omitempty"`
 			}
 		}) (*struct{ Body *ssl.Certificate }, error) {
 			p, err := requirePerm(ctx, "ar:settings:update")
 			if err != nil {
 				return nil, err
 			}
+			meta := ssl.ImportMeta{
+				SourceType:   in.Body.SourceType,
+				SourceTarget: in.Body.SourceTarget,
+				Note:         in.Body.Note,
+				CreatedBy:    p.Username,
+			}
 			var cert *ssl.Certificate
 			if strings.TrimSpace(in.Body.HostPort) != "" {
-				cert, err = s.ops.SSL.ImportFromHost(ctx, in.Body.HostPort)
+				cert, err = s.ops.SSL.ImportFromHost(ctx, in.Body.HostPort, meta)
 			} else {
-				cert, err = s.ops.SSL.AddPEM(ctx, in.Body.PEM)
+				cert, err = s.ops.SSL.AddPEM(ctx, in.Body.PEM, meta)
 			}
 			if err != nil {
 				return nil, mapOpsErr(err)
 			}
-			s.sec.RecordAudit(ctx, p.Username, "", "security", "ssl-cert-add", cert.Subject, "success", nil)
+			s.sec.RecordAudit(ctx, p.Username, "", "security", "ssl-cert-add", cert.Subject, "success", map[string]any{
+				"source_type":   cert.SourceType,
+				"source_target": cert.SourceTarget,
+			})
 			return &struct{ Body *ssl.Certificate }{Body: cert}, nil
+		})
+
+		huma.Register(api, huma.Operation{
+			OperationID: "ssl-certs-update",
+			Method:      http.MethodPut,
+			Path:        "/api/v1/security/ssl-certificates/{id}",
+			Summary:     "Обновить примечание к сертификату в SSL TrustStore",
+			Tags:        []string{"Security"},
+		}, func(ctx context.Context, in *struct {
+			ID   string `path:"id"`
+			Body struct {
+				Note string `json:"note"`
+			}
+		}) (*struct{ Body *ssl.Certificate }, error) {
+			p, err := requirePerm(ctx, "ar:settings:update")
+			if err != nil {
+				return nil, err
+			}
+			cid, err := uuid.Parse(in.ID)
+			if err != nil {
+				return nil, huma.Error400BadRequest("некорректный UUID сертификата")
+			}
+			cert, err := s.ops.SSL.UpdateNote(ctx, cid, in.Body.Note)
+			if err != nil {
+				return nil, mapOpsErr(err)
+			}
+			s.sec.RecordAudit(ctx, p.Username, "", "security", "ssl-cert-update", cert.Subject, "success", nil)
+			return &struct{ Body *ssl.Certificate }{Body: cert}, nil
+		})
+
+		huma.Register(api, huma.Operation{
+			OperationID: "ssl-certs-check",
+			Method:      http.MethodPost,
+			Path:        "/api/v1/security/ssl-certificates/check",
+			Summary:     "Проверить доверие к TLS-цепочке upstream URL по текущему TrustStore",
+			Tags:        []string{"Security"},
+		}, func(ctx context.Context, in *struct {
+			Body struct {
+				URL string `json:"url" required:"true" minLength:"1"`
+			}
+		}) (*struct{ Body *ssl.TLSCheckResult }, error) {
+			p := PrincipalFromContext(ctx)
+			if p == nil || p.Anonymous {
+				return nil, huma.Error401Unauthorized("требуется аутентификация")
+			}
+			canCheck := p.HasPermission("ar:settings:read") ||
+				p.HasPermission("ar:repositories:create") ||
+				p.HasPermission("ar:repositories:update")
+			if !canCheck {
+				for _, perm := range p.Permissions {
+					if strings.HasPrefix(perm, "ar:repository-admin:") {
+						canCheck = true
+						break
+					}
+				}
+			}
+			if !canCheck {
+				return nil, huma.Error403Forbidden("недостаточно прав для проверки TLS upstream")
+			}
+			res, err := s.ops.SSL.CheckURL(ctx, in.Body.URL)
+			if err != nil {
+				return nil, huma.Error400BadRequest(err.Error())
+			}
+			return &struct{ Body *ssl.TLSCheckResult }{Body: res}, nil
 		})
 
 		huma.Register(api, huma.Operation{
@@ -788,6 +864,9 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 		}
 		toSave := in.Body
 		toSave.ConfigAllowPrivateCIDRs = nil
+		toSave.EnvHTTPProxy = ""
+		toSave.EnvHTTPSProxy = ""
+		toSave.EnvNoProxy = ""
 		raw, _ := json.Marshal(toSave)
 		if _, err := s.db.Pool.Exec(ctx, `
 			INSERT INTO system_settings (key, value, updated_at) VALUES ('http_proxy', $1, NOW())
@@ -812,6 +891,7 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 		if s.cfg != nil && len(s.cfg.Outbound.AllowPrivateCIDRs) > 0 {
 			resp.ConfigAllowPrivateCIDRs = append([]string(nil), s.cfg.Outbound.AllowPrivateCIDRs...)
 		}
+		resp.EnvHTTPProxy, resp.EnvHTTPSProxy, resp.EnvNoProxy = httpclient.ReadEnvProxy()
 		return &struct{ Body httpclient.ProxySettings }{Body: resp}, nil
 	})
 
@@ -1050,6 +1130,7 @@ func (s *Server) loadOutboundProxySettings(ctx context.Context) httpclient.Proxy
 	if s.cfg != nil && len(s.cfg.Outbound.AllowPrivateCIDRs) > 0 {
 		st.ConfigAllowPrivateCIDRs = append([]string(nil), s.cfg.Outbound.AllowPrivateCIDRs...)
 	}
+	st.EnvHTTPProxy, st.EnvHTTPSProxy, st.EnvNoProxy = httpclient.ReadEnvProxy()
 	return st
 }
 
@@ -1072,8 +1153,14 @@ func (s *Server) handleCleanupDryRunCSV(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	safeRepo := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			return r
+		}
+		return '_'
+	}, req.Repository)
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="cleanup-dry-run-%s.csv"`, req.Repository))
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, "cleanup-dry-run-"+safeRepo+".csv"))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(csvBytes)
 }
@@ -1089,5 +1176,6 @@ func (s *Server) handleSupportZIP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
 	w.WriteHeader(http.StatusOK)
 	var repoMgr = s.repoRT.Manager
-	_ = support.GenerateSupportZIP(r.Context(), w, AppVersion, s.startedAt, s.cfg, s.blobMgr, repoMgr, s.ops.LogHub)
+	auditLogs, _ := s.sec.ListAuditLogs(r.Context(), "", "", 2000)
+	_ = support.GenerateSupportZIP(r.Context(), w, AppVersion, s.startedAt, s.cfg, s.blobMgr, repoMgr, s.ops.LogHub, auditLogs)
 }

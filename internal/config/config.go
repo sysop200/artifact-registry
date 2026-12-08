@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"strings"
@@ -35,6 +36,8 @@ type ServerConfig struct {
 	Host              string        `koanf:"host"`
 	Port              int           `koanf:"port"`
 	BaseURL           string        `koanf:"base_url"`
+	TrustedProxies    []string      `koanf:"trusted_proxies"`
+	MetricsPublic     bool          `koanf:"metrics_public"`
 	ReadHeaderTimeout time.Duration `koanf:"read_header_timeout"`
 	IdleTimeout       time.Duration `koanf:"idle_timeout"`
 	ShutdownTimeout   time.Duration `koanf:"shutdown_timeout"`
@@ -95,6 +98,8 @@ func Default() *Config {
 			Host:              "0.0.0.0",
 			Port:              8081,
 			BaseURL:           "http://localhost:8081",
+			TrustedProxies:    []string{"127.0.0.1/32", "::1/128"},
+			MetricsPublic:     false,
 			ReadHeaderTimeout: 15 * time.Second,
 			IdleTimeout:       120 * time.Second,
 			ShutdownTimeout:   30 * time.Second,
@@ -130,7 +135,7 @@ func Default() *Config {
 		Outbound: OutboundConfig{
 			Timeout:     60 * time.Second,
 			DialTimeout: 15 * time.Second,
-			UserAgent:   "Artifact-Registry/0.2",
+			UserAgent:   "Artifact-Registry/1.1.7-2",
 		},
 		Logging: LoggingConfig{
 			Level:  "info",
@@ -198,6 +203,17 @@ func (c *Config) Validate() error {
 	}
 	if c.Security.PasswordMinLength < 6 {
 		c.Security.PasswordMinLength = 6
+	}
+	for _, raw := range c.Server.TrustedProxies {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if _, err := netip.ParsePrefix(s); err != nil {
+			if _, ipErr := netip.ParseAddr(s); ipErr != nil {
+				return fmt.Errorf("invalid server.trusted_proxies entry %q", raw)
+			}
+		}
 	}
 	return nil
 }
