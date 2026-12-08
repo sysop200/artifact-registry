@@ -1,7 +1,8 @@
 # Дорожная карта разработки (Roadmap) — Artifact Registry
 
-> **Текущий статус:** **Релиз v1.1.0 + эксплуатационные патчи `v1.1.1`–`v1.1.4` полностью завершены и проверены (Фазы 0–4.5 ✅; 16 пакетов unit `-race` + live PostgreSQL E2E + стендовая проверка RPM, APT и PyPI Proxy + единый статический бинарник с React 19 SPA).**  
-> **Следующая фаза (v2.0):** **Фаза 5 — OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA, форматы `maven2`, `helm` (classic `index.yaml`), `nuget` и Air-Gap Transfer**  
+> **Текущий статус:** **Релиз `v1.1.7-2` полностью завершён, проверен Security Gate (`govulncheck`, `gosec`, `npm audit`, `go test -race`) и развёрнут на лабораторном стенде (`172.31.6.8`) (Фазы 0–4.5 ✅ + TrustStore CA Chain + Автономный API Docs + Security Hardening).**  
+> **Ближайший релиз (`v1.1.8`):** **Docker-образ и комплект развёртывания для локального сервера ZimaOS (`Dockerfile` + `deploy/zimaos/docker-compose.yml`), затем перенос и нагрузочное тестирование в prod.**  
+> **Следующая крупная фаза (`v2.0`):** **Фаза 5 — OpenLDAP / LDAPv3 Realm, `S3BlobStore`, кластерный HA, форматы `maven2`, `helm` (classic `index.yaml`), `nuget` и Air-Gap Transfer**  
 > **Техническое задание:** [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md) (Редакция v2.0)  
 > **Целевой стек:** Go 1.27+, PostgreSQL 16+, `chi`, `huma/v2` (OpenAPI 3.1), `pgx/v5` + `goose`, `FileBlobStore`, React 19 + TS + Vite 6 + Tailwind v4 (`//go:embed`, сине-бежевая палитра, RU)
 
@@ -16,7 +17,8 @@
 | **Фаза 2** | Движок `Hosted`/`Proxy`, форматы `raw`, `apt`, `rpm`, `BrowseNode` и Search | ✅ Завершена | Единый `format.Plugin`, `ProxyEngine` (`singleflight`, TTL, `304`, `otter` Negative Cache, Auto-Block, Anti-SSRF), `raw`, `apt` (GPG), `rpm` (GPG), `BrowseNode`, PostgreSQL FTS + UI (`Repositories`, `Browse`, `Search`, `Upload`). |
 | **Фаза 3** | Приоритетные форматы `pypi`, `npm`, единый `docker / oci` | ✅ Завершена | Все 6 форматов v1 готовы: `pypi` (PEP 503/691 + `twine` + proxy), `npm` (`@scope/pkg`, packument, `dist-tags`, `npm login`/`publish`, proxy), единый `docker / oci` (Path-routing + выделенные порты, chunked uploads, `/v2/token` Bearer Auth, OCI Artifacts / `referrers`, Docker Hub/GHCR proxy). |
 | **Фаза 4** | Политики, Планировщик и Эксплуатация (**Релиз v1.0.0**) | ✅ Завершена | CSEL Content Selectors, Routing Rules (`ALLOW`/`BLOCK`), Cleanup Policies (+ Preview & CSV Dry-Run), Cron Scheduler + 10 задач v1 + SSE live-логи, SSL TrustStore, Outbound HTTP Proxy, SMTP, Webhooks (HMAC-SHA256), Audit Log UI, Support ZIP, Log Viewer + динамический `slog`. |
-| **Фаза 4.5** | **Mirroring репозиториев ОС (`rpm`, `apt`) — `v1.1.0`** | ✅ Завершена | Самостоятельный тип `mirroring` (только чтение для клиентов), режимы `upstream_verbatim` (1-в-1 с подписями вендора) и `re_sign` (фильтры + локальная переподпись GPG), переключатель `prune`, Dry-Run оценка объёма, пул воркеров + лимит скорости + проверка SHA-256 и квот, SSE live-прогресс, Cron-задача `repository.mirror-sync`. |
+| **Фаза 4.5** | **Mirroring репозиториев ОС (`rpm`, `apt`) — `v1.1.0`..`v1.1.7-2`** | ✅ Завершена | Самостоятельный тип `mirroring` (только чтение для клиентов), режимы `upstream_verbatim` и `re_sign`, переключатель `prune`, Dry-Run, SSE live-прогресс, пакеты `.deb`/`.rpm`, SSL TrustStore с цепочкой CA и проверкой TLS, автономный `/api/docs`, редактирование квот `BlobStore` и security hardening перед публичными сетями. |
+| **Релиз `v1.1.8`** | **Контейнеризация и деплой на локальный сервер `ZimaOS`** | 🔜 Ближайший план | Production `Dockerfile` (non-root, `HEALTHCHECK`), конфигурирование через `AR_*` ENV и `deploy/zimaos/docker-compose.yml` + автопубликация образа в CI. |
 | **Фаза 5** | Расширения версии **v2.0** + **Air-Gap Transfer** | 🟡 Бэклог v2 | OpenLDAP / LDAPv3 Realm, `S3BlobStore` (MinIO/AWS/Ceph/Yandex OS), кластерный HA (`LISTEN/NOTIFY`), форматы `maven2`, `helm` (classic `index.yaml`), `nuget`, **а также Air-Gap Transfer (перенос ПО и обновлений репозиториев в закрытые контура)**. |
 | **Фаза 6** | **Supply Chain Security & Dependency Firewall** | 🟡 Бэклог v3 | Превентивный `Security Gate` на пути запроса (`Audit` / `Block 403` / мягкая фильтрация версий), база угроз (`OSV`/`NVD`/`БДУ ФСТЭК`/`EPSS`/`OpenSSF` + Air-Gap фиды), защита от `Dependency Confusion` и `Typosquatting`, проверка install-скриптов/лицензий/секретов и слоёв OCI, учёт сборок CI, экспорт SBOM и перепроверка при обновлении фида ([ADR-001](adr/ADR-001-dependency-firewall.md)). |
 
@@ -61,6 +63,14 @@
 - [x] Ядро синхронизации `internal/mirror/` (lock по репозиторию, отмена `context.CancelFunc`, пул воркеров `concurrency`, ограничение скорости МБ/с, retry, верификация SHA-256, контроль свободного места и квот `BlobStore`, оценка объёма **Dry-Run**, SSE live-прогресс).
 - [x] Драйверы `rpm` (`repomd.xml` + потоковый `primary.xml`) и `apt` (`InRelease`/`Release` + потоковый `Packages`): оба режима подписи (`upstream_verbatim` 1-в-1 и `re_sign` с локальной переподписью GPG), переключатель `prune`, фильтры (архитектуры, компоненты, исключение `debuginfo`/`dbgsym`/`src.rpm`, regex, `keep_last_n_versions`).
 - [x] REST API (`/mirror/dry-run`, `/mirror/sync`, `/mirror/stop`, `/mirror/runs`), Cron-задача `repository.mirror-sync`, Web UI (мастер создания/редактирования `mirroring`, Dry-Run, Синхронизировать/Стоп, live прогресс-бар и история запусков, OS-сниппеты в `Browse`). Пройдены `go test -race` (все 14 пакетов) и live PostgreSQL E2E (RPM & APT `re_sign` + `upstream_verbatim` + Dry-Run + Prune + PUT 403 + incremental re-sync).
+
+---
+
+## 🔜 Ближайший план: Релиз `v1.1.8` — Docker-образ для развёртывания на ZimaOS
+
+- [ ] **Production `Dockerfile`:** лёгкий образ (статический бинарник `CGO_ENABLED=0` со встроенным SPA на базе `alpine` или `debian-slim` с `ca-certificates` и `tzdata`, непривилегированный пользователь `artifact-registry`, `HEALTHCHECK` по `/healthz`, тома `/opt/artifact-registry/data` и `/opt/artifact-registry/logs`).
+- [ ] **Стек для локального сервера `ZimaOS` (`deploy/zimaos/`):** готовый `docker-compose.yml` (`artifact-registry` + `postgres:16-alpine`, проброс каталогов в `/DATA/AppData/artifact-registry/`, проброс прокси и портов `8081` + опционально выделенных OCI-портов) и краткая инструкция по импорту/обновлению в ZimaOS.
+- [ ] **CI/CD публикация образа:** сборка и публикация Docker-образа (`linux/amd64`) в `.gitea/workflows/release.yml` (Registry / экспорт `.tar` при необходимости).
 
 ---
 

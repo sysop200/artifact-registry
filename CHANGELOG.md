@@ -6,9 +6,12 @@
 
 ---
 
-## [Не выпущено] — бэклог `v2.0.0` (Фаза 5)
+## [Не выпущено] — ближайший план `v1.1.8` и бэклог `v2.0.0` (Фаза 5)
 
-### Запланировано
+### Запланировано в ближайшем релизе (`v1.1.8`)
+- **Docker-образ для ZimaOS:** создание production `Dockerfile`, `deploy/zimaos/docker-compose.yml` (совместимого с каталогами ZimaOS `/DATA/AppData/artifact-registry/`), конфигурирование через переменные окружения `AR_*` и публикация образа в CI для простого развёртывания на локальном сервере ZimaOS.
+
+### Запланировано в `v2.0.0` (Фаза 5)
 - **OpenLDAP / LDAPv3 Realm** (`ldap://`, `StartTLS`, `ldaps://`, маппинг групп → роли RBAC).
 - **S3BlobStore** (AWS S3, MinIO, Ceph RGW, Yandex Object Storage, Multipart Upload, SSE-S3/KMS).
 - **Кластерный HA** (`PostgreSQL LISTEN/NOTIFY` для синхронизации кэшей между несколькими нодами).
