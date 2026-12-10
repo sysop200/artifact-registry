@@ -960,7 +960,7 @@ export function SupportLogsPage() {
                     : '';
               return (
                 <div key={idx} className={lvlColor}>
-                  <span className="text-[var(--ar-text-muted)]">{new Date(l.time).toLocaleTimeString('ru-RU')}</span>{' '}
+                  <span className="text-[var(--ar-text-muted)]">{new Date(l.time).toLocaleString('ru-RU')}</span>{' '}
                   <span className="font-semibold">[{l.level}]</span> {l.message}{' '}
                   {l.attrs && Object.keys(l.attrs).length > 0 ? JSON.stringify(l.attrs) : ''}
                 </div>

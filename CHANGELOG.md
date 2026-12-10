@@ -32,10 +32,11 @@
   - В `internal/api/operations.go`, `internal/support/support.go` и `internal/security/service.go` регистрация `POST /api/v1/cleanup-policies/dry-run` защищена проверкой `s.ops.Cleanup != nil`, `SupportZIP` формируется в буфер до отправки `200 OK` с проверкой ошибок закрытия архива, а лимит `ListAuditLogs` расширен до `2000`.
   - В `internal/repository/browse.go`, `internal/search/service.go` и `internal/database/database.go` добавлен nil-безопасный freeze-гейт `Freeze.CheckWritable()` для `RebuildRepository`.
   - В `internal/formats/rpm/parser.go` поле `RPMMetadata.Epoch` переведено с `int32` на `uint64` для исключения отрицательного переполнения при `epoch >= 2^31`.
+  - В `internal/repository/browse.go` (`UpsertAssetNode`) запись узлов обёрнута в транзакцию с корректным пропуском `SQLSTATE 23503` при удалённом до асинхронного flush репозитории/ассете.
 - **Frontend UX и исправления UI (`T3.1`):**
   - Добавлены общие компоненты [ConfirmDialog.tsx](web/src/components/ConfirmDialog.tsx) (подтверждение всех операций удаления, отзывов токенов и `DELETE`-запросов в `ApiDocsPage`) и [Toast.tsx](web/src/components/Toast.tsx) с глобальным `MutationCache.onError` в `web/src/main.tsx`.
   - В `web/src/features/search/SearchPage.tsx` добавлен debounce 400 мс и по-сегментный `encodeURIComponent` для ссылок скачивания; аналогичное экранирование добавлено в `web/src/features/browse/BrowsePage.tsx` вместе со `staleTime: 45_000` и `refetchOnWindowFocus: false` для `TreeBranch`.
-  - В `web/src/features/admin/OperationsPages.tsx` формы `HTTPProxyPage` и `EmailSMTPPage` синхронизируются с данными один раз без затирания редактируемого ввода при refetch; исправлен `applyEnvProxy`.
+  - В `web/src/features/admin/OperationsPages.tsx` формы `HTTPProxyPage` и `EmailSMTPPage` синхронизируются с данными один раз без затирания редактируемого ввода при refetch; исправлен `applyEnvProxy`; в системном журнале (`Live Logs`) выводится полная дата и время записи (`toLocaleString('ru-RU')`).
   - В `web/src/features/admin/RepositoriesPage.tsx` исправлено противоречивое условие отображения TLS-цепочки, в `SecurityPages.tsx` (`PrivilegesPage`) выделен отдельный state `domain`, а в `WelcomePage.tsx` добавлен `enabled`-гвард для запроса репозиториев.
 
 ---

@@ -15,6 +15,7 @@ import (
 	"artifact-registry/internal/httpclient"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestNormalizeAssetPath(t *testing.T) {
@@ -160,5 +161,11 @@ func TestBrowseRebuildRespectsFreeze(t *testing.T) {
 	svc := NewBrowseService(&database.DB{Freeze: fg}, nil, nil)
 	if err := svc.RebuildRepository(context.Background(), uuid.New()); !errors.Is(err, database.ErrReadOnlyFrozen) {
 		t.Fatalf("expected ErrReadOnlyFrozen, got %v", err)
+	}
+	if !isForeignKeyViolation(fmt.Errorf("wrap: %w", &pgconn.PgError{Code: "23503"})) {
+		t.Fatal("expected SQLSTATE 23503 to be detected as foreign key violation")
+	}
+	if isForeignKeyViolation(&pgconn.PgError{Code: "23505"}) {
+		t.Fatal("unique violation 23505 must not match foreign key violation")
 	}
 }

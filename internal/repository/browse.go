@@ -2,6 +2,7 @@ package repository
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // BrowseService асинхронно поддерживает дерево browse_nodes и предоставляет API навигации.
@@ -120,48 +122,61 @@ func (b *BrowseService) flushNow() {
 }
 
 // UpsertAssetNode создаёт или обновляет всю цепочку директорий и конечный лист для пути ассета.
+// Если репозиторий или ассет были удалены до асинхронной записи (FK 23503), транзакция откатывается без ошибки.
 func (b *BrowseService) UpsertAssetNode(ctx context.Context, repoID uuid.UUID, assetPath string, assetID uuid.UUID, componentID *uuid.UUID) error {
 	clean, err := NormalizeAssetPath(assetPath)
 	if err != nil || clean == "" {
 		return nil
 	}
 	segments := strings.Split(clean, "/")
-	var parentID int64 = 0
-	var currPath strings.Builder
 
-	for i, seg := range segments {
-		if i > 0 {
-			currPath.WriteByte('/')
-		}
-		currPath.WriteString(seg)
-		reqPath := currPath.String()
-		isLeaf := i == len(segments)-1
+	err = b.db.WithTx(ctx, func(tx pgx.Tx) error {
+		var parentID int64 = 0
+		var currPath strings.Builder
 
-		var (
-			aID *uuid.UUID
-			cID *uuid.UUID
-		)
-		if isLeaf {
-			idCopy := assetID
-			aID = &idCopy
-			cID = componentID
-		}
+		for i, seg := range segments {
+			if i > 0 {
+				currPath.WriteByte('/')
+			}
+			currPath.WriteString(seg)
+			reqPath := currPath.String()
+			isLeaf := i == len(segments)-1
 
-		var nodeID int64
-		err := b.db.Pool.QueryRow(ctx, `
-			INSERT INTO browse_nodes (repository_id, parent_id, display_name, request_path, component_id, asset_id)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (repository_id, parent_id, display_name) DO UPDATE SET
-				component_id = COALESCE(EXCLUDED.component_id, browse_nodes.component_id),
-				asset_id = COALESCE(EXCLUDED.asset_id, browse_nodes.asset_id)
-			RETURNING id
-		`, repoID, parentID, seg, reqPath, cID, aID).Scan(&nodeID)
-		if err != nil {
-			return err
+			var (
+				aID *uuid.UUID
+				cID *uuid.UUID
+			)
+			if isLeaf {
+				idCopy := assetID
+				aID = &idCopy
+				cID = componentID
+			}
+
+			var nodeID int64
+			err := tx.QueryRow(ctx, `
+				INSERT INTO browse_nodes (repository_id, parent_id, display_name, request_path, component_id, asset_id)
+				VALUES ($1, $2, $3, $4, $5, $6)
+				ON CONFLICT (repository_id, parent_id, display_name) DO UPDATE SET
+					component_id = COALESCE(EXCLUDED.component_id, browse_nodes.component_id),
+					asset_id = COALESCE(EXCLUDED.asset_id, browse_nodes.asset_id)
+				RETURNING id
+			`, repoID, parentID, seg, reqPath, cID, aID).Scan(&nodeID)
+			if err != nil {
+				return err
+			}
+			parentID = nodeID
 		}
-		parentID = nodeID
+		return nil
+	})
+	if isForeignKeyViolation(err) {
+		return nil
 	}
-	return nil
+	return err
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
 // DeleteAssetNode удаляет лист ассета (или очищает asset_id, если у узла есть дочерние узлы) и рекурсивно подчищает пустые директории.
