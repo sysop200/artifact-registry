@@ -181,4 +181,45 @@ func TestMetricsAccessMiddleware(t *testing.T) {
 	if recLocal.Code != http.StatusOK {
 		t.Fatalf("expected 200 for loopback /metrics, got %d", recLocal.Code)
 	}
+
+	// 4. Подмена X-Forwarded-For: 127.0.0.1 через доверенный прокси не даёт доступ к /metrics
+	trusted := parseTrustedProxies([]string{"10.0.0.0/8", "127.0.0.1/32"})
+	fullMW := trustedRealIPMiddleware(trusted)(mw)
+	reqSpoof := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqSpoof.RemoteAddr = "10.0.0.5:4000"
+	reqSpoof.Header.Set("X-Forwarded-For", "127.0.0.1")
+	recSpoof := httptest.NewRecorder()
+	fullMW.ServeHTTP(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when XFF is spoofed to 127.0.0.1 through non-loopback proxy, got %d", recSpoof.Code)
+	}
+
+	// 5. Запрос с 127.0.0.1, но с proxy-заголовком X-Forwarded-For -> 401
+	reqProxiedLocal := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	reqProxiedLocal.RemoteAddr = "127.0.0.1:4000"
+	reqProxiedLocal.Header.Set("X-Forwarded-For", "127.0.0.1")
+	recProxiedLocal := httptest.NewRecorder()
+	fullMW.ServeHTTP(recProxiedLocal, reqProxiedLocal)
+	if recProxiedLocal.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when /metrics arrives with XFF even from loopback, got %d", recProxiedLocal.Code)
+	}
+}
+
+func TestTrustedRealIPAllTrustedChainPreservesPeer(t *testing.T) {
+	trusted := parseTrustedProxies([]string{"10.0.0.0/8", "127.0.0.1/32"})
+	var seenClientIP, seenPeerIP string
+	handler := trustedRealIPMiddleware(trusted)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenClientIP = clientIP(r)
+		seenPeerIP = peerIP(r)
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.0.0.5:1234"
+	req.Header.Set("X-Forwarded-For", "127.0.0.1, 10.0.0.8")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if seenClientIP != "10.0.0.5" || seenPeerIP != "10.0.0.5" {
+		t.Fatalf("expected all-trusted XFF chain not to overwrite peer addr; got client=%q peer=%q", seenClientIP, seenPeerIP)
+	}
 }

@@ -30,7 +30,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.8-1"
+var AppVersion = "1.1.8-2"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -1253,7 +1253,10 @@ func (s *Server) metricsAccessMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if ip := net.ParseIP(clientIP(r)); ip != nil && ip.IsLoopback() {
+		peer := net.ParseIP(peerIP(r))
+		cli := net.ParseIP(clientIP(r))
+		hasForwardHeaders := r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("X-Real-IP") != ""
+		if !hasForwardHeaders && peer != nil && peer.IsLoopback() && cli != nil && cli.IsLoopback() {
 			next.ServeHTTP(w, r)
 			return
 		}

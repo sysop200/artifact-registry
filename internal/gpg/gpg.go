@@ -58,13 +58,31 @@ func GenerateKey(name, email string) (*KeyPair, error) {
 }
 
 // ParsePrivateKey проверяет загруженный пользователем ASCII-armored приватный ключ OpenPGP (опционально с passphrase)
-// и возвращает разблокированный приватный ключ, публичный ключ и отпечаток.
+// и возвращает исходный приватный ключ (сохраняя защиту passphrase), публичный ключ и отпечаток.
 func ParsePrivateKey(armoredPrivate, passphrase string) (*KeyPair, error) {
 	armoredPrivate = strings.TrimSpace(armoredPrivate)
 	if armoredPrivate == "" {
 		return nil, fmt.Errorf("empty PGP private key")
 	}
 
+	key, err := loadPrivateSigningKey(armoredPrivate, passphrase)
+	if err != nil {
+		return nil, fmt.Errorf("parse private PGP key: %w", err)
+	}
+	defer key.ClearPrivateParams()
+
+	pubArmored, err := key.GetArmoredPublicKey()
+	if err != nil {
+		return nil, fmt.Errorf("extract public key: %w", err)
+	}
+	return &KeyPair{
+		PrivateArmored: armoredPrivate,
+		PublicArmored:  pubArmored,
+		Fingerprint:    strings.ToUpper(key.GetFingerprint()),
+	}, nil
+}
+
+func loadPrivateSigningKey(armoredPrivate, passphrase string) (*crypto.Key, error) {
 	var (
 		key *crypto.Key
 		err error
@@ -75,35 +93,27 @@ func ParsePrivateKey(armoredPrivate, passphrase string) (*KeyPair, error) {
 		key, err = crypto.NewKeyFromArmored(armoredPrivate)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("parse private PGP key: %w", err)
+		return nil, err
 	}
 	if !key.IsPrivate() {
+		key.ClearPrivateParams()
 		return nil, fmt.Errorf("provided PGP key is not a private key")
 	}
-	locked, _ := key.IsLocked()
-	if locked {
+	if locked, _ := key.IsLocked(); locked {
+		key.ClearPrivateParams()
 		return nil, fmt.Errorf("provided PGP private key is encrypted; passphrase required")
 	}
-	defer key.ClearPrivateParams()
-
-	privArmored, err := key.Armor()
-	if err != nil {
-		return nil, fmt.Errorf("armor unlocked private key: %w", err)
-	}
-	pubArmored, err := key.GetArmoredPublicKey()
-	if err != nil {
-		return nil, fmt.Errorf("extract public key: %w", err)
-	}
-	return &KeyPair{
-		PrivateArmored: privArmored,
-		PublicArmored:  pubArmored,
-		Fingerprint:    strings.ToUpper(key.GetFingerprint()),
-	}, nil
+	return key, nil
 }
 
 // SignDetachedArmored создаёт ASCII-armored отсоединённую подпись (Release.gpg, repomd.xml.asc).
 func SignDetachedArmored(armoredPrivate string, data []byte) ([]byte, error) {
-	key, err := crypto.NewKeyFromArmored(armoredPrivate)
+	return SignDetachedArmoredWithPassphrase(armoredPrivate, "", data)
+}
+
+// SignDetachedArmoredWithPassphrase создаёт отсоединённую подпись, разблокируя приватный ключ переданной парольной фразой на лету.
+func SignDetachedArmoredWithPassphrase(armoredPrivate, passphrase string, data []byte) ([]byte, error) {
+	key, err := loadPrivateSigningKey(armoredPrivate, passphrase)
 	if err != nil {
 		return nil, fmt.Errorf("load signing key: %w", err)
 	}
@@ -128,7 +138,12 @@ func SignDetachedArmored(armoredPrivate string, data []byte) ([]byte, error) {
 
 // SignCleartext создаёт cleartext-подписанное сообщение (APT InRelease).
 func SignCleartext(armoredPrivate string, data []byte) ([]byte, error) {
-	key, err := crypto.NewKeyFromArmored(armoredPrivate)
+	return SignCleartextWithPassphrase(armoredPrivate, "", data)
+}
+
+// SignCleartextWithPassphrase создаёт cleartext-подпись (InRelease), разблокируя ключ переданной парольной фразой на лету.
+func SignCleartextWithPassphrase(armoredPrivate, passphrase string, data []byte) ([]byte, error) {
+	key, err := loadPrivateSigningKey(armoredPrivate, passphrase)
 	if err != nil {
 		return nil, fmt.Errorf("load signing key: %w", err)
 	}

@@ -5,14 +5,19 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"artifact-registry/internal/config"
 	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/repository"
+	"artifact-registry/internal/security"
+
+	"github.com/golang-jwt/jwt/v5"
 )
 
 func TestFetchVerifiedUpstreamBlob(t *testing.T) {
@@ -71,5 +76,46 @@ func TestFetchVerifiedUpstreamBlob(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "digest mismatch") {
 		t.Fatalf("expected digest mismatch error, got %v", err)
+	}
+}
+
+func TestOCIAuthenticateRequestRejectsHS512(t *testing.T) {
+	box, err := security.LoadOrCreateMasterKey("", t.TempDir())
+	if err != nil {
+		t.Fatalf("LoadOrCreateMasterKey: %v", err)
+	}
+	sec := security.NewService(nil, config.SecurityConfig{}, t.TempDir(), box, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h := &Handler{
+		rt: &repository.PluginRuntime{
+			Sec: sec,
+		},
+	}
+
+	claims := ociTokenClaims{
+		Username: "attacker",
+		RegisteredClaims: jwt.RegisteredClaims{
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(5 * time.Minute)),
+		},
+	}
+	hs512Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS512, claims).SignedString(h.tokenSecret())
+	if err != nil {
+		t.Fatalf("sign hs512: %v", err)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/v2/", nil)
+	req.Header.Set("Authorization", "Bearer "+hs512Tok)
+	if _, err := h.authenticateRequest(context.Background(), req); err == nil {
+		t.Fatal("expected HS512 OCI JWT to be rejected when HS256 is pinned")
+	}
+
+	hs256Tok, err := jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(h.tokenSecret())
+	if err != nil {
+		t.Fatalf("sign hs256: %v", err)
+	}
+	req2 := httptest.NewRequest(http.MethodGet, "/v2/", nil)
+	req2.Header.Set("Authorization", "Bearer "+hs256Tok)
+	res, err := h.authenticateRequest(context.Background(), req2)
+	if err != nil || res == nil || res.Username != "attacker" {
+		t.Fatalf("expected valid HS256 OCI JWT to succeed, got res=%+v err=%v", res, err)
 	}
 }

@@ -231,8 +231,8 @@ func normalizeBaseConfig(repoType string, cfg *RepositoryConfig) error {
 			return fmt.Errorf("%w: для proxy-репозитория обязателен remote_url", ErrInvalidConfiguration)
 		}
 		u, err := url.Parse(strings.TrimSpace(cfg.Proxy.RemoteURL))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("%w: некорректный remote_url %q (ожидается http:// или https://)", ErrInvalidConfiguration, cfg.Proxy.RemoteURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return fmt.Errorf("%w: некорректный remote_url %q (ожидается http:// или https:// без учётных данных в URL)", ErrInvalidConfiguration, cfg.Proxy.RemoteURL)
 		}
 		cfg.Proxy.RemoteURL = strings.TrimRight(strings.TrimSpace(cfg.Proxy.RemoteURL), "/")
 		if cfg.Proxy.ContentMaxAgeMinutes == 0 {
@@ -250,8 +250,8 @@ func normalizeBaseConfig(repoType string, cfg *RepositoryConfig) error {
 			return fmt.Errorf("%w: для mirroring-репозитория обязателен remote_url", ErrInvalidConfiguration)
 		}
 		u, err := url.Parse(strings.TrimSpace(cfg.Mirroring.RemoteURL))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			return fmt.Errorf("%w: некорректный remote_url %q (ожидается http:// или https://)", ErrInvalidConfiguration, cfg.Mirroring.RemoteURL)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
+			return fmt.Errorf("%w: некорректный remote_url %q (ожидается http:// или https:// без учётных данных в URL)", ErrInvalidConfiguration, cfg.Mirroring.RemoteURL)
 		}
 		cfg.Mirroring.RemoteURL = strings.TrimRight(strings.TrimSpace(cfg.Mirroring.RemoteURL), "/")
 		if cfg.Mirroring.SigningMode == "" {
@@ -447,7 +447,7 @@ func (m *Manager) provisionGPGKey(ctx context.Context, repoName, format, repoTyp
 		if err != nil {
 			return fmt.Errorf("configure APT GPG key: %w", err)
 		}
-		secID, err := m.sec.StoreSecret(ctx, "apt-gpg:"+repoName, []byte(kp.PrivateArmored))
+		secID, err := m.sec.StoreSecret(ctx, "apt-gpg:"+repoName, encodeGPGSecret(kp.PrivateArmored, passphrase))
 		if err != nil {
 			return fmt.Errorf("store APT GPG key: %w", err)
 		}
@@ -478,7 +478,7 @@ func (m *Manager) provisionGPGKey(ctx context.Context, repoName, format, repoTyp
 		if err != nil {
 			return fmt.Errorf("configure RPM GPG key: %w", err)
 		}
-		secID, err := m.sec.StoreSecret(ctx, "rpm-gpg:"+repoName, []byte(kp.PrivateArmored))
+		secID, err := m.sec.StoreSecret(ctx, "rpm-gpg:"+repoName, encodeGPGSecret(kp.PrivateArmored, passphrase))
 		if err != nil {
 			return fmt.Errorf("store RPM GPG key: %w", err)
 		}
@@ -777,8 +777,24 @@ func (m *Manager) InvalidateCache(ctx context.Context, name string) (*Repository
 	return m.Get(name)
 }
 
-// GetGPGPrivateKey возвращает расшифрованный ASCII-armored приватный GPG-ключ репозитория.
-func (m *Manager) GetGPGPrivateKey(ctx context.Context, repo *Repository) (string, error) {
+type gpgSecretEnvelope struct {
+	PrivateKey string `json:"private_key"`
+	Passphrase string `json:"passphrase,omitempty"`
+}
+
+func encodeGPGSecret(privArmored, passphrase string) []byte {
+	if passphrase == "" {
+		return []byte(privArmored)
+	}
+	raw, _ := json.Marshal(gpgSecretEnvelope{
+		PrivateKey: privArmored,
+		Passphrase: passphrase,
+	})
+	return raw
+}
+
+// GetGPGSigningKey возвращает расшифрованный приватный GPG-ключ и опциональный passphrase для подписи на лету.
+func (m *Manager) GetGPGSigningKey(ctx context.Context, repo *Repository) (string, string, error) {
 	var secIDStr string
 	switch repo.Format {
 	case "apt":
@@ -791,17 +807,30 @@ func (m *Manager) GetGPGPrivateKey(ctx context.Context, repo *Repository) (strin
 		}
 	}
 	if secIDStr == "" {
-		return "", ErrGPGKeyNotConfigured
+		return "", "", ErrGPGKeyNotConfigured
 	}
 	sid, err := uuid.Parse(secIDStr)
 	if err != nil {
-		return "", ErrGPGKeyNotConfigured
+		return "", "", ErrGPGKeyNotConfigured
 	}
 	plain, err := m.sec.GetSecret(ctx, sid)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return string(plain), nil
+	trimmed := strings.TrimSpace(string(plain))
+	if strings.HasPrefix(trimmed, "{") {
+		var env gpgSecretEnvelope
+		if err := json.Unmarshal([]byte(trimmed), &env); err == nil && env.PrivateKey != "" {
+			return env.PrivateKey, env.Passphrase, nil
+		}
+	}
+	return string(plain), "", nil
+}
+
+// GetGPGPrivateKey возвращает расшифрованный ASCII-armored приватный GPG-ключ репозитория.
+func (m *Manager) GetGPGPrivateKey(ctx context.Context, repo *Repository) (string, error) {
+	priv, _, err := m.GetGPGSigningKey(ctx, repo)
+	return priv, err
 }
 
 // GetGPGPublicKey возвращает публичный ASCII-armored GPG-ключ репозитория.

@@ -87,6 +87,9 @@ func (a *AuthProtector) CheckLoginAllowed(ip, username string) error {
 
 	c := a.loginReqs[ip]
 	if c == nil {
+		if len(a.loginReqs) >= maxTrackerEntries {
+			evictWindowTrackerLocked(a.loginReqs, now, loginWindow)
+		}
 		c = &windowCounter{}
 		a.loginReqs[ip] = c
 	}
@@ -166,7 +169,7 @@ func addWindowEvent(m map[string]*windowCounter, key string, now time.Time, wind
 	c := m[key]
 	if c == nil {
 		if len(m) >= maxTrackerEntries {
-			return
+			evictWindowTrackerLocked(m, now, window)
 		}
 		c = &windowCounter{}
 		m[key] = c
@@ -174,6 +177,26 @@ func addWindowEvent(m map[string]*windowCounter, key string, now time.Time, wind
 	pruneWindow(c, now, window)
 	c.timestamps = append(c.timestamps, now)
 	c.lastSeen = now
+}
+
+func evictWindowTrackerLocked(m map[string]*windowCounter, now time.Time, window time.Duration) {
+	sweepMap(m, now, window)
+	if len(m) < maxTrackerEntries {
+		return
+	}
+	var oldestKey string
+	var oldestTime time.Time
+	first := true
+	for k, c := range m {
+		if first || c.lastSeen.Before(oldestTime) {
+			oldestKey = k
+			oldestTime = c.lastSeen
+			first = false
+		}
+	}
+	if !first {
+		delete(m, oldestKey)
+	}
 }
 
 func (a *AuthProtector) maybeSweepLocked(now time.Time) {

@@ -469,8 +469,8 @@ func (p *Plugin) buildRepodataDir(ctx context.Context, repo *repository.Reposito
 	}
 
 	if repo.Config.RPM != nil && repo.Config.RPM.GPGSign {
-		if privKey, err := rt.Manager.GetGPGPrivateKey(ctx, repo); err == nil && privKey != "" {
-			sig, err := gpg.SignDetachedArmored(privKey, repomdBytes)
+		if privKey, passphrase, err := rt.Manager.GetGPGSigningKey(ctx, repo); err == nil && privKey != "" {
+			sig, err := gpg.SignDetachedArmoredWithPassphrase(privKey, passphrase, repomdBytes)
 			if err != nil {
 				return fmt.Errorf("sign repomd.xml.asc: %w", err)
 			}

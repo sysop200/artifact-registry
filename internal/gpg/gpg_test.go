@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"strings"
 	"testing"
+
+	"github.com/ProtonMail/gopenpgp/v3/crypto"
 )
 
 func TestGPGKeygenAndSignVerify(t *testing.T) {
@@ -54,5 +56,51 @@ func TestGPGKeygenAndSignVerify(t *testing.T) {
 	}
 	if !strings.Contains(string(verified), "Suite: stable") {
 		t.Fatalf("unexpected cleartext body: %q", string(verified))
+	}
+}
+
+func TestGPGPassphrasePreservedAndSignWithPassphrase(t *testing.T) {
+	pass := "gpg-passphrase-2026"
+	pgp := pgpHandle()
+	rawKey, err := pgp.KeyGeneration().AddUserId("Enc Key", "enc@localhost").New().GenerateKey()
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	lockedKey, err := pgp.LockKey(rawKey, []byte(pass))
+	if err != nil {
+		t.Fatalf("lock key: %v", err)
+	}
+	encArmored, err := lockedKey.Armor()
+	if err != nil {
+		t.Fatalf("armor locked key: %v", err)
+	}
+	lockedKey.ClearPrivateParams()
+	rawKey.ClearPrivateParams()
+
+	// Без passphrase зашифрованный ключ не принимается
+	if _, err := ParsePrivateKey(encArmored, ""); err == nil {
+		t.Fatal("expected ParsePrivateKey to fail on encrypted key without passphrase")
+	}
+
+	// С правильной passphrase ключ принимается и остаётся зашифрованным
+	kp, err := ParsePrivateKey(encArmored, pass)
+	if err != nil {
+		t.Fatalf("ParsePrivateKey with passphrase: %v", err)
+	}
+	parsedStored, err := crypto.NewKeyFromArmored(kp.PrivateArmored)
+	if err != nil {
+		t.Fatalf("NewKeyFromArmored: %v", err)
+	}
+	if isLocked, _ := parsedStored.IsLocked(); !isLocked {
+		t.Fatal("expected ParsePrivateKey to keep private key encrypted rather than stripping passphrase")
+	}
+
+	payload := []byte("Origin: Test\nCodename: test\n")
+	sig, err := SignDetachedArmoredWithPassphrase(kp.PrivateArmored, pass, payload)
+	if err != nil {
+		t.Fatalf("SignDetachedArmoredWithPassphrase: %v", err)
+	}
+	if err := VerifyDetachedArmored(kp.PublicArmored, payload, sig); err != nil {
+		t.Fatalf("VerifyDetachedArmored: %v", err)
 	}
 }

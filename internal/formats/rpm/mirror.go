@@ -5,6 +5,10 @@ import (
 	"compress/bzip2"
 	"compress/gzip"
 	"context"
+	"crypto/sha1" //nolint:gosec // требуется для обратной совместимости со старыми RPM-репозиториями (repomd.xml checksum type=sha/sha1)
+	"crypto/sha256"
+	"crypto/sha512"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
@@ -106,10 +110,14 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 		return nil, fmt.Errorf("parse repomd.xml: %w", err)
 	}
 
-	var primaryHref string
+	var (
+		primaryHref  string
+		primaryEntry repomdDataXML
+	)
 	for _, entry := range md.Data {
 		if entry.Type == "primary" && entry.Location.Href != "" {
 			primaryHref = strings.TrimLeft(entry.Location.Href, "/")
+			primaryEntry = entry
 			break
 		}
 	}
@@ -120,6 +128,9 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 	primaryRaw, primaryCT, err := fetcher.FetchBytes(ctx, baseURL+"/"+primaryHref)
 	if err != nil {
 		return nil, fmt.Errorf("fetch %s: %w", primaryHref, err)
+	}
+	if verr := verifyRepomdChecksum(primaryEntry, primaryRaw, cfg.VerifyUpstreamGPG); verr != nil {
+		return nil, verr
 	}
 
 	reader, cleanup, err := openCompressedReader(primaryHref, primaryRaw)
@@ -161,6 +172,9 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 				if ferr != nil {
 					return nil, fmt.Errorf("fetch upstream metadata %s: %w", href, ferr)
 				}
+				if verr := verifyRepomdChecksum(entry, fetched, cfg.VerifyUpstreamGPG); verr != nil {
+					return nil, verr
+				}
 				data = fetched
 				ct = fct
 			}
@@ -193,6 +207,35 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 	}
 
 	return res, nil
+}
+
+func verifyRepomdChecksum(entry repomdDataXML, data []byte, requireChecksum bool) error {
+	expected := strings.ToLower(strings.TrimSpace(entry.Checksum.Value))
+	csType := strings.ToLower(strings.TrimSpace(entry.Checksum.Type))
+	if expected == "" {
+		if requireChecksum {
+			return fmt.Errorf("%w: в repomd.xml отсутствует контрольная сумма для %s", mirror.ErrChecksumMismatch, entry.Location.Href)
+		}
+		return nil
+	}
+	var got string
+	switch csType {
+	case "sha256", "":
+		sum := sha256.Sum256(data)
+		got = hex.EncodeToString(sum[:])
+	case "sha512":
+		sum := sha512.Sum512(data)
+		got = hex.EncodeToString(sum[:])
+	case "sha", "sha1":
+		sum := sha1.Sum(data) //nolint:gosec // поддержка legacy repomd.xml
+		got = hex.EncodeToString(sum[:])
+	default:
+		return fmt.Errorf("%w: неподдерживаемый тип контрольной суммы %q для %s", mirror.ErrChecksumMismatch, csType, entry.Location.Href)
+	}
+	if !strings.EqualFold(got, expected) {
+		return fmt.Errorf("%w: контрольная сумма %s (%s) не совпадает (ожидалось %s, получено %s)", mirror.ErrChecksumMismatch, entry.Location.Href, csType, expected, got)
+	}
+	return nil
 }
 
 func openCompressedReader(filename string, raw []byte) (io.Reader, func(), error) {

@@ -515,9 +515,9 @@ func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, 
 	}
 
 	// GPG-подпись Release.gpg и InRelease
-	privKey, err := rt.Manager.GetGPGPrivateKey(ctx, repo)
+	privKey, passphrase, err := rt.Manager.GetGPGSigningKey(ctx, repo)
 	if err == nil && privKey != "" {
-		sig, err := gpg.SignDetachedArmored(privKey, releaseBytes)
+		sig, err := gpg.SignDetachedArmoredWithPassphrase(privKey, passphrase, releaseBytes)
 		if err != nil {
 			return fmt.Errorf("sign Release.gpg: %w", err)
 		}
@@ -533,7 +533,7 @@ func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, 
 			return err
 		}
 
-		inRelease, err := gpg.SignCleartext(privKey, releaseBytes)
+		inRelease, err := gpg.SignCleartextWithPassphrase(privKey, passphrase, releaseBytes)
 		if err != nil {
 			return fmt.Errorf("sign InRelease: %w", err)
 		}

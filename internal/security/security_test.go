@@ -107,3 +107,33 @@ func TestFilterAnonymousReadOnlyPermissions(t *testing.T) {
 		t.Fatalf("anonymous should not have read access to ungranted repo")
 	}
 }
+
+func TestFilterPermissionsByScopes(t *testing.T) {
+	adminPerms := []string{"ar:*"}
+
+	readPerms := security.FilterPermissionsByScopes(adminPerms, []string{"read"})
+	if !security.HasPermission(readPerms, "ar:repository-view:rpm:redos:read") {
+		t.Fatalf("expected read scope to allow repository read, got %v", readPerms)
+	}
+	if !security.HasPermission(readPerms, "ar:search:read") {
+		t.Fatalf("expected read scope to allow search, got %v", readPerms)
+	}
+	if security.HasPermission(readPerms, "ar:repository-view:rpm:redos:add") ||
+		security.HasPermission(readPerms, "ar:users:create") {
+		t.Fatalf("read scope must not grant write or admin permissions: %v", readPerms)
+	}
+
+	userPerms := []string{"ar:repository-view:rpm:*:read,add"}
+	narrow := security.FilterPermissionsByScopes(userPerms, []string{"ar:repository-view:*:my-repo:read"})
+	if !security.HasPermission(narrow, "ar:repository-view:rpm:my-repo:read") {
+		t.Fatalf("expected intersection to allow rpm/my-repo read, got %v", narrow)
+	}
+	if security.HasPermission(narrow, "ar:repository-view:rpm:my-repo:add") ||
+		security.HasPermission(narrow, "ar:repository-view:apt:my-repo:read") {
+		t.Fatalf("intersection must stay within both user perms and PAT scope: %v", narrow)
+	}
+
+	if none := security.FilterPermissionsByScopes(adminPerms, []string{"unknown-scope"}); len(none) != 0 {
+		t.Fatalf("expected unknown scope to grant no permissions, got %v", none)
+	}
+}

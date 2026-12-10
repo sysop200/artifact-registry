@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"artifact-registry/internal/formats/oci"
@@ -91,11 +92,13 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 		}
 		all := s.repoRT.Manager.List()
 		visible := make([]repository.Repository, 0, len(all))
-		for _, repo := range all {
-			if p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:browse", repo.Format, repo.Name)) ||
-				p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name)) ||
-				p.HasPermission(fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name)) {
-				visible = append(visible, repo)
+		for i := range all {
+			repo := all[i]
+			isAdmin := p.HasPermission(fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name))
+			if isAdmin ||
+				p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:browse", repo.Format, repo.Name)) ||
+				p.HasPermission(fmt.Sprintf("ar:repository-view:%s:%s:read", repo.Format, repo.Name)) {
+				visible = append(visible, sanitizeRepository(&repo, isAdmin))
 			}
 		}
 		return &struct{ Body []repository.Repository }{Body: visible}, nil
@@ -133,23 +136,7 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 		if plug, ok := s.repoRT.Manager.Registry().Get(repo.Format); ok {
 			snippets = repository.BuildSnippetsForRepo(ctx, plug, s.cfg.Server.BaseURL, repo, nil, s.repoRT)
 		}
-		repoCopy := *repo
-		if !isAdmin && repoCopy.Config.Proxy != nil {
-			proxyCopy := *repoCopy.Config.Proxy
-			proxyCopy.AuthType = ""
-			proxyCopy.Username = ""
-			proxyCopy.PasswordSecretID = ""
-			proxyCopy.HasPassword = false
-			repoCopy.Config.Proxy = &proxyCopy
-		}
-		if !isAdmin && repoCopy.Config.Mirroring != nil {
-			mirrorCopy := *repoCopy.Config.Mirroring
-			mirrorCopy.AuthType = ""
-			mirrorCopy.Username = ""
-			mirrorCopy.PasswordSecretID = ""
-			mirrorCopy.HasPassword = false
-			repoCopy.Config.Mirroring = &mirrorCopy
-		}
+		repoCopy := sanitizeRepository(repo, isAdmin)
 		return &struct{ Body repoDetailResponse }{
 			Body: repoDetailResponse{Repository: &repoCopy, Snippets: snippets},
 		}, nil
@@ -837,4 +824,50 @@ func (s *Server) handleSearchAssetsDownload(w http.ResponseWriter, r *http.Reque
 	}
 	target := fmt.Sprintf("/repository/%s/%s", res.Items[0].RepositoryName, res.Items[0].Path)
 	http.Redirect(w, r, target, http.StatusFound)
+}
+
+func sanitizeRepository(repo *repository.Repository, isAdmin bool) repository.Repository {
+	out := *repo
+	if out.Config.Proxy != nil {
+		proxyCopy := *out.Config.Proxy
+		proxyCopy.RemoteURL = stripURLUserinfo(proxyCopy.RemoteURL)
+		if !isAdmin {
+			proxyCopy.AuthType = ""
+			proxyCopy.Username = ""
+			proxyCopy.PasswordSecretID = ""
+			proxyCopy.HasPassword = false
+		}
+		out.Config.Proxy = &proxyCopy
+	}
+	if out.Config.Mirroring != nil {
+		mirrorCopy := *out.Config.Mirroring
+		mirrorCopy.RemoteURL = stripURLUserinfo(mirrorCopy.RemoteURL)
+		if !isAdmin {
+			mirrorCopy.AuthType = ""
+			mirrorCopy.Username = ""
+			mirrorCopy.PasswordSecretID = ""
+			mirrorCopy.HasPassword = false
+		}
+		out.Config.Mirroring = &mirrorCopy
+	}
+	if !isAdmin && out.Config.APT != nil {
+		aptCopy := *out.Config.APT
+		aptCopy.GPGKeySecretID = ""
+		out.Config.APT = &aptCopy
+	}
+	if !isAdmin && out.Config.RPM != nil {
+		rpmCopy := *out.Config.RPM
+		rpmCopy.GPGKeySecretID = ""
+		out.Config.RPM = &rpmCopy
+	}
+	return out
+}
+
+func stripURLUserinfo(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User == nil {
+		return raw
+	}
+	u.User = nil
+	return u.String()
 }

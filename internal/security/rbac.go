@@ -202,6 +202,134 @@ func FilterAnonymousReadOnlyPermissions(permissions []string) []string {
 	return out
 }
 
+// FilterPermissionsByScopes ограничивает разрешения пользователя областями действия PAT-токена (scopes).
+// Поддерживает wildcard ("*", "ar:*"), алиасы "read"/"write" и явные паттерны формата "ar:...".
+func FilterPermissionsByScopes(userPerms, scopes []string) []string {
+	if len(scopes) == 0 {
+		return userPerms
+	}
+	var scopePatterns []string
+	for _, raw := range scopes {
+		sc := strings.TrimSpace(raw)
+		if sc == "" {
+			continue
+		}
+		switch strings.ToLower(sc) {
+		case "*", "ar:*":
+			return userPerms
+		case "read":
+			scopePatterns = append(scopePatterns,
+				"ar:repository-view:*:*:browse",
+				"ar:repository-view:*:*:read",
+				"ar:repository-content-selector:*:*:*:browse",
+				"ar:repository-content-selector:*:*:*:read",
+				"ar:search:read",
+			)
+		case "write":
+			scopePatterns = append(scopePatterns,
+				"ar:repository-view:*:*:browse",
+				"ar:repository-view:*:*:read",
+				"ar:repository-view:*:*:add",
+				"ar:repository-view:*:*:edit",
+				"ar:repository-content-selector:*:*:*:browse",
+				"ar:repository-content-selector:*:*:*:read",
+				"ar:repository-content-selector:*:*:*:add",
+				"ar:repository-content-selector:*:*:*:edit",
+				"ar:search:read",
+			)
+		default:
+			if strings.HasPrefix(sc, "ar:") {
+				scopePatterns = append(scopePatterns, sc)
+			}
+		}
+	}
+	if len(scopePatterns) == 0 {
+		return nil
+	}
+
+	seen := make(map[string]struct{}, len(userPerms))
+	var out []string
+	add := func(p string) {
+		if p == "" {
+			return
+		}
+		if _, ok := seen[p]; ok {
+			return
+		}
+		seen[p] = struct{}{}
+		out = append(out, p)
+	}
+
+	for _, up := range userPerms {
+		for _, sp := range scopePatterns {
+			if MatchPermission(up, sp) {
+				add(sp)
+				continue
+			}
+			if MatchPermission(sp, up) {
+				add(up)
+				continue
+			}
+			if inter := intersectPermissionPatterns(up, sp); inter != "" {
+				add(inter)
+			}
+		}
+	}
+	return out
+}
+
+func intersectPermissionPatterns(a, b string) string {
+	ap := strings.Split(a, ":")
+	bp := strings.Split(b, ":")
+	if len(ap) != len(bp) {
+		return ""
+	}
+	res := make([]string, len(ap))
+	for i := range ap {
+		seg := intersectSegment(ap[i], bp[i])
+		if seg == "" {
+			return ""
+		}
+		res[i] = seg
+	}
+	return strings.Join(res, ":")
+}
+
+func intersectSegment(a, b string) string {
+	if a == "*" {
+		return b
+	}
+	if b == "*" {
+		return a
+	}
+	if a == b {
+		return a
+	}
+	as := strings.Split(a, ",")
+	bs := strings.Split(b, ",")
+	bSet := make(map[string]bool, len(bs))
+	for _, item := range bs {
+		item = strings.TrimSpace(item)
+		if item != "" {
+			bSet[item] = true
+		}
+	}
+	var out []string
+	for _, item := range as {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if bSet["*"] || bSet[item] {
+			out = append(out, item)
+		}
+	}
+	if len(out) == 0 {
+		return ""
+	}
+	return strings.Join(out, ",")
+}
+
 // DetectRoleCycle проверяет, создаст ли добавление childNames в роль roleName цикл в графе ролей.
 func DetectRoleCycle(roleName string, newChildren []string, graph map[string][]string) error {
 	visited := make(map[string]bool)

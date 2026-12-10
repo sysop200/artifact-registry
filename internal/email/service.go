@@ -98,7 +98,11 @@ func (s *Service) Send(ctx context.Context, to, subject, body string) error {
 	if err != nil {
 		return err
 	}
-	if strings.TrimSpace(st.Host) == "" {
+	return s.sendWithSettings(ctx, st, to, subject, body)
+}
+
+func (s *Service) sendWithSettings(ctx context.Context, st *Settings, to, subject, body string) error {
+	if st == nil || strings.TrimSpace(st.Host) == "" {
 		return fmt.Errorf("SMTP-сервер не настроен")
 	}
 	addr := fmt.Sprintf("%s:%d", st.Host, st.Port)
@@ -142,11 +146,14 @@ func (s *Service) Send(ctx context.Context, to, subject, body string) error {
 			return err
 		}
 		if strings.EqualFold(st.TLSMode, "starttls") {
-			if ok, _ := client.Extension("STARTTLS"); ok {
-				if err := client.StartTLS(tlsCfg); err != nil {
-					_ = client.Close()
-					return fmt.Errorf("SMTP STARTTLS: %w", err)
-				}
+			ok, _ := client.Extension("STARTTLS")
+			if !ok {
+				_ = client.Close()
+				return fmt.Errorf("SMTP-сервер не поддерживает STARTTLS при выбранном режиме tls_mode=starttls")
+			}
+			if err := client.StartTLS(tlsCfg); err != nil {
+				_ = client.Close()
+				return fmt.Errorf("SMTP STARTTLS: %w", err)
 			}
 		}
 	}
@@ -163,9 +170,13 @@ func (s *Service) Send(ctx context.Context, to, subject, body string) error {
 		}
 	}
 
-	from := st.FromAddress
+	from := strings.TrimSpace(st.FromAddress)
 	if from == "" {
 		from = "artifact-registry@localhost"
+	}
+	to = strings.TrimSpace(to)
+	if hasControlChars(from) || hasControlChars(to) {
+		return fmt.Errorf("некорректный адрес отправителя или получателя (обнаружены недопустимые управляющие символы)")
 	}
 	if err := client.Mail(from); err != nil {
 		return err
@@ -177,9 +188,11 @@ func (s *Service) Send(ctx context.Context, to, subject, body string) error {
 	if err != nil {
 		return err
 	}
-	fullSubj := subject
-	if st.SubjectPrefix != "" {
-		fullSubj = st.SubjectPrefix + " " + subject
+	cleanSubj := sanitizeHeaderValue(subject)
+	cleanPrefix := sanitizeHeaderValue(st.SubjectPrefix)
+	fullSubj := cleanSubj
+	if cleanPrefix != "" {
+		fullSubj = cleanPrefix + " " + cleanSubj
 	}
 	msg := fmt.Sprintf("From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n%s\r\n",
 		from, to, fullSubj, body)
@@ -190,4 +203,13 @@ func (s *Service) Send(ctx context.Context, to, subject, body string) error {
 		return err
 	}
 	return client.Quit()
+}
+
+func hasControlChars(s string) bool {
+	return strings.ContainsAny(s, "\r\n\x00")
+}
+
+func sanitizeHeaderValue(s string) string {
+	r := strings.NewReplacer("\r", " ", "\n", " ", "\x00", "")
+	return strings.TrimSpace(r.Replace(s))
 }

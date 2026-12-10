@@ -177,21 +177,38 @@ func (h *Handler) authenticateBasicOrPAT(ctx context.Context, r *http.Request) (
 			return nil, security.ErrInvalidCredentials
 		}
 		ip := security.ClientIPFromContext(ctx)
-		if !strings.HasPrefix(pass, "ar_pat_") {
-			if rlErr := h.rt.Sec.CheckLoginRateLimit(ip, user); rlErr != nil {
+		if strings.HasPrefix(pass, "ar_pat_") {
+			patKey := "pat:" + user
+			if rlErr := h.rt.Sec.CheckFailureLockout(ip, patKey); rlErr != nil {
 				return nil, rlErr
 			}
+			p, patErr := h.rt.Sec.AuthenticatePAT(ctx, pass)
+			h.rt.Sec.RecordAuthResult(ip, patKey, patErr == nil)
+			if patErr != nil {
+				h.rt.Sec.RecordAudit(ctx, user, ip, "security", "auth.pat.failed", "oci_basic", "failure", map[string]any{"reason": patErr.Error()})
+			}
+			return p, patErr
+		}
+		if rlErr := h.rt.Sec.CheckLoginRateLimit(ip, user); rlErr != nil {
+			return nil, rlErr
 		}
 		p, err := h.rt.Sec.Authenticate(ctx, user, pass)
-		if !strings.HasPrefix(pass, "ar_pat_") {
-			h.rt.Sec.RecordAuthResult(ip, user, err == nil)
-		}
+		h.rt.Sec.RecordAuthResult(ip, user, err == nil)
 		return p, err
 	}
 	if strings.HasPrefix(auth, "Bearer ") {
 		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 		if strings.HasPrefix(tok, "ar_pat_") {
-			return h.rt.Sec.AuthenticatePAT(ctx, tok)
+			ip := security.ClientIPFromContext(ctx)
+			if rlErr := h.rt.Sec.CheckFailureLockout(ip, "pat:bearer"); rlErr != nil {
+				return nil, rlErr
+			}
+			p, err := h.rt.Sec.AuthenticatePAT(ctx, tok)
+			h.rt.Sec.RecordAuthResult(ip, "pat:bearer", err == nil)
+			if err != nil {
+				h.rt.Sec.RecordAudit(ctx, "", ip, "security", "auth.pat.failed", "oci_bearer", "failure", map[string]any{"reason": err.Error()})
+			}
+			return p, err
 		}
 	}
 	return nil, nil
@@ -210,20 +227,26 @@ func (h *Handler) authenticateRequest(ctx context.Context, r *http.Request) (*oc
 	if strings.HasPrefix(auth, "Bearer ") {
 		tok := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
 		if strings.HasPrefix(tok, "ar_pat_") {
+			ip := security.ClientIPFromContext(ctx)
+			if rlErr := h.rt.Sec.CheckFailureLockout(ip, "pat:bearer"); rlErr != nil {
+				return nil, rlErr
+			}
 			p, err := h.rt.Sec.AuthenticatePAT(ctx, tok)
+			h.rt.Sec.RecordAuthResult(ip, "pat:bearer", err == nil)
 			if err != nil {
+				h.rt.Sec.RecordAudit(ctx, "", ip, "security", "auth.pat.failed", "oci_bearer", "failure", map[string]any{"reason": err.Error()})
 				return nil, err
 			}
 			return &ociAuthResult{Username: p.Username, Principal: p}, nil
 		}
-		// Проверяем наш OCI Bearer JWT
+		// Проверяем наш OCI Bearer JWT (строгий пиннинг HS256)
 		var claims ociTokenClaims
 		parsed, err := jwt.ParseWithClaims(tok, &claims, func(t *jwt.Token) (any, error) {
-			if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+			if t.Method != jwt.SigningMethodHS256 {
 				return nil, fmt.Errorf("unexpected alg")
 			}
 			return h.tokenSecret(), nil
-		})
+		}, jwt.WithValidMethods([]string{"HS256"}))
 		if err != nil || !parsed.Valid {
 			return nil, security.ErrTokenRevoked
 		}

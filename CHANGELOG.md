@@ -21,6 +21,24 @@
 
 ---
 
+## [1.1.8-2] — 2026-12-10
+
+### Безопасность (Аудит — Этап 1: Целостность цепочки доверия и периметр)
+- **Сверка контрольных сумм индексов зеркал (`internal/formats/apt/mirror.go`, `rpm/mirror.go`, `FMT-03`):** скачиваемые `Packages*` и метаданные `repodata/*` (`primary.xml*` и др.) обязательно проверяются по SHA-256/хешу из подписанных `InRelease`/`Release` и `repomd.xml` до парсинга (`TestMirrorDiscoverIndexChecksumMismatch`, `TestMirrorDiscoverRepomdChecksumMismatch`).
+- **Защита `X-Forwarded-For` и `/metrics` (`internal/api/middleware.go`, `server.go`, `ARCH-02`):** при цепочке XFF, полностью состоящей из доверенных прокси, `RemoteAddr` не переписывается; доступ к `/metrics` по loopback разрешён только при фактическом loopback peer-IP и отсутствии proxy-заголовков (`TestTrustedRealIPAllTrustedChainPreservesPeer`).
+- **PAT scopes, PAT-via-Basic и пиннинг HS256 (`internal/security/rbac.go`, `service.go`, `middleware.go`, `oci/token.go`, `CORE-06`, `BUG-02`, `FMT-15`, `CORE-24`):**
+  - Внедрена фильтрация прав токена по `scopes` (`FilterPermissionsByScopes`: `"*"`, `"read"`, `"write"`, паттерны `ar:...`).
+  - Basic-аутентификация с паролем `ar_pat_*` направляется в `AuthenticatePAT` с rate-limit/lockout и аудитом ошибок `auth.pat.failed`.
+  - В `VerifySessionJWT` и `oci/token.go` зафиксирован строгий метод подписи `HS256` (`TestOCIAuthenticateRequestRejectsHS512`).
+- **Конфигурация, почта, rate-limiter и GPG (`internal/api/repositories.go`, `repository/manager.go`, `email/service.go`, `security/ratelimit.go`, `config/config.go`, `gpg/gpg.go`, `apt.go`, `rpm.go`, `CORE-05`, `CORE-07`, `CORE-09`, `CORE-12`, `ARCH-11`, `FMT-16`):**
+  - Единая санитизация `sanitizeRepository` для `list`/`get`, запрет `user:pass@` в `RemoteURL`.
+  - Отклонение `CR`/`LF`/`NUL` в адресах email, санитизация заголовков и ошибка при отсутствии `STARTTLS` в режиме `tls_mode=starttls`.
+  - Вытеснение просроченных и старейших записей в `AuthProtector` при достижении `maxTrackerEntries`.
+  - Валидация минимальной длины (`>= 32`) явно заданного `security.jwt_secret`.
+  - Сохранение зашифрованного приватного GPG-ключа с passphrase в `SecretBox` и разблокировкой на лету (`SignDetachedArmoredWithPassphrase`, `SignCleartextWithPassphrase`).
+
+---
+
 ## [1.1.8-1] — 2026-12-10
 
 ### Исправлено (Аудит — Этап 0: Quick Wins)

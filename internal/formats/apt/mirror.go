@@ -6,6 +6,8 @@ import (
 	"compress/bzip2"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -149,13 +151,19 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 				chosenCT   string
 			)
 			for _, cand := range candidates {
+				var expectedSHA string
 				if len(rel.Files) > 0 {
-					if _, listed := rel.Files[cand]; !listed {
+					var listed bool
+					expectedSHA, listed = rel.Files[cand]
+					if !listed {
 						continue
 					}
 				}
 				raw, ct, err := fetcher.FetchBytes(ctx, baseURL+"/"+distPrefix+"/"+cand)
 				if err == nil {
+					if verr := verifyAPTFileSHA256(cand, raw, expectedSHA, cfg.VerifyUpstreamGPG); verr != nil {
+						return nil, verr
+					}
 					chosenPath = cand
 					chosenRaw = raw
 					chosenCT = ct
@@ -206,12 +214,18 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 					if cand == chosenPath {
 						continue
 					}
+					var expectedSHA string
 					if len(rel.Files) > 0 {
-						if _, listed := rel.Files[cand]; !listed {
+						var listed bool
+						expectedSHA, listed = rel.Files[cand]
+						if !listed {
 							continue
 						}
 					}
 					if raw, ct, err := fetcher.FetchBytes(ctx, baseURL+"/"+distPrefix+"/"+cand); err == nil {
+						if verr := verifyAPTFileSHA256(cand, raw, expectedSHA, cfg.VerifyUpstreamGPG); verr != nil {
+							return nil, verr
+						}
 						addMeta(cand, raw, ct)
 					}
 				}
@@ -253,6 +267,22 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 		TotalRawPackages: len(rawPackages),
 		FilteredOut:      filteredOut,
 	}, nil
+}
+
+func verifyAPTFileSHA256(relPath string, raw []byte, expectedHex string, requireChecksum bool) error {
+	expectedHex = strings.ToLower(strings.TrimSpace(expectedHex))
+	if expectedHex == "" {
+		if requireChecksum {
+			return fmt.Errorf("%w: в Release отсутствует SHA-256 контрольная сумма для %s", mirror.ErrChecksumMismatch, relPath)
+		}
+		return nil
+	}
+	sum := sha256.Sum256(raw)
+	got := hex.EncodeToString(sum[:])
+	if !strings.EqualFold(got, expectedHex) {
+		return fmt.Errorf("%w: контрольная сумма %s не совпадает (ожидалось sha256=%s, получено %s)", mirror.ErrChecksumMismatch, relPath, expectedHex, got)
+	}
+	return nil
 }
 
 func stripClearsignEnvelope(raw string) string {

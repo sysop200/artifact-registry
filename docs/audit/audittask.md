@@ -26,13 +26,13 @@
 
 ---
 
-## Этап 1 — Безопасность и целостность цепочки доверия (`1.1.8-2`)
+## Этап 1 — Безопасность и целостность цепочки доверия (`1.1.8-2`) ✅
 
-- [ ] **T1.1 (`FMT-03`):** Сверка SHA-256 загружаемых индексов `Packages` / `primary.xml` с подписанным `rel.Files` / `repomd.xml`.
-- [ ] **T1.2 (`ARCH-02`):** При полном совпадении XFF с `trusted_proxies` не переписывать `RemoteAddr`; loopback-доступ к `/metrics` только по фактическому peer-IP.
-- [ ] **T1.3 (`CORE-06`, `BUG-02`, `FMT-15`, `CORE-24`):** Фильтрация прав по `PAT scopes`; роутинг `ar_pat_` в Basic-аутентификации на `AuthenticatePAT`; учёт/аудит неудачных PAT-попыток; пиннинг `SigningMethodHS256` в `oci/token.go`.
-- [ ] **T1.4 (`CORE-05`, `CORE-07`, `CORE-09`, `CORE-12`, `ARCH-11`, `FMT-16`):** Единая санитизация proxy/mirror-конфига + запрет `userinfo` в `RemoteURL`; санитизация CRLF и строгий `STARTTLS` в email; LRU-вытеснение в `ratelimit.go`; `len(jwt_secret) >= 32` при непустом значении; хранение GPG passphrase в `SecretBox` и маскирование приватного ключа.
-- [ ] **Верификация `1.1.8-2`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+- [x] **T1.1 (`FMT-03`):** Сверка SHA-256 загружаемых индексов `Packages` / `primary.xml` и метаданных с подписанным `rel.Files` ([internal/formats/apt/mirror.go](../../internal/formats/apt/mirror.go)) и `repomd.xml` ([internal/formats/rpm/mirror.go](../../internal/formats/rpm/mirror.go)); добавлены тесты `TestMirrorDiscoverIndexChecksumMismatch` и `TestMirrorDiscoverRepomdChecksumMismatch`.
+- [x] **T1.2 (`ARCH-02`):** При полном совпадении XFF с `trusted_proxies` не переписывается `RemoteAddr`, сохранён исходный peer-адрес в контексте; loopback-доступ к `/metrics` разрешён только по фактическому peer-IP без proxy-заголовков ([internal/api/middleware.go](../../internal/api/middleware.go), [internal/api/server.go](../../internal/api/server.go)); добавлены тесты в `middleware_test.go`.
+- [x] **T1.3 (`CORE-06`, `BUG-02`, `FMT-15`, `CORE-24`):** Реализован `FilterPermissionsByScopes` в [rbac.go](../../internal/security/rbac.go) и применён в `AuthenticatePAT`; роутинг `ar_pat_` в Basic-аутентификации на `AuthenticatePAT` + lockout/аудит неудачных PAT-попыток ([middleware.go](../../internal/api/middleware.go), [oci/token.go](../../internal/formats/oci/token.go)); строгий пиннинг `HS256` в `VerifySessionJWT` и `oci/token.go`; добавлены тесты `TestFilterPermissionsByScopes` и `TestOCIAuthenticateRequestRejectsHS512`.
+- [x] **T1.4 (`CORE-05`, `CORE-07`, `CORE-09`, `CORE-12`, `ARCH-11`, `FMT-16`):** Единая санитизация `sanitizeRepository` для list/get + запрет `userinfo` в `RemoteURL` ([repositories.go](../../internal/api/repositories.go), [manager.go](../../internal/repository/manager.go)); отклонение CR/LF/NUL в email-адресах, санитизация заголовков и строгий `STARTTLS` ([email/service.go](../../internal/email/service.go)); вытеснение просроченных/старейших записей в [ratelimit.go](../../internal/security/ratelimit.go); `len(jwt_secret) >= 32` в [config.go](../../internal/config/config.go); сохранение зашифрованного GPG-ключа и passphrase в `SecretBox` с разблокировкой на лету ([gpg.go](../../internal/gpg/gpg.go), `manager.go`, `apt.go`, `rpm.go`) + тесты.
+- [x] **Верификация `1.1.8-2`:** `go vet ./...`, `go test -race -count=1 ./...` (20/20 PASS), `govulncheck ./...` (0 CVE), собраны `.deb`/`.rpm` в `dist/`, развёрнут на `172.31.6.8` (`artifact-registry 1.1.8-2`), проверены `/metrics` (`direct_127=200`, `xff_127=401`, `nginx=401`), PAT-via-Basic со scope `read` (`200` GET / `403` POST/users), отказ `userinfo` в `RemoteURL` (`400`) и клиент `172.31.6.9` (`dnf makecache`, `npm ping`, `/metrics -> 401`).
 
 ---
 

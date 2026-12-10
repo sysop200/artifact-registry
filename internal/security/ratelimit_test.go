@@ -59,3 +59,19 @@ func TestAuthProtectorArgon2SemaphoreCancelled(t *testing.T) {
 		p.releaseArgon2()
 	}
 }
+
+func TestAuthProtectorEvictsWhenFull(t *testing.T) {
+	p := NewAuthProtector()
+	for i := 0; i < maxTrackerEntries; i++ {
+		ip := "10.0." + string(rune('a'+(i/1000)%26)) + "." + string(rune('0'+i%10))
+		p.RecordAuthResult(ip+"-"+string(rune(i)), "flood", false)
+	}
+
+	newIP := "198.51.100.250"
+	for i := 0; i < maxFailuresPerAcct; i++ {
+		p.RecordAuthResult(newIP, "victim", false)
+	}
+	if err := p.CheckFailureLockout(newIP, "victim"); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected new IP/account to be tracked and locked out even after %d entries, got %v", maxTrackerEntries, err)
+	}
+}

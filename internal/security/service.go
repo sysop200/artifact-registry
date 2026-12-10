@@ -403,7 +403,7 @@ func (s *Service) Authenticate(ctx context.Context, username, secret string) (*P
 	return nil, ErrInvalidCredentials
 }
 
-// AuthenticatePAT проверяет Personal Access Token по SHA-256 хэшу.
+// AuthenticatePAT проверяет Personal Access Token по SHA-256 хэшу и применяет ограничения scopes.
 func (s *Service) AuthenticatePAT(ctx context.Context, plainToken string) (*Principal, error) {
 	hash := HashToken(plainToken)
 	var (
@@ -417,13 +417,14 @@ func (s *Service) AuthenticatePAT(ctx context.Context, plainToken string) (*Prin
 		status             string
 		mustChangePassword bool
 		expiresAt          *time.Time
+		scopesRaw          []byte
 	)
 	err := s.db.Pool.QueryRow(ctx, `
-		SELECT t.id, t.expires_at, u.id, u.username, u.first_name, u.last_name, u.email, u.source, u.status, u.must_change_password
+		SELECT t.id, t.scopes, t.expires_at, u.id, u.username, u.first_name, u.last_name, u.email, u.source, u.status, u.must_change_password
 		FROM api_tokens t
 		JOIN users u ON u.id = t.user_id
 		WHERE t.token_hash = $1
-	`, hash).Scan(&tokenID, &expiresAt, &userID, &username, &firstName, &lastName, &email, &source, &status, &mustChangePassword)
+	`, hash).Scan(&tokenID, &scopesRaw, &expiresAt, &userID, &username, &firstName, &lastName, &email, &source, &status, &mustChangePassword)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrInvalidCredentials
@@ -437,7 +438,16 @@ func (s *Service) AuthenticatePAT(ctx context.Context, plainToken string) (*Prin
 		return nil, ErrInvalidCredentials
 	}
 	_, _ = s.db.Pool.Exec(ctx, `UPDATE api_tokens SET last_used_at = NOW() WHERE id = $1`, tokenID)
-	return s.buildPrincipal(ctx, userID, username, firstName, lastName, email, source, mustChangePassword)
+	p, err := s.buildPrincipal(ctx, userID, username, firstName, lastName, email, source, mustChangePassword)
+	if err != nil {
+		return nil, err
+	}
+	var scopes []string
+	if len(scopesRaw) > 0 {
+		_ = json.Unmarshal(scopesRaw, &scopes)
+	}
+	p.Permissions = FilterPermissionsByScopes(p.Permissions, scopes)
+	return p, nil
 }
 
 // AnonymousPrincipal возвращает субъекта анонимного доступа, если он включён.
@@ -588,11 +598,11 @@ func (s *Service) IssueSessionJWT(p *Principal) (tokenString, jti string, expire
 func (s *Service) VerifySessionJWT(ctx context.Context, tokenString string) (*Principal, error) {
 	var claims sessionClaims
 	tok, err := jwt.ParseWithClaims(tokenString, &claims, func(t *jwt.Token) (any, error) {
-		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
+		if t.Method != jwt.SigningMethodHS256 {
 			return nil, fmt.Errorf("unexpected signing method: %v", t.Header["alg"])
 		}
 		return s.jwtSecret, nil
-	})
+	}, jwt.WithValidMethods([]string{"HS256"}))
 	if err != nil || !tok.Valid {
 		return nil, ErrTokenRevoked
 	}

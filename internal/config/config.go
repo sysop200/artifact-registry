@@ -204,6 +204,9 @@ func (c *Config) Validate() error {
 	if c.Security.PasswordMinLength < 6 {
 		c.Security.PasswordMinLength = 6
 	}
+	if s := strings.TrimSpace(c.Security.JWTSecret); s != "" && len(s) < 32 {
+		return fmt.Errorf("security.jwt_secret must be at least 32 characters long when explicitly set")
+	}
 	for _, raw := range c.Server.TrustedProxies {
 		s := strings.TrimSpace(raw)
 		if s == "" {

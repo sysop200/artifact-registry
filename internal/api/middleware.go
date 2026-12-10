@@ -30,6 +30,7 @@ const (
 	ctxPrincipalKey    ctxKey = "ar_principal"
 	ctxAuthTypeKey     ctxKey = "ar_auth_type"
 	ctxTrustedProxyKey ctxKey = "ar_trusted_proxy"
+	ctxPeerAddrKey     ctxKey = "ar_peer_addr"
 	csrfCookieName            = "AR_CSRF"
 	csrfHeaderName            = "X-CSRF-Token"
 )
@@ -99,20 +100,22 @@ func isTrustedProxyAddr(remoteAddr string, trusted []netip.Prefix) bool {
 func trustedRealIPMiddleware(trusted []netip.Prefix) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			ctx := context.WithValue(r.Context(), ctxPeerAddrKey, r.RemoteAddr)
 			if !isTrustedProxyAddr(r.RemoteAddr, trusted) {
-				next.ServeHTTP(w, r)
+				next.ServeHTTP(w, r.WithContext(ctx))
 				return
 			}
 			resolved := ""
-			if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-				parts := strings.Split(xff, ",")
-				// Идём справа налево, пропуская доверенные прокси, чтобы клиент не мог подделать заголовок.
+			xffHeader := r.Header.Get("X-Forwarded-For")
+			if xffHeader != "" {
+				parts := strings.Split(xffHeader, ",")
+				// Идём справа налево, пропуская доверенные прокси; если вся цепочка состоит из доверенных прокси,
+				// не переписываем RemoteAddr, чтобы клиент не смог подменить адрес крайним левым элементом.
 				for i := len(parts) - 1; i >= 0; i-- {
 					ip := cleanIPString(parts[i])
 					if ip == "" {
 						continue
 					}
-					resolved = ip
 					if addr, err := netip.ParseAddr(ip); err == nil {
 						isProxy := false
 						for _, p := range trusted {
@@ -121,15 +124,14 @@ func trustedRealIPMiddleware(trusted []netip.Prefix) func(http.Handler) http.Han
 								break
 							}
 						}
-						if !isProxy {
-							break
+						if isProxy {
+							continue
 						}
-					} else {
-						break
 					}
+					resolved = ip
+					break
 				}
-			}
-			if resolved == "" {
+			} else {
 				resolved = cleanIPString(r.Header.Get("X-Real-IP"))
 			}
 			if resolved != "" {
@@ -139,7 +141,7 @@ func trustedRealIPMiddleware(trusted []netip.Prefix) func(http.Handler) http.Han
 					r.RemoteAddr = resolved
 				}
 			}
-			ctx := context.WithValue(r.Context(), ctxTrustedProxyKey, true)
+			ctx = context.WithValue(ctx, ctxTrustedProxyKey, true)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
@@ -370,31 +372,53 @@ func authMiddleware(sec *security.Service, cfg config.SecurityConfig) func(http.
 
 			// 1. Authorization header (Bearer PAT или Basic Auth)
 			if authHeader := r.Header.Get("Authorization"); authHeader != "" {
+				reqIP := clientIP(r)
 				if strings.HasPrefix(authHeader, "Bearer ") {
 					tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-					if p, err := sec.AuthenticatePAT(ctx, tok); err == nil {
-						principal = p
-						authType = "bearer"
+					if tok != "" {
+						if rlErr := sec.CheckFailureLockout(reqIP, "pat:bearer"); rlErr != nil {
+							security.WriteRateLimitedHTTP(w, rlErr.Error())
+							return
+						}
+						if p, err := sec.AuthenticatePAT(ctx, tok); err == nil {
+							sec.RecordAuthResult(reqIP, "pat:bearer", true)
+							principal = p
+							authType = "bearer"
+						} else {
+							sec.RecordAuthResult(reqIP, "pat:bearer", false)
+							sec.RecordAudit(ctx, "", reqIP, "security", "auth.pat.failed", "bearer", "failure", map[string]any{"reason": err.Error()})
+						}
 					}
 				} else if strings.HasPrefix(authHeader, "Basic ") {
 					raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(strings.TrimPrefix(authHeader, "Basic ")))
 					if err == nil {
 						if user, pass, ok := strings.Cut(string(raw), ":"); ok {
-							reqIP := clientIP(r)
-							if !strings.HasPrefix(pass, "ar_pat_") {
+							if strings.HasPrefix(pass, "ar_pat_") {
+								patKey := "pat:" + user
+								if rlErr := sec.CheckFailureLockout(reqIP, patKey); rlErr != nil {
+									security.WriteRateLimitedHTTP(w, rlErr.Error())
+									return
+								}
+								if p, err := sec.AuthenticatePAT(ctx, pass); err == nil {
+									sec.RecordAuthResult(reqIP, patKey, true)
+									principal = p
+									authType = "basic"
+								} else {
+									sec.RecordAuthResult(reqIP, patKey, false)
+									sec.RecordAudit(ctx, user, reqIP, "security", "auth.pat.failed", "basic", "failure", map[string]any{"reason": err.Error()})
+								}
+							} else {
 								if rlErr := sec.CheckFailureLockout(reqIP, user); rlErr != nil {
 									security.WriteRateLimitedHTTP(w, rlErr.Error())
 									return
 								}
-							}
-							if p, err := sec.Authenticate(ctx, user, pass); err == nil {
-								if !strings.HasPrefix(pass, "ar_pat_") {
+								if p, err := sec.Authenticate(ctx, user, pass); err == nil {
 									sec.RecordAuthResult(reqIP, user, true)
+									principal = p
+									authType = "basic"
+								} else {
+									sec.RecordAuthResult(reqIP, user, false)
 								}
-								principal = p
-								authType = "basic"
-							} else if !strings.HasPrefix(pass, "ar_pat_") {
-								sec.RecordAuthResult(reqIP, user, false)
 							}
 						}
 					}
@@ -463,6 +487,18 @@ func generateCSRFToken() string {
 	b := make([]byte, 24)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
+}
+
+func peerIP(r *http.Request) string {
+	raw, _ := r.Context().Value(ctxPeerAddrKey).(string)
+	if raw == "" {
+		raw = r.RemoteAddr
+	}
+	host, _, err := net.SplitHostPort(raw)
+	if err != nil {
+		return cleanIPString(raw)
+	}
+	return cleanIPString(host)
 }
 
 func clientIP(r *http.Request) string {
