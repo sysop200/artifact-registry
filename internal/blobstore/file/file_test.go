@@ -214,3 +214,54 @@ func TestFileBlobStore_ChunkedUploadAndConcurrency(t *testing.T) {
 		t.Fatalf("expected 17 blobs in metrics, got %+v err=%v", m, err)
 	}
 }
+
+func TestFileBlobStoreConcurrentAppendAndQuota(t *testing.T) {
+	ctx := context.Background()
+	store, err := filebs.New(filebs.Options{
+		ID:       uuid.New(),
+		Name:     "chunk-quota",
+		RootPath: t.TempDir(),
+		SoftQuota: blobstore.SoftQuotaConfig{
+			Type:  "spaceUsedQuota",
+			Limit: 100,
+		},
+	})
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+
+	uid, err := store.InitUpload(ctx)
+	if err != nil {
+		t.Fatalf("init upload: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	var okCount, errCount int
+	var mu sync.Mutex
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, appErr := store.AppendUpload(ctx, uid, 0, bytes.NewReader([]byte("chunk-1")))
+			mu.Lock()
+			if appErr == nil {
+				okCount++
+			} else {
+				errCount++
+			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	if okCount != 1 || errCount != 3 {
+		t.Fatalf("expected exactly 1 writer at offset 0 and 3 ErrInvalidOffset, got ok=%d err=%d", okCount, errCount)
+	}
+
+	// Попытка завершить загрузку объёмом больше spaceUsedQuota должна отклоняться
+	if _, err := store.AppendUpload(ctx, uid, 7, bytes.NewReader(bytes.Repeat([]byte("x"), 120))); err != nil {
+		t.Fatalf("append 2: %v", err)
+	}
+	if _, err := store.CompleteUpload(ctx, uid, "", blobstore.BlobHeaders{BlobName: "big"}); err == nil {
+		t.Fatal("expected CompleteUpload to reject blob exceeding spaceUsedQuota")
+	}
+}

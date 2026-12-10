@@ -67,3 +67,36 @@ func TestExecuteAsyncPanicRecovery(t *testing.T) {
 		t.Fatal("expected task cancel func to be cleaned up after panic")
 	}
 }
+
+func TestScheduleLockedCancelsOnceTimer(t *testing.T) {
+	sched := New(nil, nil, t.TempDir(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	tid := uuid.New()
+	future := time.Now().Add(1 * time.Hour).UTC().Format(time.RFC3339)
+
+	sched.mu.Lock()
+	sched.scheduleLocked(&Task{
+		ID:           tid,
+		Name:         "once-future",
+		Enabled:      true,
+		ScheduleType: "once",
+		ScheduleExpr: future,
+	})
+	if sched.timers[tid] == nil {
+		sched.mu.Unlock()
+		t.Fatal("expected once timer to be tracked in sched.timers")
+	}
+
+	// Отключение задачи должно отменять и удалять таймер
+	sched.scheduleLocked(&Task{
+		ID:           tid,
+		Name:         "once-future",
+		Enabled:      false,
+		ScheduleType: "once",
+		ScheduleExpr: future,
+	})
+	if sched.timers[tid] != nil {
+		sched.mu.Unlock()
+		t.Fatal("expected disabled once task timer to be cancelled and removed")
+	}
+	sched.mu.Unlock()
+}

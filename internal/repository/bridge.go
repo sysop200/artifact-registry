@@ -115,7 +115,7 @@ func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}
-		http.Error(w, "forbidden: missing permission "+reqPerm, http.StatusForbidden)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 
@@ -377,11 +377,17 @@ func WriteDomainHTTPError(w http.ResponseWriter, err error) {
 		http.Error(w, err.Error(), http.StatusForbidden)
 	case errors.Is(err, ErrAssetAlreadyExists):
 		http.Error(w, err.Error(), http.StatusConflict)
+	case errors.Is(err, ErrPayloadTooLarge):
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+	case errors.Is(err, ErrQuotaExceeded):
+		http.Error(w, err.Error(), http.StatusInsufficientStorage)
+	case errors.Is(err, ErrInvalidPath), errors.Is(err, ErrInvalidConfiguration):
+		http.Error(w, err.Error(), http.StatusBadRequest)
 	case errors.Is(err, ErrRepositoryOffline), errors.Is(err, database.ErrReadOnlyFrozen):
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 	case errors.Is(err, ErrUpstreamUnavailable):
 		http.Error(w, err.Error(), http.StatusBadGateway)
 	default:
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 	}
 }

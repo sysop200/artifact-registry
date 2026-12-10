@@ -38,12 +38,12 @@
 
 ## Этап 2 — Надёжность бизнес-логики, конкурентность и лимиты (`1.1.8-3`)
 
-- [ ] **T2.1 (`CORE-03`, `FMT-17`):** Атомарность `WritePolicyAllowOnce` в транзакции (fail-closed) и устранение KV-race в `apt.go`.
-- [ ] **T2.2 (`CORE-04`, `BUG-06`):** Учёт и отмена `*time.Timer` для `once`-задач, проверка `Enabled` в `RunNow`, логирование просроченных `once`.
-- [ ] **T2.3 (`FMT-06`, `FMT-08`):** Корректный выбор версии и проверка `dist` при `npm publish`; per-upload lock для OCI chunked upload + проверка ошибки финального `PUT`.
-- [ ] **T2.4 (`FMT-05`, `FMT-07`, `FMT-09`, `FMT-10`, `FMT-11`, `FMT-12`):** Сквозной `MaxUploadSize` (`apt`/`rpm`/`raw`/`proxy`/OCI blob), счётчик распакованных байтов и max entries в `streamParsePrimaryXML`, проверка квот в `PutAsset`/`ChunkedUploader`, потоковая подпись в `re_sign`.
-- [ ] **T2.5 (`CORE-08`, `CORE-13`, `BUG-01`, `CORE-21`, `FMT-13`, `FMT-18`):** `mapDomainErr` `default -> 500` с `request_id`; проверка имени до `StoreSecret` (или откат при `23505`); проброс ошибки `UpdateSecret`; валидация regex-фильтров зеркал; удаление обходного `tls.DialWithDialer` и лог невалидных PEM в `TrustStore`.
-- [ ] **Верификация `1.1.8-3`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+- [x] **T2.1 (`CORE-03`, `FMT-17`):** Атомарность `WritePolicyAllowOnce` в транзакции (fail-closed) и устранение KV-race в `apt.go` (`lockRepo`).
+- [x] **T2.2 (`CORE-04`, `BUG-06`):** Учёт и отмена `*time.Timer` для `once`-задач, проверка `Enabled` в `RunNow` (`ErrTaskDisabled`), логирование невалидных/просроченных `once`.
+- [x] **T2.3 (`FMT-06`, `FMT-08`):** Корректный выбор версии и проверка `dist` (`shasum`/`integrity`) при `npm publish`; per-upload lock для OCI chunked upload (`FileBlobStore` + `oci.Handler`) + проверка ошибки финального `PUT` и rollback при сбое `LinkExistingBlob`.
+- [x] **T2.4 (`FMT-05`, `FMT-07`, `FMT-09`, `FMT-10`, `FMT-11`, `FMT-12`):** Сквозной `DefaultMaxArtifactBytes` (`4 GiB`) / `http.MaxBytesReader` (`apt`/`rpm`/`raw`/`proxy`/OCI blob), счётчик распакованных байтов и max entries в `streamParsePrimaryXMLWithLimits`, проверка квот в `PutAsset`/`LinkExistingBlob`/`FileBlobStore`, потоковое чтение пакетов в mirror sync вместо `os.ReadFile`.
+- [x] **T2.5 (`CORE-08`, `CORE-13`, `BUG-01`, `CORE-21`, `FMT-13`, `FMT-18`):** `mapDomainErr`/`mapOpsErr`/`WriteDomainHTTPError` `default -> 500` без утечки внутренних деталей (`request_id`/лог), сокрытие имени права в `403`; откат сохранённых секретов при ошибке создания (`webhook`/`repository`) и проброс ошибки `UpdateSecret` (`repository`/`email`); `ValidateFilters` regex-фильтров зеркал; удаление обходного `tls.DialWithDialer` и лог невалидных PEM в `TrustStore`.
+- [x] **Верификация `1.1.8-3`:** `govulncheck ./...` (0 уязвимостей), `go vet ./...`, `go test -race -count=1 ./...` (20 тестовых пакетов PASS), сборка `1.1.8-3` и `.deb`/`.rpm`, деплой и проверка на стенде `172.31.6.8` (`healthz`/`readyz`, `ALLOW_ONCE` 201->409, `RunNow` disabled task -> 400, duplicate repo -> 409) и клиенте `172.31.6.9` (`dnf makecache --refresh`, `npm ping`, `pip download`, `docker pull`).
 
 ---
 

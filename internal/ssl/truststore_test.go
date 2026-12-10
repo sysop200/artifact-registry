@@ -1,6 +1,7 @@
 package ssl
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -8,8 +9,11 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
+
+	"artifact-registry/internal/database"
 )
 
 func TestEnrichCertFromPEMClassifiesRolesAndSANs(t *testing.T) {
@@ -40,5 +44,13 @@ func TestEnrichCertFromPEMClassifiesRolesAndSANs(t *testing.T) {
 	}
 	if len(c.DNSNames) != 1 || c.DNSNames[0] != "ca.corp.local" {
 		t.Errorf("unexpected DNSNames: %+v", c.DNSNames)
+	}
+}
+
+func TestImportFromHostRequiresHTTPClient(t *testing.T) {
+	svc := &Service{db: &database.DB{Freeze: &database.FreezeGuard{}}}
+	_, err := svc.ImportFromHost(context.Background(), "example.com:443")
+	if err == nil || !strings.Contains(err.Error(), "Anti-SSRF httpClient") {
+		t.Fatalf("expected error requiring Anti-SSRF httpClient, got %v", err)
 	}
 }

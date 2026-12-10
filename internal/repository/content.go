@@ -138,13 +138,17 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 	}
 
 	// Проверяем политику записи для hosted-репозиториев (если это не внутренние метаданные)
+	allowOnce := false
 	if repo.Type == TypeHosted && !req.InternalMetadata {
 		switch repo.Config.WritePolicy {
 		case WritePolicyDeny, WritePolicyReadOnly:
 			return nil, ErrWriteDenied
 		case WritePolicyAllowOnce:
+			allowOnce = true
 			var exists bool
-			if err := c.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assets WHERE repository_id = $1 AND path = $2)`, repo.ID, cleanPath).Scan(&exists); err == nil && exists {
+			if err := c.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assets WHERE repository_id = $1 AND path = $2)`, repo.ID, cleanPath).Scan(&exists); err != nil {
+				return nil, fmt.Errorf("check allow_once policy: %w", err)
+			} else if exists {
 				return nil, ErrAssetAlreadyExists
 			}
 		}
@@ -173,6 +177,11 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 	if err != nil {
 		return nil, err
 	}
+	if !req.InternalMetadata {
+		if qs, qErr := bs.QuotaStatus(ctx); qErr == nil && qs != nil && qs.IsViolation {
+			return nil, fmt.Errorf("%w: %s", ErrQuotaExceeded, qs.Message)
+		}
+	}
 
 	blobInfo, err := bs.Create(ctx, fullReader, blobstore.BlobHeaders{
 		BlobName:       cleanPath,
@@ -183,6 +192,14 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create blob: %w", err)
+	}
+	if !req.InternalMetadata {
+		if qs, qErr := bs.QuotaStatus(ctx); qErr == nil && qs != nil && qs.LimitBytes > 0 && qs.QuotaType == "spaceUsedQuota" && qs.CurrentBytes > qs.LimitBytes {
+			if delErr := bs.HardDelete(ctx, blobInfo.BlobID); delErr != nil && c.logger != nil {
+				c.logger.Error("failed to rollback blob after quota exceeded", "blob_id", blobInfo.BlobID.ID, "error", delErr)
+			}
+			return nil, fmt.Errorf("%w: превышена квота занятого места (%d > %d байт)", ErrQuotaExceeded, qs.CurrentBytes, qs.LimitBytes)
+		}
 	}
 
 	blobRef := FormatBlobRef(blobInfo.BlobID)
@@ -265,24 +282,40 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 		out.Blob.Checksums = blobInfo.Checksums
 		out.Blob.CreatedByIP = req.CreatedByIP
 
-		// 4. Upsert assets
+		// 4. Upsert assets (при ALLOW_ONCE — атомарный INSERT ... ON CONFLICT DO NOTHING внутри транзакции)
 		var outAttrs []byte
-		err = tx.QueryRow(ctx, `
-			INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-			ON CONFLICT (repository_id, path) DO UPDATE SET
-				component_id = COALESCE(EXCLUDED.component_id, assets.component_id),
-				asset_blob_id = EXCLUDED.asset_blob_id,
-				kind = EXCLUDED.kind,
-				blob_size = EXCLUDED.blob_size,
-				attributes = EXCLUDED.attributes,
-				updated_at = NOW()
-			RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
-		`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
-			&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
-			&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
-			&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
-		)
+		if allowOnce {
+			err = tx.QueryRow(ctx, `
+				INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+				ON CONFLICT (repository_id, path) DO NOTHING
+				RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
+			`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
+				&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
+				&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
+				&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrAssetAlreadyExists
+			}
+		} else {
+			err = tx.QueryRow(ctx, `
+				INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+				ON CONFLICT (repository_id, path) DO UPDATE SET
+					component_id = COALESCE(EXCLUDED.component_id, assets.component_id),
+					asset_blob_id = EXCLUDED.asset_blob_id,
+					kind = EXCLUDED.kind,
+					blob_size = EXCLUDED.blob_size,
+					attributes = EXCLUDED.attributes,
+					updated_at = NOW()
+				RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
+			`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
+				&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
+				&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
+				&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
+			)
+		}
 		if err != nil {
 			return fmt.Errorf("upsert asset: %w", err)
 		}
@@ -298,7 +331,9 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 	})
 	if err != nil {
 		// Откатываем созданный блоб при ошибке транзакции БД
-		_ = bs.HardDelete(ctx, blobInfo.BlobID)
+		if delErr := bs.HardDelete(ctx, blobInfo.BlobID); delErr != nil && c.logger != nil {
+			c.logger.Error("failed to rollback blob after transaction failure", "blob_id", blobInfo.BlobID.ID, "tx_err", err, "delete_err", delErr)
+		}
 		return nil, err
 	}
 
@@ -331,14 +366,25 @@ func (c *ContentService) LinkExistingBlob(ctx context.Context, repo *Repository,
 	if err != nil || cleanPath == "" {
 		return nil, ErrInvalidPath
 	}
+	allowOnce := false
 	if repo.Type == TypeHosted && !req.InternalMetadata {
 		switch repo.Config.WritePolicy {
 		case WritePolicyDeny, WritePolicyReadOnly:
 			return nil, ErrWriteDenied
 		case WritePolicyAllowOnce:
+			allowOnce = true
 			var exists bool
-			if err := c.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assets WHERE repository_id = $1 AND path = $2)`, repo.ID, cleanPath).Scan(&exists); err == nil && exists {
+			if err := c.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM assets WHERE repository_id = $1 AND path = $2)`, repo.ID, cleanPath).Scan(&exists); err != nil {
+				return nil, fmt.Errorf("check allow_once policy: %w", err)
+			} else if exists {
 				return nil, ErrAssetAlreadyExists
+			}
+		}
+	}
+	if !req.InternalMetadata {
+		if bs, bsErr := c.blobMgr.GetByID(repo.BlobStoreID); bsErr == nil {
+			if qs, qErr := bs.QuotaStatus(ctx); qErr == nil && qs != nil && qs.IsViolation {
+				return nil, fmt.Errorf("%w: %s", ErrQuotaExceeded, qs.Message)
 			}
 		}
 	}
@@ -414,22 +460,38 @@ func (c *ContentService) LinkExistingBlob(ctx context.Context, repo *Repository,
 		out.Blob.CreatedByIP = req.CreatedByIP
 
 		var outAttrs []byte
-		err = tx.QueryRow(ctx, `
-			INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
-			ON CONFLICT (repository_id, path) DO UPDATE SET
-				component_id = COALESCE(EXCLUDED.component_id, assets.component_id),
-				asset_blob_id = EXCLUDED.asset_blob_id,
-				kind = EXCLUDED.kind,
-				blob_size = EXCLUDED.blob_size,
-				attributes = EXCLUDED.attributes,
-				updated_at = NOW()
-			RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
-		`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
-			&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
-			&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
-			&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
-		)
+		if allowOnce {
+			err = tx.QueryRow(ctx, `
+				INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+				ON CONFLICT (repository_id, path) DO NOTHING
+				RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
+			`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
+				&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
+				&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
+				&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
+			)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrAssetAlreadyExists
+			}
+		} else {
+			err = tx.QueryRow(ctx, `
+				INSERT INTO assets (repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, created_at, updated_at)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, NOW(), NOW())
+				ON CONFLICT (repository_id, path) DO UPDATE SET
+					component_id = COALESCE(EXCLUDED.component_id, assets.component_id),
+					asset_blob_id = EXCLUDED.asset_blob_id,
+					kind = EXCLUDED.kind,
+					blob_size = EXCLUDED.blob_size,
+					attributes = EXCLUDED.attributes,
+					updated_at = NOW()
+				RETURNING id, repository_id, component_id, asset_blob_id, path, kind, blob_size, attributes, last_downloaded, created_at, updated_at
+			`, repo.ID, compID, out.Blob.ID, cleanPath, req.Kind, blobInfo.Size, attrsJSON).Scan(
+				&out.Asset.ID, &out.Asset.RepositoryID, &out.Asset.ComponentID, &out.Asset.AssetBlobID,
+				&out.Asset.Path, &out.Asset.Kind, &out.Asset.BlobSize, &outAttrs,
+				&out.Asset.LastDownloaded, &out.Asset.CreatedAt, &out.Asset.UpdatedAt,
+			)
+		}
 		if err != nil {
 			return fmt.Errorf("upsert asset: %w", err)
 		}
@@ -824,4 +886,40 @@ func (c *ContentService) downloadFlushLoop() {
 			flush()
 		}
 	}
+}
+
+// DefaultMaxArtifactBytes ограничивает максимальный размер одиночного артефакта при загрузке и проксировании (4 GiB).
+const DefaultMaxArtifactBytes int64 = 4 << 30
+
+type limitedUploadReader struct {
+	r         io.Reader
+	remaining int64
+}
+
+func (l *limitedUploadReader) Read(p []byte) (int, error) {
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.r.Read(probe[:])
+		if n > 0 {
+			return 0, ErrPayloadTooLarge
+		}
+		if err != nil {
+			return 0, err
+		}
+		return 0, io.EOF
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.r.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
+// NewLimitedUploadReader ограничивает чтение из r пределом maxBytes, возвращая ErrPayloadTooLarge при превышении.
+func NewLimitedUploadReader(r io.Reader, maxBytes int64) io.Reader {
+	if maxBytes <= 0 {
+		maxBytes = DefaultMaxArtifactBytes
+	}
+	return &limitedUploadReader{r: r, remaining: maxBytes}
 }

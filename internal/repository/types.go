@@ -45,6 +45,8 @@ var (
 	ErrUpstreamUnavailable  = errors.New("внешний upstream-репозиторий недоступен")
 	ErrGPGKeyNotConfigured  = errors.New("GPG-ключ подписи не настроен для данного репозитория")
 	ErrInvalidConfiguration = errors.New("некорректная конфигурация репозитория")
+	ErrQuotaExceeded        = errors.New("превышена квота хранилища BlobStore")
+	ErrPayloadTooLarge      = errors.New("размер загружаемого артефакта превышает допустимый лимит")
 )
 
 // ProxyConfig задаёт настройки proxy-репозитория (TTL, Negative Cache, Auto-Block, Auth).

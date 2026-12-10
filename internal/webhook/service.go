@@ -272,6 +272,9 @@ func (s *Service) Create(ctx context.Context, name, targetURL, secret string, ev
 		&w.ID, &w.Name, &w.URL, &w.SecretID, &outRaw, &w.Enabled, &w.CreatedAt, &w.UpdatedAt,
 	)
 	if err != nil {
+		if secretID != nil {
+			_ = s.sec.DeleteSecret(ctx, *secretID)
+		}
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return nil, ErrWebhookExists

@@ -2,14 +2,17 @@ package api
 
 import (
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"artifact-registry/internal/config"
+	"artifact-registry/internal/repository"
 )
 
 func TestServerStartPortConflict(t *testing.T) {
@@ -42,5 +45,18 @@ func TestServerStartPortConflict(t *testing.T) {
 	if err := s.Start(); err == nil {
 		_ = s.Shutdown(context.Background())
 		t.Fatal("expected Server.Start() to fail synchronously when port is already bound")
+	}
+}
+
+func TestMapDomainErrMasksInternalErrors(t *testing.T) {
+	mapped := mapDomainErr(errors.New("pgx: internal database detail"))
+	if !strings.Contains(mapped.Error(), "внутренняя ошибка сервера") || strings.Contains(mapped.Error(), "internal database detail") {
+		t.Fatalf("expected masked 500 error, got: %v", mapped)
+	}
+	if got := mapDomainErr(repository.ErrPayloadTooLarge); !strings.Contains(got.Error(), "превышает допустимый лимит") {
+		t.Fatalf("expected ErrPayloadTooLarge message, got: %v", got)
+	}
+	if got := mapDomainErr(repository.ErrQuotaExceeded); !strings.Contains(got.Error(), "квота") {
+		t.Fatalf("expected ErrQuotaExceeded message, got: %v", got)
 	}
 }

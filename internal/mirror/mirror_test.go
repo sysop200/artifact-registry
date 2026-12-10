@@ -95,3 +95,18 @@ func TestFetcherDownloadAndChecksumVerification(t *testing.T) {
 		t.Fatalf("expected ErrChecksumMismatch, got %v", err)
 	}
 }
+
+func TestValidateFilters(t *testing.T) {
+	if err := mirror.ValidateFilters(&repository.MirroringConfig{
+		IncludeRegex: "^nginx-[0-9]+",
+		ExcludeRegex: `\.src\.rpm$`,
+	}); err != nil {
+		t.Fatalf("expected valid filters to pass, got %v", err)
+	}
+
+	if err := mirror.ValidateFilters(&repository.MirroringConfig{
+		IncludeRegex: "[unclosed",
+	}); !errors.Is(err, repository.ErrInvalidConfiguration) {
+		t.Fatalf("expected ErrInvalidConfiguration for bad include_regex, got %v", err)
+	}
+}

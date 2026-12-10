@@ -1,6 +1,7 @@
 package mirror
 
 import (
+	"fmt"
 	"regexp"
 	"sort"
 	"strconv"
@@ -8,6 +9,24 @@ import (
 
 	"artifact-registry/internal/repository"
 )
+
+// ValidateFilters проверяет корректность regex-выражений в конфигурации зеркалирования.
+func ValidateFilters(cfg *repository.MirroringConfig) error {
+	if cfg == nil {
+		return nil
+	}
+	if s := strings.TrimSpace(cfg.IncludeRegex); s != "" {
+		if _, err := regexp.Compile(s); err != nil {
+			return fmt.Errorf("%w: некорректный include_regex %q: %v", repository.ErrInvalidConfiguration, s, err)
+		}
+	}
+	if s := strings.TrimSpace(cfg.ExcludeRegex); s != "" {
+		if _, err := regexp.Compile(s); err != nil {
+			return fmt.Errorf("%w: некорректный exclude_regex %q: %v", repository.ErrInvalidConfiguration, s, err)
+		}
+	}
+	return nil
+}
 
 // FilterPackages применяет фильтры MirroringConfig (архитектуры, debuginfo, source, regex, keep_last_n_versions).
 // Возвращает отфильтрованный список и количество отброшенных пакетов.

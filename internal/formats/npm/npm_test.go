@@ -39,3 +39,34 @@ func TestExtractPackageJSON(t *testing.T) {
 		t.Fatalf("unexpected package.json: %+v", parsed)
 	}
 }
+
+func TestResolveNPMAttachmentVersion(t *testing.T) {
+	versions := map[string]any{
+		"1.0.0": map[string]any{
+			"description": "first",
+			"dist": map[string]any{
+				"tarball": "https://repo.local/repository/npm-hosted/demo/-/demo-1.0.0.tgz",
+				"shasum":  "aaa",
+			},
+		},
+		"1.0.1": map[string]any{
+			"description": "second",
+			"dist": map[string]any{
+				"tarball": "https://repo.local/repository/npm-hosted/demo/-/demo-1.0.1.tgz",
+				"shasum":  "bbb",
+			},
+		},
+	}
+
+	ver, vMap, err := resolveNPMAttachmentVersion("demo", "demo-1.0.1.tgz", versions)
+	if err != nil {
+		t.Fatalf("resolveNPMAttachmentVersion: %v", err)
+	}
+	if ver != "1.0.1" || vMap["description"] != "second" {
+		t.Fatalf("expected version 1.0.1, got %q (%+v)", ver, vMap)
+	}
+
+	if _, _, err := resolveNPMAttachmentVersion("demo", "demo-9.9.9.tgz", versions); err == nil {
+		t.Fatal("expected error when tarball does not match any version in multi-version manifest")
+	}
+}

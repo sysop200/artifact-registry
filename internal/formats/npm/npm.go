@@ -406,24 +406,22 @@ func (p *Plugin) handlePublish(w http.ResponseWriter, r *http.Request, repo *rep
 		s512 := sha512.Sum512(data)
 		integrity := "sha512-" + base64.StdEncoding.EncodeToString(s512[:])
 
-		// Определяем версию для данного вложения
-		verStr := ""
-		var verDesc string
-		for vKey, vVal := range versions {
-			vMap, _ := vVal.(map[string]any)
-			verStr = vKey
-			verDesc, _ = vMap["description"].(string)
-			if dist, ok := vMap["dist"].(map[string]any); ok {
-				if wantSha, _ := dist["shasum"].(string); wantSha != "" && !strings.EqualFold(wantSha, shasum) {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "shasum mismatch"})
-					return
-				}
-				if wantInt, _ := dist["integrity"].(string); wantInt != "" && strings.HasPrefix(wantInt, "sha512-") && wantInt != integrity {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": "integrity sha512 mismatch"})
-					return
-				}
+		// Определяем версию для данного вложения (по имени tarball / dist.tarball / имени-версии)
+		verStr, vMap, matchErr := resolveNPMAttachmentVersion(shortName, tbFile, versions)
+		if matchErr != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": matchErr.Error()})
+			return
+		}
+		verDesc, _ := vMap["description"].(string)
+		if dist, ok := vMap["dist"].(map[string]any); ok {
+			if wantSha, _ := dist["shasum"].(string); wantSha != "" && !strings.EqualFold(wantSha, shasum) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "shasum mismatch"})
+				return
 			}
-			break
+			if wantInt, _ := dist["integrity"].(string); wantInt != "" && strings.HasPrefix(wantInt, "sha512-") && wantInt != integrity {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "integrity sha512 mismatch"})
+				return
+			}
 		}
 
 		ab, err := rt.Content.PutAsset(r.Context(), repo, repository.PutAssetRequest{
@@ -813,4 +811,34 @@ func (p *Plugin) BuildSnippets(baseURL string, repo *repository.Repository, asse
 		})
 	}
 	return out
+}
+
+func resolveNPMAttachmentVersion(shortName, tbFile string, versions map[string]any) (string, map[string]any, error) {
+	for vKey, vVal := range versions {
+		vMap, ok := vVal.(map[string]any)
+		if !ok {
+			continue
+		}
+		if dist, ok := vMap["dist"].(map[string]any); ok {
+			if tbURL, _ := dist["tarball"].(string); tbURL != "" && path.Base(tbURL) == tbFile {
+				return vKey, vMap, nil
+			}
+		}
+	}
+	for vKey, vVal := range versions {
+		vMap, ok := vVal.(map[string]any)
+		if !ok {
+			continue
+		}
+		if tbFile == fmt.Sprintf("%s-%s.tgz", shortName, vKey) || strings.HasSuffix(tbFile, "-"+vKey+".tgz") {
+			return vKey, vMap, nil
+		}
+	}
+	if len(versions) == 1 {
+		for vKey, vVal := range versions {
+			vMap, _ := vVal.(map[string]any)
+			return vKey, vMap, nil
+		}
+	}
+	return "", nil, fmt.Errorf("cannot match tarball %q to package version", tbFile)
 }

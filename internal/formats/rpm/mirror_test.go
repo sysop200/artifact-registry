@@ -101,3 +101,15 @@ func TestMirrorDiscoverRepomdChecksumMismatch(t *testing.T) {
 		t.Fatalf("expected ErrChecksumMismatch on tampered primary.xml.gz, got %v", err)
 	}
 }
+
+func TestStreamParsePrimaryXMLBombGuard(t *testing.T) {
+	oversized := bytes.NewReader([]byte(`<?xml version="1.0"?><metadata>` + string(bytes.Repeat([]byte(" "), 2048)) + `</metadata>`))
+	if _, err := streamParsePrimaryXMLWithLimits(oversized, "https://mirror.example.org", 512, 100); !errors.Is(err, repository.ErrPayloadTooLarge) {
+		t.Fatalf("expected ErrPayloadTooLarge on oversized decompressed XML, got %v", err)
+	}
+
+	manyEntries := bytes.NewReader([]byte(`<?xml version="1.0"?><metadata><package type="rpm"><name>a</name><location href="a.rpm"/></package><package type="rpm"><name>b</name><location href="b.rpm"/></package></metadata>`))
+	if _, err := streamParsePrimaryXMLWithLimits(manyEntries, "https://mirror.example.org", 64<<10, 1); err == nil {
+		t.Fatal("expected error when entries exceed maxEntries")
+	}
+}

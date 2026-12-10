@@ -18,6 +18,7 @@ var (
 	ErrUploadNotFound   = errors.New("upload session not found")
 	ErrInvalidOffset    = errors.New("invalid chunk upload offset")
 	ErrInvalidStoreType = errors.New("unsupported blob store type")
+	ErrQuotaExceeded    = errors.New("blob store quota exceeded")
 )
 
 const (

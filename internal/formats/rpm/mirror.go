@@ -13,6 +13,7 @@ import (
 	"encoding/xml"
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"artifact-registry/internal/gpg"
@@ -266,8 +267,18 @@ func openCompressedReader(filename string, raw []byte) (io.Reader, func(), error
 	}
 }
 
+const (
+	maxPrimaryXMLDecompressedBytes int64 = 512 << 20 // 512 MiB защита от decompression bomb
+	maxPrimaryXMLEntries                 = 500_000
+)
+
 func streamParsePrimaryXML(r io.Reader, baseURL string) ([]mirror.PackageEntry, error) {
-	dec := xml.NewDecoder(r)
+	return streamParsePrimaryXMLWithLimits(r, baseURL, maxPrimaryXMLDecompressedBytes, maxPrimaryXMLEntries)
+}
+
+func streamParsePrimaryXMLWithLimits(r io.Reader, baseURL string, maxBytes int64, maxEntries int) ([]mirror.PackageEntry, error) {
+	limited := repository.NewLimitedUploadReader(r, maxBytes)
+	dec := xml.NewDecoder(limited)
 	var out []mirror.PackageEntry
 	for {
 		tok, err := dec.Token()
@@ -280,6 +291,9 @@ func streamParsePrimaryXML(r io.Reader, baseURL string) ([]mirror.PackageEntry, 
 		se, ok := tok.(xml.StartElement)
 		if !ok || se.Name.Local != "package" {
 			continue
+		}
+		if len(out) >= maxEntries {
+			return nil, fmt.Errorf("primary.xml exceeds maximum entries limit (%d)", maxEntries)
 		}
 		var pkg primaryPkgXML
 		if err := dec.DecodeElement(&pkg, &se); err != nil {
@@ -346,10 +360,16 @@ func streamParsePrimaryXML(r io.Reader, baseURL string) ([]mirror.PackageEntry, 
 	return out, nil
 }
 
-func (d *MirrorDriver) ParseDownloadedPackage(_ context.Context, _ *repository.Repository, entry mirror.PackageEntry, data []byte) (*repository.ComponentCoord, map[string]any, error) {
-	meta, err := ParseRPM(bytes.NewReader(data))
+func (d *MirrorDriver) ParseDownloadedPackage(_ context.Context, _ *repository.Repository, entry mirror.PackageEntry, filePath string) (*repository.ComponentCoord, map[string]any, any, error) {
+	f, err := os.Open(filePath)
 	if err != nil {
-		return entry.Coord, entry.Attributes, nil
+		return entry.Coord, entry.Attributes, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	meta, err := ParseRPM(f)
+	if err != nil {
+		return entry.Coord, entry.Attributes, nil, nil
 	}
 	fullVer := meta.FullVersion()
 	coord := &repository.ComponentCoord{
@@ -375,19 +395,14 @@ func (d *MirrorDriver) ParseDownloadedPackage(_ context.Context, _ *repository.R
 		"rpm.epoch":   meta.Epoch,
 		"rpm.arch":    meta.Arch,
 	}
-	return coord, attrs, nil
+	return coord, attrs, meta, nil
 }
 
-func (d *MirrorDriver) OnPackageStored(ctx context.Context, repo *repository.Repository, entry mirror.PackageEntry, ab *repository.AssetWithBlob, rawData []byte) error {
+func (d *MirrorDriver) OnPackageStored(ctx context.Context, repo *repository.Repository, entry mirror.PackageEntry, ab *repository.AssetWithBlob, parsedMeta any) error {
 	if repo.Config.Mirroring == nil || repo.Config.Mirroring.SigningMode != repository.MirrorSignReSign {
 		return nil
 	}
-	var meta *RPMMetadata
-	if len(rawData) > 0 {
-		if parsed, err := ParseRPM(bytes.NewReader(rawData)); err == nil {
-			meta = parsed
-		}
-	}
+	meta, _ := parsedMeta.(*RPMMetadata)
 	if meta == nil {
 		// Fallback на метаданные из primary.xml, если заголовок RPM нестандартный
 		ver, _ := entry.Attributes["rpm.version"].(string)

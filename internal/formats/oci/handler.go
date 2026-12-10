@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"artifact-registry/internal/blobstore"
 	"artifact-registry/internal/database"
@@ -21,8 +22,9 @@ import (
 )
 
 const (
-	kvCategoryUploads   = "oci_uploads"
-	kvCategoryReferrers = "oci_referrers"
+	kvCategoryUploads     = "oci_uploads"
+	kvCategoryReferrers   = "oci_referrers"
+	maxOCIBlobUploadBytes = int64(4) << 30 // 4 GiB max per blob upload
 )
 
 type uploadSession struct {
@@ -43,18 +45,42 @@ type referrerRecord struct {
 // Если pinnedRepo != "", все запросы маршрутизируются напрямую в этот репозиторий (выделенный порт);
 // если pinnedRepo == "", первый сегмент <name> определяет имя oci-репозитория (Path-routing).
 type Handler struct {
-	rt         *repository.PluginRuntime
-	db         *database.DB
-	pinnedRepo string
-	sf         singleflight.Group
+	rt          *repository.PluginRuntime
+	db          *database.DB
+	pinnedRepo  string
+	sf          singleflight.Group
+	uploadMu    sync.Mutex
+	uploadLocks map[string]*sync.Mutex
 }
 
 func NewHandler(rt *repository.PluginRuntime, db *database.DB, pinnedRepo string) *Handler {
 	return &Handler{
-		rt:         rt,
-		db:         db,
-		pinnedRepo: pinnedRepo,
+		rt:          rt,
+		db:          db,
+		pinnedRepo:  pinnedRepo,
+		uploadLocks: make(map[string]*sync.Mutex),
 	}
+}
+
+func (h *Handler) lockUpload(uploadID string) func() {
+	h.uploadMu.Lock()
+	if h.uploadLocks == nil {
+		h.uploadLocks = make(map[string]*sync.Mutex)
+	}
+	m, ok := h.uploadLocks[uploadID]
+	if !ok {
+		m = &sync.Mutex{}
+		h.uploadLocks[uploadID] = m
+	}
+	h.uploadMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (h *Handler) releaseUploadLock(uploadID string) {
+	h.uploadMu.Lock()
+	delete(h.uploadLocks, uploadID)
+	h.uploadMu.Unlock()
 }
 
 func writeOCIError(w http.ResponseWriter, status int, code, message string) {
@@ -268,11 +294,25 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 		if digest := strings.TrimSpace(r.URL.Query().Get("digest")); digest != "" {
 			uid, err := uploader.InitUpload(r.Context())
 			if err != nil {
+				if errors.Is(err, blobstore.ErrQuotaExceeded) {
+					writeOCIError(w, http.StatusInsufficientStorage, "DENIED", err.Error())
+					return
+				}
 				writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
 				return
 			}
-			if _, err := uploader.AppendUpload(r.Context(), uid, 0, r.Body); err != nil {
+			limitedBody := http.MaxBytesReader(w, r.Body, maxOCIBlobUploadBytes)
+			if _, err := uploader.AppendUpload(r.Context(), uid, 0, limitedBody); err != nil {
 				_ = uploader.AbortUpload(r.Context(), uid)
+				var maxErr *http.MaxBytesError
+				if errors.As(err, &maxErr) {
+					writeOCIError(w, http.StatusRequestEntityTooLarge, "SIZE_INVALID", "blob exceeds maximum upload size")
+					return
+				}
+				if errors.Is(err, blobstore.ErrQuotaExceeded) {
+					writeOCIError(w, http.StatusInsufficientStorage, "DENIED", err.Error())
+					return
+				}
 				writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
 				return
 			}
@@ -283,11 +323,19 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 		// 3. Инициализация chunked upload
 		uid, err := uploader.InitUpload(r.Context())
 		if err != nil {
+			if errors.Is(err, blobstore.ErrQuotaExceeded) {
+				writeOCIError(w, http.StatusInsufficientStorage, "DENIED", err.Error())
+				return
+			}
 			writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
 			return
 		}
 		sessRaw, _ := json.Marshal(uploadSession{UploadID: uid, ImageName: imageName, Offset: 0})
-		_ = h.rt.Manager.SetKV(r.Context(), repo.ID, kvCategoryUploads, uid, string(sessRaw))
+		if kvErr := h.rt.Manager.SetKV(r.Context(), repo.ID, kvCategoryUploads, uid, string(sessRaw)); kvErr != nil {
+			_ = uploader.AbortUpload(r.Context(), uid)
+			writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", kvErr.Error())
+			return
+		}
 
 		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", fullName, uid))
 		w.Header().Set("Docker-Upload-UUID", uid)
@@ -311,6 +359,9 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 		w.WriteHeader(http.StatusNoContent)
 
 	case http.MethodPatch:
+		unlock := h.lockUpload(uploadID)
+		defer unlock()
+
 		raw, found, err := h.rt.Manager.GetKV(r.Context(), repo.ID, kvCategoryUploads, uploadID)
 		if err != nil || !found {
 			writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "upload session not found")
@@ -327,11 +378,25 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 				}
 			}
 		}
+		if expectedOffset >= maxOCIBlobUploadBytes {
+			writeOCIError(w, http.StatusRequestEntityTooLarge, "SIZE_INVALID", "blob exceeds maximum upload size")
+			return
+		}
 
-		newSize, err := uploader.AppendUpload(r.Context(), uploadID, expectedOffset, r.Body)
+		limitedBody := http.MaxBytesReader(w, r.Body, maxOCIBlobUploadBytes-expectedOffset)
+		newSize, err := uploader.AppendUpload(r.Context(), uploadID, expectedOffset, limitedBody)
 		if err != nil {
 			if errors.Is(err, blobstore.ErrInvalidOffset) {
 				writeOCIError(w, http.StatusRequestedRangeNotSatisfiable, "BLOB_UPLOAD_INVALID", err.Error())
+				return
+			}
+			var maxErr *http.MaxBytesError
+			if errors.As(err, &maxErr) {
+				writeOCIError(w, http.StatusRequestEntityTooLarge, "SIZE_INVALID", "blob exceeds maximum upload size")
+				return
+			}
+			if errors.Is(err, blobstore.ErrQuotaExceeded) {
+				writeOCIError(w, http.StatusInsufficientStorage, "DENIED", err.Error())
 				return
 			}
 			writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
@@ -339,7 +404,10 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 		}
 		sess.Offset = newSize
 		sessRaw, _ := json.Marshal(sess)
-		_ = h.rt.Manager.SetKV(r.Context(), repo.ID, kvCategoryUploads, uploadID, string(sessRaw))
+		if kvErr := h.rt.Manager.SetKV(r.Context(), repo.ID, kvCategoryUploads, uploadID, string(sessRaw)); kvErr != nil {
+			writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", kvErr.Error())
+			return
+		}
 
 		w.Header().Set("Location", fmt.Sprintf("/v2/%s/blobs/uploads/%s", fullName, uploadID))
 		w.Header().Set("Docker-Upload-UUID", uploadID)
@@ -356,6 +424,12 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 			writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", "query parameter digest is required")
 			return
 		}
+		unlock := h.lockUpload(uploadID)
+		defer func() {
+			unlock()
+			h.releaseUploadLock(uploadID)
+		}()
+
 		raw, found, err := h.rt.Manager.GetKV(r.Context(), repo.ID, kvCategoryUploads, uploadID)
 		if err != nil || !found {
 			writeOCIError(w, http.StatusNotFound, "BLOB_UPLOAD_UNKNOWN", "upload session not found")
@@ -364,15 +438,42 @@ func (h *Handler) handleBlobUploads(w http.ResponseWriter, r *http.Request, repo
 		var sess uploadSession
 		_ = json.Unmarshal([]byte(raw), &sess)
 
-		// Дописываем финальный кусок тела PUT (если передан)
+		// Дописываем финальный кусок тела PUT (если передан) и проверяем ошибку
 		if r.Body != nil {
-			if newSize, appErr := uploader.AppendUpload(r.Context(), uploadID, sess.Offset, r.Body); appErr == nil {
-				sess.Offset = newSize
+			remLimit := maxOCIBlobUploadBytes - sess.Offset
+			if remLimit < 0 {
+				remLimit = 0
 			}
+			newSize, appErr := uploader.AppendUpload(r.Context(), uploadID, sess.Offset, http.MaxBytesReader(w, r.Body, remLimit))
+			if appErr != nil {
+				if errors.Is(appErr, blobstore.ErrInvalidOffset) {
+					writeOCIError(w, http.StatusRequestedRangeNotSatisfiable, "BLOB_UPLOAD_INVALID", appErr.Error())
+					return
+				}
+				var maxErr *http.MaxBytesError
+				if errors.As(appErr, &maxErr) {
+					writeOCIError(w, http.StatusRequestEntityTooLarge, "SIZE_INVALID", "blob exceeds maximum upload size")
+					return
+				}
+				if errors.Is(appErr, blobstore.ErrQuotaExceeded) {
+					writeOCIError(w, http.StatusInsufficientStorage, "DENIED", appErr.Error())
+					return
+				}
+				writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", appErr.Error())
+				return
+			}
+			sess.Offset = newSize
+			sessRaw, _ := json.Marshal(sess)
+			_ = h.rt.Manager.SetKV(r.Context(), repo.ID, kvCategoryUploads, uploadID, string(sessRaw))
 		}
 		h.finishBlobUpload(w, r, repo, uploader, fullName, imageName, uploadID, digest, username)
 
 	case http.MethodDelete:
+		unlock := h.lockUpload(uploadID)
+		defer func() {
+			unlock()
+			h.releaseUploadLock(uploadID)
+		}()
 		_ = uploader.AbortUpload(r.Context(), uploadID)
 		_ = h.rt.Manager.DeleteKV(r.Context(), repo.ID, kvCategoryUploads, uploadID)
 		w.WriteHeader(http.StatusNoContent)
@@ -403,6 +504,10 @@ func (h *Handler) finishBlobUpload(
 			writeOCIError(w, http.StatusBadRequest, "DIGEST_INVALID", err.Error())
 			return
 		}
+		if errors.Is(err, blobstore.ErrQuotaExceeded) {
+			writeOCIError(w, http.StatusInsufficientStorage, "DENIED", err.Error())
+			return
+		}
 		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
 		return
 	}
@@ -417,6 +522,17 @@ func (h *Handler) finishBlobUpload(
 		},
 		CreatedBy: username,
 	}, info); err != nil {
+		if bs, bsErr := h.rt.BlobMgr.GetByID(repo.BlobStoreID); bsErr == nil {
+			_ = bs.HardDelete(r.Context(), info.BlobID)
+		}
+		if errors.Is(err, repository.ErrQuotaExceeded) {
+			writeOCIError(w, http.StatusInsufficientStorage, "DENIED", err.Error())
+			return
+		}
+		if errors.Is(err, repository.ErrAssetAlreadyExists) {
+			writeOCIError(w, http.StatusConflict, "BLOB_UPLOAD_INVALID", err.Error())
+			return
+		}
 		writeOCIError(w, http.StatusInternalServerError, "UNKNOWN", err.Error())
 		return
 	}

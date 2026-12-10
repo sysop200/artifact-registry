@@ -100,7 +100,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			Path:        assetPath,
 			Kind:        "raw",
 			ContentType: r.Header.Get("Content-Type"),
-			Body:        r.Body,
+			Body:        repository.NewLimitedUploadReader(r.Body, repository.DefaultMaxArtifactBytes),
 			Component: &repository.ComponentCoord{
 				Namespace: dir,
 				Name:      file,
@@ -162,7 +162,7 @@ func (p *Plugin) HandleUpload(ctx context.Context, repo *repository.Repository, 
 	ab, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
 		Path: clean,
 		Kind: "raw",
-		Body: in.Body,
+		Body: repository.NewLimitedUploadReader(in.Body, repository.DefaultMaxArtifactBytes),
 		Component: &repository.ComponentCoord{
 			Namespace: dir,
 			Name:      file,

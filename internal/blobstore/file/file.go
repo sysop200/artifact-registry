@@ -53,6 +53,9 @@ type FileBlobStore struct {
 	softQuota blobstore.SoftQuotaConfig
 	delIndex  blobstore.SoftDeleteIndex
 
+	uploadMu    sync.Mutex
+	uploadLocks map[string]*sync.Mutex
+
 	blobCount      atomic.Int64
 	totalSizeBytes atomic.Int64
 	uploadBytes    atomic.Int64
@@ -88,6 +91,7 @@ func New(opts Options) (*FileBlobStore, error) {
 		fsyncWrites: opts.FsyncWrites,
 		softQuota:   opts.SoftQuota,
 		delIndex:    opts.DeleteIndex,
+		uploadLocks: make(map[string]*sync.Mutex),
 	}
 	s.blobCount.Store(opts.InitCount)
 	s.totalSizeBytes.Store(opts.InitSize)
@@ -560,7 +564,28 @@ func (s *FileBlobStore) uploadSessionPath(uploadID string) (string, error) {
 	return filepath.Join(s.rootPath, tmpDirName, uploadsDirName, uploadID+".part"), nil
 }
 
-func (s *FileBlobStore) InitUpload(_ context.Context) (string, error) {
+func (s *FileBlobStore) lockUpload(uploadID string) func() {
+	s.uploadMu.Lock()
+	m, ok := s.uploadLocks[uploadID]
+	if !ok {
+		m = &sync.Mutex{}
+		s.uploadLocks[uploadID] = m
+	}
+	s.uploadMu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
+func (s *FileBlobStore) releaseUploadLockEntry(uploadID string) {
+	s.uploadMu.Lock()
+	delete(s.uploadLocks, uploadID)
+	s.uploadMu.Unlock()
+}
+
+func (s *FileBlobStore) InitUpload(ctx context.Context) (string, error) {
+	if qs, qErr := s.QuotaStatus(ctx); qErr == nil && qs != nil && qs.IsViolation {
+		return "", fmt.Errorf("%w: %s", blobstore.ErrQuotaExceeded, qs.Message)
+	}
 	uploadID := uuid.NewString()
 	p, err := s.uploadSessionPath(uploadID)
 	if err != nil {
@@ -574,7 +599,13 @@ func (s *FileBlobStore) InitUpload(_ context.Context) (string, error) {
 	return uploadID, nil
 }
 
-func (s *FileBlobStore) AppendUpload(_ context.Context, uploadID string, expectedOffset int64, r io.Reader) (int64, error) {
+func (s *FileBlobStore) AppendUpload(ctx context.Context, uploadID string, expectedOffset int64, r io.Reader) (int64, error) {
+	unlock := s.lockUpload(uploadID)
+	defer unlock()
+
+	if qs, qErr := s.QuotaStatus(ctx); qErr == nil && qs != nil && qs.IsViolation {
+		return 0, fmt.Errorf("%w: %s", blobstore.ErrQuotaExceeded, qs.Message)
+	}
 	p, err := s.uploadSessionPath(uploadID)
 	if err != nil {
 		return 0, err
@@ -602,7 +633,13 @@ func (s *FileBlobStore) AppendUpload(_ context.Context, uploadID string, expecte
 	return st.Size() + n, nil
 }
 
-func (s *FileBlobStore) CompleteUpload(_ context.Context, uploadID string, expectedSHA256 string, headers blobstore.BlobHeaders) (*blobstore.BlobInfo, error) {
+func (s *FileBlobStore) CompleteUpload(ctx context.Context, uploadID string, expectedSHA256 string, headers blobstore.BlobHeaders) (*blobstore.BlobInfo, error) {
+	unlock := s.lockUpload(uploadID)
+	defer func() {
+		unlock()
+		s.releaseUploadLockEntry(uploadID)
+	}()
+
 	p, err := s.uploadSessionPath(uploadID)
 	if err != nil {
 		return nil, err
@@ -624,6 +661,14 @@ func (s *FileBlobStore) CompleteUpload(_ context.Context, uploadID string, expec
 	_ = f.Close()
 	if err != nil {
 		return nil, fmt.Errorf("hash completed upload: %w", err)
+	}
+	if qs, qErr := s.QuotaStatus(ctx); qErr == nil && qs != nil {
+		if qs.IsViolation {
+			return nil, fmt.Errorf("%w: %s", blobstore.ErrQuotaExceeded, qs.Message)
+		}
+		if qs.QuotaType == "spaceUsedQuota" && qs.LimitBytes > 0 && qs.CurrentBytes+written > qs.LimitBytes {
+			return nil, fmt.Errorf("%w: загрузка превысит квоту (%d + %d > %d)", blobstore.ErrQuotaExceeded, qs.CurrentBytes, written, qs.LimitBytes)
+		}
 	}
 
 	actualSHA256 := hex.EncodeToString(hSHA256.Sum(nil))
@@ -657,6 +702,11 @@ func (s *FileBlobStore) CompleteUpload(_ context.Context, uploadID string, expec
 }
 
 func (s *FileBlobStore) AbortUpload(_ context.Context, uploadID string) error {
+	unlock := s.lockUpload(uploadID)
+	defer func() {
+		unlock()
+		s.releaseUploadLockEntry(uploadID)
+	}()
 	p, err := s.uploadSessionPath(uploadID)
 	if err != nil {
 		return err

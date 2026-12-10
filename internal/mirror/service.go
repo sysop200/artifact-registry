@@ -137,6 +137,9 @@ func (s *Service) validateMirrorRepo(repoName string) (*repository.Repository, D
 	if !ok {
 		return nil, nil, ErrUnsupportedMirrorFormat
 	}
+	if err := ValidateFilters(repo.Config.Mirroring); err != nil {
+		return nil, nil, err
+	}
 	return repo, drv, nil
 }
 
@@ -753,15 +756,11 @@ func (s *Service) downloadAndStorePackage(
 		attrs = map[string]any{}
 	}
 
-	// В режиме re_sign (или если драйверу нужно распарсить заголовки пакета) читаем файл и обогащаем метаданные
-	var rawData []byte
+	// В режиме re_sign (или если драйверу нужно распарсить заголовки пакета) парсим заголовок потоково с диска без загрузки всего файла в RAM
+	var parsedMeta any
 	if repo.Config.Mirroring.SigningMode == repository.MirrorSignReSign || coord == nil {
-		raw, rerr := os.ReadFile(dl.TempPath)
-		if rerr != nil {
-			return rerr
-		}
-		rawData = raw
-		if parsedCoord, parsedAttrs, perr := drv.ParseDownloadedPackage(ctx, repo, entry, raw); perr == nil {
+		if parsedCoord, parsedAttrs, metaObj, perr := drv.ParseDownloadedPackage(ctx, repo, entry, dl.TempPath); perr == nil {
+			parsedMeta = metaObj
 			if parsedCoord != nil {
 				coord = parsedCoord
 			}
@@ -800,7 +799,7 @@ func (s *Service) downloadAndStorePackage(
 	if err != nil {
 		return err
 	}
-	return drv.OnPackageStored(ctx, repo, entry, ab, rawData)
+	return drv.OnPackageStored(ctx, repo, entry, ab, parsedMeta)
 }
 
 func (s *Service) flushRunProgress(ar *activeRun) {

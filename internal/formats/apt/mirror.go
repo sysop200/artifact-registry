@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"strconv"
 	"strings"
 
@@ -516,10 +517,16 @@ func streamParsePackagesIndex(r io.Reader, baseURL, component string) ([]mirror.
 	return out, scanner.Err()
 }
 
-func (d *MirrorDriver) ParseDownloadedPackage(_ context.Context, _ *repository.Repository, entry mirror.PackageEntry, data []byte) (*repository.ComponentCoord, map[string]any, error) {
-	meta, err := ParseDeb(bytes.NewReader(data))
+func (d *MirrorDriver) ParseDownloadedPackage(_ context.Context, _ *repository.Repository, entry mirror.PackageEntry, filePath string) (*repository.ComponentCoord, map[string]any, any, error) {
+	f, err := os.Open(filePath)
 	if err != nil {
-		return entry.Coord, entry.Attributes, nil
+		return entry.Coord, entry.Attributes, nil, err
+	}
+	defer func() { _ = f.Close() }()
+
+	meta, err := ParseDeb(f)
+	if err != nil {
+		return entry.Coord, entry.Attributes, nil, nil
 	}
 	coord := &repository.ComponentCoord{
 		Namespace: meta.Architecture,
@@ -544,19 +551,14 @@ func (d *MirrorDriver) ParseDownloadedPackage(_ context.Context, _ *repository.R
 		"apt.component":    entry.Component,
 		"apt.raw_control":  meta.RawControl,
 	}
-	return coord, attrs, nil
+	return coord, attrs, meta, nil
 }
 
-func (d *MirrorDriver) OnPackageStored(ctx context.Context, repo *repository.Repository, entry mirror.PackageEntry, ab *repository.AssetWithBlob, rawData []byte) error {
+func (d *MirrorDriver) OnPackageStored(ctx context.Context, repo *repository.Repository, entry mirror.PackageEntry, ab *repository.AssetWithBlob, parsedMeta any) error {
 	if repo.Config.Mirroring == nil || repo.Config.Mirroring.SigningMode != repository.MirrorSignReSign {
 		return nil
 	}
-	var meta *DebMetadata
-	if len(rawData) > 0 {
-		if parsed, err := ParseDeb(bytes.NewReader(rawData)); err == nil {
-			meta = parsed
-		}
-	}
+	meta, _ := parsedMeta.(*DebMetadata)
 	if meta == nil {
 		rawCtrl, _ := entry.Attributes["apt.raw_control"].(string)
 		if strings.TrimSpace(rawCtrl) == "" {

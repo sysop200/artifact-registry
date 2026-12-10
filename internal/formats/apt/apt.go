@@ -10,6 +10,7 @@ import (
 	"crypto/sha512"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -246,7 +247,10 @@ func (p *Plugin) storeDeb(ctx context.Context, repo *repository.Repository, body
 		_ = os.Remove(tmpPath)
 	}()
 
-	if _, err := io.Copy(tmp, body); err != nil {
+	if _, err := io.Copy(tmp, repository.NewLimitedUploadReader(body, repository.DefaultMaxArtifactBytes)); err != nil {
+		if errors.Is(err, repository.ErrPayloadTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("buffer deb package: %w", err)
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
@@ -781,6 +785,10 @@ func (p *Plugin) recordProxyReleaseMetadata(ctx context.Context, repo *repositor
 	if key == "" {
 		key = "_root"
 	}
+	lock := p.lockRepo(repo.ID)
+	lock.Lock()
+	defer lock.Unlock()
+
 	// Не затираем InRelease более бедным Release, если для того же subpath уже есть данные от InRelease
 	if strings.HasSuffix(assetPath, "/Release") || assetPath == "Release" {
 		if existingRaw, exists, _ := rt.Manager.GetKV(ctx, repo.ID, kvCategoryProxySources, key); exists {

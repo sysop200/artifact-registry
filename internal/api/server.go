@@ -18,6 +18,7 @@ import (
 	"artifact-registry/internal/config"
 	"artifact-registry/internal/database"
 	"artifact-registry/internal/events"
+	"artifact-registry/internal/httpclient"
 	"artifact-registry/internal/repository"
 	"artifact-registry/internal/search"
 	"artifact-registry/internal/security"
@@ -30,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.8-2"
+var AppVersion = "1.1.8-3"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -280,12 +281,14 @@ func mapDomainErr(err error) error {
 		return huma.Error503ServiceUnavailable("система находится в режиме обслуживания (запись временно заблокирована)")
 	case errors.Is(err, security.ErrRateLimited):
 		return huma.NewError(http.StatusTooManyRequests, err.Error())
-	case errors.Is(err, security.ErrInvalidCredentials):
+	case errors.Is(err, security.ErrInvalidCredentials),
+		errors.Is(err, security.ErrTokenRevoked):
 		return huma.Error401Unauthorized(err.Error())
 	case errors.Is(err, security.ErrUserNotFound),
 		errors.Is(err, security.ErrRoleNotFound),
 		errors.Is(err, security.ErrPrivilegeNotFound),
 		errors.Is(err, security.ErrTokenNotFound),
+		errors.Is(err, security.ErrSecretNotFound),
 		errors.Is(err, blobstore.ErrStoreNotFound),
 		errors.Is(err, blobstore.ErrNotFound),
 		errors.Is(err, repository.ErrRepositoryNotFound),
@@ -302,16 +305,32 @@ func mapDomainErr(err error) error {
 		errors.Is(err, repository.ErrAssetAlreadyExists):
 		return huma.Error409Conflict(err.Error())
 	case errors.Is(err, security.ErrReadOnlyEntity),
-		errors.Is(err, repository.ErrWriteDenied):
+		errors.Is(err, repository.ErrWriteDenied),
+		errors.Is(err, httpclient.ErrSSRFBlocked),
+		errors.Is(err, httpclient.ErrMetadataAccess):
 		return huma.Error403Forbidden(err.Error())
+	case errors.Is(err, repository.ErrPayloadTooLarge):
+		return huma.NewError(http.StatusRequestEntityTooLarge, err.Error())
+	case errors.Is(err, repository.ErrQuotaExceeded),
+		errors.Is(err, blobstore.ErrQuotaExceeded):
+		return huma.NewError(http.StatusInsufficientStorage, err.Error())
 	case errors.Is(err, repository.ErrRepositoryOffline):
 		return huma.Error503ServiceUnavailable(err.Error())
 	case errors.Is(err, repository.ErrUpstreamUnavailable):
 		return huma.Error502BadGateway(err.Error())
-	case errors.Is(err, security.ErrWeakPassword):
+	case errors.Is(err, security.ErrWeakPassword),
+		errors.Is(err, repository.ErrInvalidConfiguration),
+		errors.Is(err, repository.ErrInvalidPath),
+		errors.Is(err, repository.ErrInvalidRepoName),
+		errors.Is(err, repository.ErrUnsupportedFormat),
+		errors.Is(err, repository.ErrUnsupportedRepoType),
+		errors.Is(err, blobstore.ErrInvalidStoreType),
+		errors.Is(err, blobstore.ErrInvalidOffset),
+		errors.Is(err, blobstore.ErrDigestMismatch):
 		return huma.Error400BadRequest(err.Error())
 	default:
-		return huma.Error400BadRequest(err.Error())
+		slog.Error("unhandled API error", "error", err)
+		return huma.Error500InternalServerError("внутренняя ошибка сервера")
 	}
 }
 

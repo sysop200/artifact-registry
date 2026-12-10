@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -212,7 +213,10 @@ func (p *Plugin) storeRPM(ctx context.Context, repo *repository.Repository, asse
 		_ = os.Remove(tmpPath)
 	}()
 
-	if _, err := io.Copy(tmp, body); err != nil {
+	if _, err := io.Copy(tmp, repository.NewLimitedUploadReader(body, repository.DefaultMaxArtifactBytes)); err != nil {
+		if errors.Is(err, repository.ErrPayloadTooLarge) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("buffer rpm package: %w", err)
 	}
 	if _, err := tmp.Seek(0, io.SeekStart); err != nil {

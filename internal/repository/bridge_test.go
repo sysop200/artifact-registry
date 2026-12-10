@@ -1,9 +1,13 @@
 package repository
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"artifact-registry/internal/httpclient"
@@ -90,5 +94,26 @@ func TestWriteDomainHTTPError(t *testing.T) {
 		if rec.Code != tc.status {
 			t.Errorf("%s: status = %d, want %d", tc.name, rec.Code, tc.status)
 		}
+	}
+
+	// Неопознанная внутренняя ошибка не должна утекать клиенту (500 + generic message)
+	recInt := httptest.NewRecorder()
+	WriteDomainHTTPError(recInt, errors.New("pq: secret internal schema constraint"))
+	if recInt.Code != http.StatusInternalServerError {
+		t.Fatalf("expected 500 for unknown error, got %d", recInt.Code)
+	}
+	if strings.Contains(recInt.Body.String(), "secret internal") {
+		t.Fatalf("internal error leaked to HTTP body: %q", recInt.Body.String())
+	}
+}
+
+func TestLimitedUploadReader(t *testing.T) {
+	lr := NewLimitedUploadReader(bytes.NewReader([]byte("0123456789")), 5)
+	if _, err := io.Copy(io.Discard, lr); !errors.Is(err, ErrPayloadTooLarge) {
+		t.Fatalf("expected ErrPayloadTooLarge when body exceeds limit, got %v", err)
+	}
+	okReader := NewLimitedUploadReader(bytes.NewReader([]byte("12345")), 5)
+	if n, err := io.Copy(io.Discard, okReader); err != nil || n != 5 {
+		t.Fatalf("expected exact-limit read to succeed, n=%d err=%v", n, err)
 	}
 }

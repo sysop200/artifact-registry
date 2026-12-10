@@ -21,6 +21,30 @@
 
 ---
 
+## [1.1.8-3] — 2026-12-10
+
+### Исправлено (аудит Этап 2 — надёжность бизнес-логики, конкурентность и лимиты)
+
+- **Атомарность и конкурентность (`T2.1`, `T2.3`):**
+  - В `internal/repository/content.go` (`PutAsset`, `LinkExistingBlob`) политика `WritePolicyAllowOnce` сделана fail-closed и атомарной внутри транзакции (`INSERT ... ON CONFLICT DO NOTHING`).
+  - В `internal/formats/apt/apt.go` добавлена per-repo блокировка `lockRepo` вокруг `recordProxyReleaseMetadata` для устранения гонки чтения/записи KV.
+  - В `internal/formats/npm/npm.go` (`resolveNPMAttachmentVersion`) выбор версии при `npm publish` детерминирован по `dist.tarball` / `<pkg>-<ver>.tgz` с проверкой `dist.shasum` / `dist.integrity` именно выбранной версии.
+  - В `internal/blobstore/file/file.go` и `internal/formats/oci/handler.go` добавлены per-upload mutex (`uploadLocks`), проверка ошибки `AppendUpload` при финальном `PUT`, откат коммита blob при сбое `LinkExistingBlob` и отмена прежнего `*time.Timer` при перепланировании `once`-задач в `internal/scheduler/scheduler.go`.
+  - В `internal/scheduler/scheduler.go` добавлена проверка `Enabled` (`ErrTaskDisabled`) в `RunNow` и логирование невалидных/просроченных `once`-задач.
+  - В `internal/httpclient/client.go` (`dialValidatedIPs`) исправлена гонка между отправкой победившего соединения в `winCh` и вызовом `cancel()`.
+- **Лимиты и защита от исчерпания ресурсов (`T2.4`):**
+  - Введён единый лимит `repository.DefaultMaxArtifactBytes` (`4 GiB`) и `NewLimitedUploadReader` (`ErrPayloadTooLarge`) для `apt`, `rpm`, `raw`, `proxy` и `http.MaxBytesReader` для OCI blob uploads (`POST`/`PATCH`/`PUT`).
+  - В `internal/repository/content.go` и `internal/blobstore/file/file.go` добавлены проверки `QuotaStatus` (`ErrQuotaExceeded`).
+  - В `internal/formats/rpm/mirror.go` добавлены ограничения распакованного размера и числа записей (`streamParsePrimaryXMLWithLimits`: `512 MiB` / `500_000` записей).
+  - В `internal/mirror/` и форматах `rpm`/`apt` исключена полная буферизация пакетов в RAM через `os.ReadFile`: парсинг метаданных выполняется потоково из временного файла.
+- **Ошибки, секреты, фильтры и TrustStore (`T2.5`):**
+  - В `internal/api/server.go`, `internal/api/operations.go` и `internal/repository/bridge.go` ветки `default` возвращают обобщённый `500` с серверным логированием; ошибка `403` в `bridge.go` больше не раскрывает имя требуемого права.
+  - В `internal/webhook/service.go`, `internal/repository/manager.go` и `internal/email/service.go` добавлен откат сохранённых секретов при ошибке создания и проброс ошибки `UpdateSecret`.
+  - В `internal/mirror/filter.go` и `internal/mirror/service.go` добавлена валидация regex-фильтров (`ValidateFilters`) перед dry-run и синхронизацией.
+  - В `internal/ssl/truststore.go` удалён обходной `tls.DialWithDialer` из `ImportFromHost` (обязателен Anti-SSRF `httpClient`) и добавлено логирование некорректных PEM-сертификатов в `BuildCertPool`.
+
+---
+
 ## [1.1.8-2] — 2026-12-10
 
 ### Безопасность (Аудит — Этап 1: Целостность цепочки доверия и периметр)

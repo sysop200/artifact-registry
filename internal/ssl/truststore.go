@@ -3,13 +3,12 @@ package ssl
 import (
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"net"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -222,39 +221,16 @@ func (s *Service) ImportFromHost(ctx context.Context, hostPort string, metas ...
 		return nil, err
 	}
 
-	var (
-		certs      []*x509.Certificate
-		normalized string
-		err        error
-	)
-	if s.httpClient != nil {
-		certs, normalized, err = s.httpClient.FetchPeerCertificates(ctx, hostPort)
-		if err != nil {
-			target := normalized
-			if target == "" {
-				target = strings.TrimSpace(hostPort)
-			}
-			return nil, fmt.Errorf("TLS подключение к %s: %w", target, err)
+	if s.httpClient == nil {
+		return nil, fmt.Errorf("TLS импорт с %s недоступен: не инициализирован Anti-SSRF httpClient", strings.TrimSpace(hostPort))
+	}
+	certs, normalized, err := s.httpClient.FetchPeerCertificates(ctx, hostPort)
+	if err != nil {
+		target := normalized
+		if target == "" {
+			target = strings.TrimSpace(hostPort)
 		}
-	} else {
-		host, hp, normErr := httpclient.NormalizeHostPort(hostPort, "443")
-		if normErr != nil {
-			return nil, fmt.Errorf("TLS подключение к %s: %w", strings.TrimSpace(hostPort), normErr)
-		}
-		normalized = hp
-		dialer := &net.Dialer{Timeout: 10 * time.Second}
-		conn, dialErr := tls.DialWithDialer(dialer, "tcp", normalized, &tls.Config{
-			ServerName:         host,
-			InsecureSkipVerify: true,
-		})
-		if dialErr != nil {
-			return nil, fmt.Errorf("TLS подключение к %s: %w", normalized, dialErr)
-		}
-		certs = conn.ConnectionState().PeerCertificates
-		_ = conn.Close()
-		if len(certs) == 0 {
-			return nil, fmt.Errorf("сервер %s не предоставил сертификаты", normalized)
-		}
+		return nil, fmt.Errorf("TLS подключение к %s: %w", target, err)
 	}
 
 	meta := normalizeMeta(SourceNetworkImport, metas)
@@ -453,7 +429,9 @@ func (s *Service) BuildCertPool(ctx context.Context) (*x509.CertPool, error) {
 		return pool, err
 	}
 	for _, c := range certs {
-		pool.AppendCertsFromPEM([]byte(c.PEM))
+		if !pool.AppendCertsFromPEM([]byte(c.PEM)) {
+			slog.Warn("failed to append SSL certificate PEM from TrustStore", "cert_id", c.ID, "subject", c.Subject)
+		}
 	}
 	return pool, nil
 }

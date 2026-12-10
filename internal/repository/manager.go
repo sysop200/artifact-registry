@@ -346,12 +346,20 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 		return nil, err
 	}
 
-	// Шифруем пароль upstream (proxy или mirroring)
+	// Шифруем пароль upstream (proxy или mirroring) и отслеживаем созданные секреты для отката при ошибке INSERT
+	var createdSecretIDs []uuid.UUID
+	cleanupCreatedSecrets := func() {
+		for _, sid := range createdSecretIDs {
+			_ = m.sec.DeleteSecret(ctx, sid)
+		}
+	}
+
 	if req.Type == TypeProxy && req.ProxyPassword != "" {
 		secID, err := m.sec.StoreSecret(ctx, "proxy-password:"+req.Name, []byte(req.ProxyPassword))
 		if err != nil {
 			return nil, fmt.Errorf("store proxy password: %w", err)
 		}
+		createdSecretIDs = append(createdSecretIDs, secID)
 		cfg.Proxy.PasswordSecretID = secID.String()
 		cfg.Proxy.HasPassword = true
 	}
@@ -362,15 +370,36 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 	if req.Type == TypeMirroring && mirrorPass != "" {
 		secID, err := m.sec.StoreSecret(ctx, "mirror-password:"+req.Name, []byte(mirrorPass))
 		if err != nil {
+			cleanupCreatedSecrets()
 			return nil, fmt.Errorf("store mirror password: %w", err)
 		}
+		createdSecretIDs = append(createdSecretIDs, secID)
 		cfg.Mirroring.PasswordSecretID = secID.String()
 		cfg.Mirroring.HasPassword = true
 	}
 
 	// Настройка / автогенерация GPG-ключа для hosted APT и RPM
 	if err := m.provisionGPGKey(ctx, req.Name, req.Format, req.Type, &cfg, req.GPGPrivateKey, req.GPGPassphrase); err != nil {
+		cleanupCreatedSecrets()
 		return nil, err
+	}
+	for _, idStr := range []string{
+		func() string {
+			if cfg.APT != nil {
+				return cfg.APT.GPGKeySecretID
+			}
+			return ""
+		}(),
+		func() string {
+			if cfg.RPM != nil {
+				return cfg.RPM.GPGKeySecretID
+			}
+			return ""
+		}(),
+	} {
+		if sid, parseErr := uuid.Parse(idStr); parseErr == nil {
+			createdSecretIDs = append(createdSecretIDs, sid)
+		}
 	}
 
 	online := true
@@ -391,6 +420,7 @@ func (m *Manager) Create(ctx context.Context, req CreateRepositoryRequest) (*Rep
 		&repo.BlobStoreID, &repo.RoutingRuleID, &outCfg, &repo.CacheToken, &repo.CreatedAt, &repo.UpdatedAt,
 	)
 	if err != nil {
+		cleanupCreatedSecrets()
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
 			return nil, ErrRepositoryExists
@@ -543,8 +573,12 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 
 	if existing.Type == TypeProxy && req.ProxyPassword != nil && *req.ProxyPassword != "" {
 		if cfg.Proxy.PasswordSecretID != "" {
-			if sid, parseErr := uuid.Parse(cfg.Proxy.PasswordSecretID); parseErr == nil {
-				_ = m.sec.UpdateSecret(ctx, sid, []byte(*req.ProxyPassword))
+			sid, parseErr := uuid.Parse(cfg.Proxy.PasswordSecretID)
+			if parseErr != nil {
+				return nil, fmt.Errorf("invalid proxy password_secret_id: %w", parseErr)
+			}
+			if uerr := m.sec.UpdateSecret(ctx, sid, []byte(*req.ProxyPassword)); uerr != nil {
+				return nil, fmt.Errorf("update proxy password: %w", uerr)
 			}
 		} else {
 			sid, err := m.sec.StoreSecret(ctx, "proxy-password:"+existing.Name, []byte(*req.ProxyPassword))
@@ -563,8 +597,12 @@ func (m *Manager) Update(ctx context.Context, name string, req UpdateRepositoryR
 	}
 	if existing.Type == TypeMirroring && mirrorPassPtr != nil {
 		if cfg.Mirroring.PasswordSecretID != "" {
-			if sid, parseErr := uuid.Parse(cfg.Mirroring.PasswordSecretID); parseErr == nil {
-				_ = m.sec.UpdateSecret(ctx, sid, []byte(*mirrorPassPtr))
+			sid, parseErr := uuid.Parse(cfg.Mirroring.PasswordSecretID)
+			if parseErr != nil {
+				return nil, fmt.Errorf("invalid mirror password_secret_id: %w", parseErr)
+			}
+			if uerr := m.sec.UpdateSecret(ctx, sid, []byte(*mirrorPassPtr)); uerr != nil {
+				return nil, fmt.Errorf("update mirror password: %w", uerr)
 			}
 		} else {
 			sid, err := m.sec.StoreSecret(ctx, "mirror-password:"+existing.Name, []byte(*mirrorPassPtr))

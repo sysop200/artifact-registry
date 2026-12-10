@@ -57,6 +57,22 @@ func mapOpsErr(err error) error {
 		errors.Is(err, scheduler.ErrTaskAlreadyRuns),
 		errors.Is(err, mirror.ErrAlreadyRunning):
 		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, mirror.ErrDiskQuotaExceeded):
+		return huma.NewError(http.StatusInsufficientStorage, err.Error())
+	case errors.Is(err, selector.ErrSyntax),
+		errors.Is(err, selector.ErrUnknownField),
+		errors.Is(err, routing.ErrInvalidRule),
+		errors.Is(err, cleanup.ErrInvalidPolicy),
+		errors.Is(err, scheduler.ErrUnknownTaskType),
+		errors.Is(err, scheduler.ErrInvalidSchedule),
+		errors.Is(err, scheduler.ErrTaskDisabled),
+		errors.Is(err, ssl.ErrInvalidPEM),
+		errors.Is(err, webhook.ErrInvalidWebhook),
+		errors.Is(err, mirror.ErrNotMirroringRepo),
+		errors.Is(err, mirror.ErrUnsupportedMirrorFormat),
+		errors.Is(err, mirror.ErrChecksumMismatch),
+		errors.Is(err, mirror.ErrUpstreamGPGVerifyFailed):
+		return huma.Error400BadRequest(err.Error())
 	default:
 		return mapDomainErr(err)
 	}

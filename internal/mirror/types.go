@@ -114,8 +114,8 @@ type DryRunResult struct {
 type Driver interface {
 	Format() string
 	Discover(ctx context.Context, repo *repository.Repository, fetcher *Fetcher) (*DiscoveryResult, error)
-	// ParseDownloadedPackage опционально обогащает метаданные скачанного пакета.
-	ParseDownloadedPackage(ctx context.Context, repo *repository.Repository, entry PackageEntry, data []byte) (*repository.ComponentCoord, map[string]any, error)
+	// ParseDownloadedPackage потоково обогащает метаданные скачанного пакета по пути к временному файлу.
+	ParseDownloadedPackage(ctx context.Context, repo *repository.Repository, entry PackageEntry, filePath string) (*repository.ComponentCoord, map[string]any, any, error)
 	// OnPackageStored вызывается после сохранения ассета в ContentService (например, для кэширования XML/stanza под re_sign).
-	OnPackageStored(ctx context.Context, repo *repository.Repository, entry PackageEntry, ab *repository.AssetWithBlob, rawData []byte) error
+	OnPackageStored(ctx context.Context, repo *repository.Repository, entry PackageEntry, ab *repository.AssetWithBlob, parsedMeta any) error
 }

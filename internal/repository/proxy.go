@@ -397,7 +397,7 @@ func (p *ProxyEngine) fetchFromUpstream(
 		Path:          cleanPath,
 		Kind:          opts.Kind,
 		ContentType:   resp.Header.Get("Content-Type"),
-		Body:          body,
+		Body:          NewLimitedUploadReader(body, DefaultMaxArtifactBytes),
 		Component:     opts.Component,
 		Attributes:    attrs,
 		CreatedBy:     "proxy:" + repo.Name,

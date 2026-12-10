@@ -72,8 +72,12 @@ func (s *Service) SaveSettings(ctx context.Context, st Settings, newPassword str
 	}
 	if newPassword != "" {
 		if st.PasswordSecretID != "" {
-			if sid, err := uuid.Parse(st.PasswordSecretID); err == nil {
-				_ = s.sec.UpdateSecret(ctx, sid, []byte(newPassword))
+			sid, err := uuid.Parse(st.PasswordSecretID)
+			if err != nil {
+				return nil, fmt.Errorf("invalid smtp password_secret_id: %w", err)
+			}
+			if err := s.sec.UpdateSecret(ctx, sid, []byte(newPassword)); err != nil {
+				return nil, fmt.Errorf("update smtp password: %w", err)
 			}
 		} else {
 			sid, err := s.sec.StoreSecret(ctx, "smtp-password", []byte(newPassword))

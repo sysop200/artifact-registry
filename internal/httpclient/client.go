@@ -674,8 +674,8 @@ func dialValidatedIPs(ctx context.Context, dialer *net.Dialer, network, port str
 			}
 			closed = true
 			mu.Unlock()
-			cancel()
 			winCh <- conn
+			cancel()
 		}()
 	}
 

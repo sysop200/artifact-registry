@@ -28,6 +28,7 @@ var (
 	ErrUnknownTaskType  = errors.New("неизвестный тип задачи")
 	ErrInvalidSchedule  = errors.New("некорректное расписание задачи")
 	ErrTaskAlreadyRuns  = errors.New("задача уже выполняется")
+	ErrTaskDisabled     = errors.New("задача отключена (enabled=false)")
 )
 
 // Task — модель задачи в таблице scheduled_tasks.
@@ -80,6 +81,7 @@ type Scheduler struct {
 	handlers map[string]TaskHandler
 	typeInfo map[string]TaskTypeInfo
 	entries  map[uuid.UUID]cron.EntryID
+	timers   map[uuid.UUID]*time.Timer
 	cancels  map[uuid.UUID]context.CancelFunc
 	started  bool
 }
@@ -94,6 +96,7 @@ func New(db *database.DB, bus *events.Bus, dataDir string, logger *slog.Logger) 
 		handlers: make(map[string]TaskHandler),
 		typeInfo: make(map[string]TaskTypeInfo),
 		entries:  make(map[uuid.UUID]cron.EntryID),
+		timers:   make(map[uuid.UUID]*time.Timer),
 		cancels:  make(map[uuid.UUID]context.CancelFunc),
 	}
 }
@@ -138,6 +141,12 @@ func (s *Scheduler) Start(ctx context.Context) error {
 
 func (s *Scheduler) Stop(ctx context.Context) error {
 	s.mu.Lock()
+	for id, tm := range s.timers {
+		if tm != nil {
+			tm.Stop()
+		}
+		delete(s.timers, id)
+	}
 	for _, cancel := range s.cancels {
 		cancel()
 	}
@@ -193,6 +202,12 @@ func (s *Scheduler) scheduleLocked(t *Task) {
 		s.cron.Remove(oldID)
 		delete(s.entries, t.ID)
 	}
+	if oldTimer, ok := s.timers[t.ID]; ok {
+		if oldTimer != nil {
+			oldTimer.Stop()
+		}
+		delete(s.timers, t.ID)
+	}
 	if !t.Enabled || t.ScheduleType == "manual" {
 		return
 	}
@@ -201,13 +216,33 @@ func (s *Scheduler) scheduleLocked(t *Task) {
 			return
 		}
 		when, err := time.Parse(time.RFC3339, t.ScheduleExpr)
-		if err != nil || time.Until(when) <= 0 {
+		if err != nil {
+			if s.logger != nil {
+				s.logger.Warn("skipping once task with invalid schedule_expr", "task_id", t.ID, "name", t.Name, "schedule_expr", t.ScheduleExpr, "error", err)
+			}
+			return
+		}
+		delay := time.Until(when)
+		if delay <= 0 {
+			if s.logger != nil {
+				s.logger.Warn("skipping past-due once task", "task_id", t.ID, "name", t.Name, "schedule_expr", t.ScheduleExpr)
+			}
 			return
 		}
 		tid := t.ID
-		time.AfterFunc(time.Until(when), func() {
-			_, _ = s.RunNow(context.Background(), tid)
+		var timer *time.Timer
+		timer = time.AfterFunc(delay, func() {
+			s.mu.Lock()
+			active := s.timers[tid] == timer
+			if active {
+				delete(s.timers, tid)
+			}
+			s.mu.Unlock()
+			if active {
+				_, _ = s.RunNow(context.Background(), tid)
+			}
 		})
+		s.timers[tid] = timer
 		return
 	}
 	spec, err := validateSchedule(t.ScheduleType, t.ScheduleExpr)
@@ -416,6 +451,12 @@ func (s *Scheduler) Delete(ctx context.Context, id uuid.UUID) error {
 		s.cron.Remove(eid)
 		delete(s.entries, id)
 	}
+	if tm, ok := s.timers[id]; ok {
+		if tm != nil {
+			tm.Stop()
+		}
+		delete(s.timers, id)
+	}
 	s.mu.Unlock()
 
 	tag, err := s.db.Pool.Exec(ctx, `DELETE FROM scheduled_tasks WHERE id = $1`, id)
@@ -439,6 +480,9 @@ func (s *Scheduler) RunNow(ctx context.Context, id uuid.UUID) (*Execution, error
 	t, err := s.Get(ctx, id)
 	if err != nil {
 		return nil, err
+	}
+	if !t.Enabled {
+		return nil, ErrTaskDisabled
 	}
 	s.mu.Lock()
 	h, ok := s.handlers[t.Type]
