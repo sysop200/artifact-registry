@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, HardDrive, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { api, ApiError, type BlobStoreRecord, type SoftQuotaConfig } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 function formatBytes(b = 0): string {
   if (b < 1024) return `${b} Б`;
@@ -23,6 +24,7 @@ function quotaTypeLabel(type?: string): string {
 
 export function BlobStoresPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: stores = [], isLoading, error } = useQuery({
     queryKey: ['blobstores'],
     queryFn: ({ signal }) => api.listBlobStores(signal),
@@ -262,7 +264,13 @@ export function BlobStoresPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => deleteMut.mutate(s.name)}
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Удаление BlobStore',
+                          message: `Удалить хранилище «${s.name}» (${s.path})?`,
+                        });
+                        if (ok) deleteMut.mutate(s.name);
+                      }}
                       className="p-1.5 rounded hover:bg-red-100 dark:hover:bg-red-950 text-[var(--ar-danger)] cursor-pointer"
                       title="Удалить хранилище"
                     >

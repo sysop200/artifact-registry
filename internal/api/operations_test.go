@@ -11,6 +11,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+
+	"artifact-registry/internal/security"
 )
 
 func TestUpdateTaskRequestSchemaValidation(t *testing.T) {
@@ -63,5 +65,29 @@ func TestUpdateTaskRequestSchemaValidation(t *testing.T) {
 	}
 	if got.Properties["blobstore"] != "redos-nexus" {
 		t.Errorf("unexpected properties: %+v", got.Properties)
+	}
+}
+
+func TestOperationsHandlersNilServiceGuards(t *testing.T) {
+	srv := &Server{ops: &OperationsServices{}}
+	adminPrincipal := &security.Principal{
+		Username:    "admin",
+		Permissions: []string{"ar:*"},
+	}
+
+	reqCSV := httptest.NewRequest(http.MethodPost, "/api/v1/cleanup-policies/dry-run", bytes.NewReader([]byte(`{}`)))
+	reqCSV = reqCSV.WithContext(context.WithValue(reqCSV.Context(), ctxPrincipalKey, adminPrincipal))
+	recCSV := httptest.NewRecorder()
+	srv.handleCleanupDryRunCSV(recCSV, reqCSV)
+	if recCSV.Code != http.StatusServiceUnavailable {
+		t.Fatalf("handleCleanupDryRunCSV with nil Cleanup = %d, want 503", recCSV.Code)
+	}
+
+	reqZIP := httptest.NewRequest(http.MethodGet, "/api/v1/system/support-zip", nil)
+	reqZIP = reqZIP.WithContext(context.WithValue(reqZIP.Context(), ctxPrincipalKey, adminPrincipal))
+	recZIP := httptest.NewRecorder()
+	srv.handleSupportZIP(recZIP, reqZIP)
+	if recZIP.Code != http.StatusServiceUnavailable {
+		t.Fatalf("handleSupportZIP with nil repoRT = %d, want 503", recZIP.Code)
 	}
 }

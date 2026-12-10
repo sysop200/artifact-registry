@@ -20,6 +20,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import { api, ApiError, hasPermission, type BrowseNode, type MeResponse } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 function formatBytes(b = 0): string {
   if (b < 1024) return `${b} Б`;
@@ -55,8 +56,8 @@ function TreeBranch({
   const { data: nodes = [], isLoading, isError, error } = useQuery({
     queryKey: ['browse-nodes', repoName, path, refreshKey],
     queryFn: ({ signal }) => api.browseRepository(repoName, path, signal),
-    staleTime: 0,
-    refetchOnWindowFocus: true,
+    staleTime: 45_000,
+    refetchOnWindowFocus: false,
   });
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
@@ -160,6 +161,7 @@ export function BrowsePage({ me }: { me: MeResponse }) {
   const formatFilter = (searchParams.get('format') || '').trim().toLowerCase();
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
 
   const { data: repos = [], isLoading } = useQuery({
     queryKey: ['repositories'],
@@ -614,7 +616,7 @@ export function BrowsePage({ me }: { me: MeResponse }) {
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <a
-                      href={`/repository/${encodeURIComponent(assetDetail.asset.repository_name || selectedRepo)}/${assetDetail.asset.path}`}
+                      href={`/repository/${encodeURIComponent(assetDetail.asset.repository_name || selectedRepo)}/${assetDetail.asset.path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-xs font-semibold no-underline"
                     >
                       <Download className="w-3.5 h-3.5" />
@@ -623,8 +625,12 @@ export function BrowsePage({ me }: { me: MeResponse }) {
                     {canDelete && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (confirm(`Удалить ассет «${assetDetail.asset.path}»?`)) {
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Удаление ассета',
+                            message: `Удалить ассет «${assetDetail.asset.path}»? Это действие необратимо.`,
+                          });
+                          if (ok) {
                             deleteAssetMut.mutate(assetDetail.asset.id);
                           }
                         }}

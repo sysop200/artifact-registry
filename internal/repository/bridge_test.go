@@ -2,6 +2,7 @@ package repository
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,16 +11,20 @@ import (
 	"strings"
 	"testing"
 
+	"artifact-registry/internal/database"
 	"artifact-registry/internal/httpclient"
+
+	"github.com/google/uuid"
 )
 
 func TestNormalizeAssetPath(t *testing.T) {
 	valid := map[string]string{
-		"/a/b/c.txt":    "a/b/c.txt",
-		"a//b/./c.deb":  "a/b/c.deb",
-		"single.bin":    "single.bin",
-		"/":             "",
-		"":              "",
+		"/a/b/c.txt":        "a/b/c.txt",
+		"a//b/./c.deb":      "a/b/c.deb",
+		"file..name.zip":    "file..name.zip",
+		"single.bin":        "single.bin",
+		"/":                 "",
+		"":                  "",
 	}
 	for in, want := range valid {
 		got, err := NormalizeAssetPath(in)
@@ -28,7 +33,7 @@ func TestNormalizeAssetPath(t *testing.T) {
 		}
 	}
 
-	invalid := []string{"../etc/passwd", "a/../../secret", "a\\b", "foo\x00bar"}
+	invalid := []string{"../etc/passwd", "a/../../secret", "a\\b", "foo\x00bar", "foo\rbar", "foo\nbar"}
 	for _, in := range invalid {
 		if _, err := NormalizeAssetPath(in); err == nil {
 			t.Errorf("NormalizeAssetPath(%q) expected error, got nil", in)
@@ -115,5 +120,45 @@ func TestLimitedUploadReader(t *testing.T) {
 	okReader := NewLimitedUploadReader(bytes.NewReader([]byte("12345")), 5)
 	if n, err := io.Copy(io.Discard, okReader); err != nil || n != 5 {
 		t.Fatalf("expected exact-limit read to succeed, n=%d err=%v", n, err)
+	}
+}
+
+func TestHasPathTraversal(t *testing.T) {
+	if hasPathTraversal("/repository/raw/file..name.zip", "file..name.zip") {
+		t.Fatal("legitimate double-dot filename was blocked as traversal")
+	}
+	if hasPathTraversal("/repository/raw/foo..bar/pkg-1..2.deb") {
+		t.Fatal("legitimate path containing .. substring was blocked")
+	}
+	for _, bad := range [][]string{
+		{"/repository/raw/../secret"},
+		{"/repository/raw/%2e%2e/secret"},
+		{"a/../b"},
+		{"a\\b"},
+		{"a\x00b"},
+	} {
+		if !hasPathTraversal(bad...) {
+			t.Fatalf("expected traversal rejection for %v", bad)
+		}
+	}
+}
+
+func TestBuildDownloadURLAndEscapeLikePrefix(t *testing.T) {
+	got := BuildDownloadURL("https://repo.cisec.local", "my repo", "dir/file name#1?v=2.txt")
+	want := "https://repo.cisec.local/repository/my%20repo/dir/file%20name%231%3Fv=2.txt"
+	if got != want {
+		t.Fatalf("BuildDownloadURL = %q, want %q", got, want)
+	}
+	if esc := escapeLikePrefix(`a_b%c\d`); esc != `a\_b\%c\\d` {
+		t.Fatalf("escapeLikePrefix = %q, want %q", esc, `a\_b\%c\\d`)
+	}
+}
+
+func TestBrowseRebuildRespectsFreeze(t *testing.T) {
+	fg := &database.FreezeGuard{}
+	fg.SetFrozen(true)
+	svc := NewBrowseService(&database.DB{Freeze: fg}, nil, nil)
+	if err := svc.RebuildRepository(context.Background(), uuid.New()); !errors.Is(err, database.ErrReadOnlyFrozen) {
+		t.Fatalf("expected ErrReadOnlyFrozen, got %v", err)
 	}
 }

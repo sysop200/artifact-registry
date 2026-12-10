@@ -1302,8 +1302,11 @@ type AuditRecord struct {
 }
 
 func (s *Service) ListAuditLogs(ctx context.Context, domain, actor string, limit int) ([]AuditRecord, error) {
-	if limit <= 0 || limit > 500 {
+	const maxAuditLogLimit = 2000
+	if limit <= 0 {
 		limit = 100
+	} else if limit > maxAuditLogLimit {
+		limit = maxAuditLogLimit
 	}
 	rows, err := s.db.Pool.Query(ctx, `
 		SELECT id, occurred_at, actor_username, COALESCE(host(actor_ip), ''), domain, action, target, outcome, details

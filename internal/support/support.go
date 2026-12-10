@@ -159,7 +159,6 @@ func GenerateSupportZIP(
 	auditLogs ...any,
 ) error {
 	zw := zip.NewWriter(w)
-	defer func() { _ = zw.Close() }()
 
 	writeJSON := func(name string, v any) error {
 		f, err := zw.Create(name)
@@ -191,36 +190,43 @@ func GenerateSupportZIP(
 	}
 
 	// 2. config.sanitized.json (все секреты и DSN замаскированы!)
-	sanitized := map[string]any{
-		"server": map[string]any{
-			"host":        cfg.Server.Host,
-			"port":        cfg.Server.Port,
-			"base_url":    cfg.Server.BaseURL,
-			"tls_enabled": cfg.Server.TLS.Enabled,
-		},
-		"database": map[string]any{
-			"dsn":       "***REDACTED***",
-			"max_conns": cfg.Database.MaxConns,
-			"min_conns": cfg.Database.MinConns,
-		},
-		"storage": map[string]any{
-			"data_dir":                cfg.Storage.DataDir,
-			"default_blobstore_name":  cfg.Storage.DefaultBlobStoreName,
-			"fsync_writes":            cfg.Storage.FsyncWrites,
-		},
-		"security": map[string]any{
-			"master_key":   "***REDACTED***",
-			"jwt_secret":   "***REDACTED***",
-			"csrf_enabled": cfg.Security.CSRFEnabled,
-			"session_ttl":  cfg.Security.SessionTTL.String(),
-		},
-		"logging": map[string]any{
-			"level":  logHub.LevelString(),
-			"format": cfg.Logging.Format,
-		},
-	}
-	if err := writeJSON("config.sanitized.json", sanitized); err != nil {
-		return err
+	if cfg != nil {
+		logLevel := ""
+		if logHub != nil {
+			logLevel = logHub.LevelString()
+		}
+		sanitized := map[string]any{
+			"server": map[string]any{
+				"host":        cfg.Server.Host,
+				"port":        cfg.Server.Port,
+				"base_url":    cfg.Server.BaseURL,
+				"tls_enabled": cfg.Server.TLS.Enabled,
+			},
+			"database": map[string]any{
+				"dsn":       "***REDACTED***",
+				"max_conns": cfg.Database.MaxConns,
+				"min_conns": cfg.Database.MinConns,
+			},
+			"storage": map[string]any{
+				"data_dir":               cfg.Storage.DataDir,
+				"default_blobstore_name": cfg.Storage.DefaultBlobStoreName,
+				"fsync_writes":           cfg.Storage.FsyncWrites,
+			},
+			"security": map[string]any{
+				"master_key":   "***REDACTED***",
+				"jwt_secret":   "***REDACTED***",
+				"csrf_enabled": cfg.Security.CSRFEnabled,
+				"session_ttl":  cfg.Security.SessionTTL.String(),
+			},
+			"logging": map[string]any{
+				"level":  logLevel,
+				"format": cfg.Logging.Format,
+			},
+		}
+		if err := writeJSON("config.sanitized.json", sanitized); err != nil {
+			_ = zw.Close()
+			return err
+		}
 	}
 
 	// 3. blobstores.json & repositories.json
@@ -269,8 +275,11 @@ func GenerateSupportZIP(
 
 	// 6. audit_logs.json (журнал аудита)
 	if len(auditLogs) > 0 && auditLogs[0] != nil {
-		_ = writeJSON("audit_logs.json", auditLogs[0])
+		if err := writeJSON("audit_logs.json", auditLogs[0]); err != nil {
+			_ = zw.Close()
+			return err
+		}
 	}
 
-	return nil
+	return zw.Close()
 }

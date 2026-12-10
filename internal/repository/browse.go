@@ -219,6 +219,9 @@ func (b *BrowseService) DeleteAssetNode(ctx context.Context, repoID uuid.UUID, a
 
 // RebuildRepository полностью перестраивает дерево browse_nodes из таблицы assets.
 func (b *BrowseService) RebuildRepository(ctx context.Context, repoID uuid.UUID) error {
+	if err := b.db.Freeze.CheckWritable(); err != nil {
+		return err
+	}
 	if _, err := b.db.Pool.Exec(ctx, `DELETE FROM browse_nodes WHERE repository_id = $1`, repoID); err != nil {
 		return err
 	}

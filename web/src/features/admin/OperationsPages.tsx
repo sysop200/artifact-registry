@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSearchParams } from 'react-router-dom';
 import {
@@ -20,11 +20,13 @@ import {
   X,
 } from 'lucide-react';
 import { api, ApiError, type ScheduledTaskRecord } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 // --- Планировщик задач (Tasks) ---
 
 export function TasksPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: types = [] } = useQuery({
     queryKey: ['task-types'],
     queryFn: ({ signal }) => api.listTaskTypes(signal),
@@ -236,7 +238,20 @@ export function TasksPage() {
                   )}
                   <button type="button" onClick={() => startEdit(t)} title="Редактировать" className="p-1.5 text-[var(--ar-primary)] cursor-pointer"><Pencil className="w-4 h-4" /></button>
                   <button type="button" onClick={() => setSelectedTaskId(t.id)} title="Лог и история" className="p-1.5 text-[var(--ar-primary)] cursor-pointer"><FileText className="w-4 h-4" /></button>
-                  <button type="button" onClick={() => delMut.mutate(t.id)} title="Удалить" className="p-1.5 text-[var(--ar-danger)] cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: 'Удаление задачи',
+                        message: `Удалить задачу планировщика «${t.name}»?`,
+                      });
+                      if (ok) delMut.mutate(t.id);
+                    }}
+                    title="Удалить"
+                    className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </td>
               </tr>
             ))}
@@ -278,6 +293,7 @@ function sslSourceLabel(sourceType?: string): string {
 
 export function SSLCertificatesPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: certs = [] } = useQuery({
     queryKey: ['ssl-certs'],
     queryFn: ({ signal }) => api.listSSLCerts(signal),
@@ -482,7 +498,13 @@ export function SSLCertificatesPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => delMut.mutate(c.id)}
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Удаление SSL-сертификата',
+                          message: `Удалить сертификат «${c.subject}» из TrustStore?`,
+                        });
+                        if (ok) delMut.mutate(c.id);
+                      }}
                       title="Удалить сертификат"
                       className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
                     >
@@ -528,9 +550,11 @@ export function HTTPProxyPage() {
   const [timeoutSec, setTimeoutSec] = useState('60');
   const [msg, setMsg] = useState('');
   const [err, setErr] = useState('');
+  const syncedRef = useRef(false);
 
   useEffect(() => {
-    if (data) {
+    if (data && !syncedRef.current) {
+      syncedRef.current = true;
       setEnabled(data.enabled);
       setHttpProxy(data.http_proxy_url ?? '');
       setHttpsProxy(data.https_proxy_url ?? '');
@@ -569,8 +593,11 @@ export function HTTPProxyPage() {
   const applyEnvProxy = () => {
     setEnabled(true);
     if (envHttp) setHttpProxy(envHttp);
-    if (envHttps) setHttpsProxy(envHttps);
-    else if (envHttp && !httpsProxy) setHttpsProxy(envHttp);
+    if (envHttps) {
+      setHttpsProxy(envHttps);
+    } else if (envHttp) {
+      setHttpsProxy((prev) => prev || envHttp);
+    }
     if (envNoProxy) setNonProxy(envNoProxy);
   };
 
@@ -671,9 +698,11 @@ export function EmailSMTPPage() {
   const [tlsMode, setTlsMode] = useState('starttls');
   const [testTo, setTestTo] = useState('');
   const [msg, setMsg] = useState('');
+  const syncedRef = useRef(false);
 
   useEffect(() => {
-    if (data) {
+    if (data && !syncedRef.current) {
+      syncedRef.current = true;
       setHost(data.host || '');
       setPort(String(data.port || 587));
       setUsername(data.username || '');
@@ -719,6 +748,7 @@ export function EmailSMTPPage() {
 
 export function WebhooksPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: hooks = [] } = useQuery({
     queryKey: ['webhooks'],
     queryFn: ({ signal }) => api.listWebhooks(signal),
@@ -760,7 +790,21 @@ export function WebhooksPage() {
                 <td className="px-4 py-3 font-semibold">{h.name}</td>
                 <td className="px-4 py-3 font-mono text-xs">{h.url}</td>
                 <td className="px-4 py-3 font-mono text-xs">{h.events.join(', ')}</td>
-                <td className="px-4 py-3 text-right"><button type="button" onClick={() => delMut.mutate(h.id)} className="p-1.5 text-[var(--ar-danger)] cursor-pointer"><Trash2 className="w-4 h-4" /></button></td>
+                <td className="px-4 py-3 text-right">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: 'Удаление вебхука',
+                        message: `Удалить вебхук «${h.name}» (${h.url})?`,
+                      });
+                      if (ok) delMut.mutate(h.id);
+                    }}
+                    className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </td>
               </tr>
             ))}
           </tbody>

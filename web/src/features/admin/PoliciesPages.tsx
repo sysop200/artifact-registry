@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Download, Filter, Play, Plus, Route as RouteIcon, Trash2 } from 'lucide-react';
 import { api, ApiError, type CleanupCriteria } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 // --- Content Selectors (CSEL -> PostgreSQL SQL) ---
 
 export function ContentSelectorsPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: selectors = [] } = useQuery({
     queryKey: ['selectors'],
     queryFn: ({ signal }) => api.listSelectors(signal),
@@ -113,7 +115,19 @@ export function ContentSelectorsPage() {
                 <td className="px-4 py-3 font-mono text-xs">{s.expression}</td>
                 <td className="px-4 py-3 text-xs text-[var(--ar-text-muted)]">{s.description || '—'}</td>
                 <td className="px-4 py-3 text-right">
-                  <button type="button" onClick={() => deleteMut.mutate(s.name)} className="p-1.5 text-[var(--ar-danger)] cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: 'Удаление селектора',
+                        message: `Удалить селектор контента «${s.name}»?`,
+                      });
+                      if (ok) deleteMut.mutate(s.name);
+                    }}
+                    className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </td>
               </tr>
             ))}
@@ -128,6 +142,7 @@ export function ContentSelectorsPage() {
 
 export function RoutingRulesPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: rules = [] } = useQuery({
     queryKey: ['routing-rules'],
     queryFn: ({ signal }) => api.listRoutingRules(signal),
@@ -213,7 +228,19 @@ export function RoutingRulesPage() {
                 <td className="px-4 py-3"><span className="px-2 py-0.5 rounded bg-[var(--ar-primary-soft)] text-[var(--ar-primary)] text-xs font-mono">{r.mode}</span></td>
                 <td className="px-4 py-3 font-mono text-xs">{r.matchers.join(', ')}</td>
                 <td className="px-4 py-3 text-right">
-                  <button type="button" onClick={() => deleteMut.mutate(r.name)} className="p-1.5 text-[var(--ar-danger)] cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: 'Удаление правила маршрутизации',
+                        message: `Удалить правило маршрутизации «${r.name}»?`,
+                      });
+                      if (ok) deleteMut.mutate(r.name);
+                    }}
+                    className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </td>
               </tr>
             ))}
@@ -228,6 +255,7 @@ export function RoutingRulesPage() {
 
 export function CleanupPoliciesPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: policies = [] } = useQuery({
     queryKey: ['cleanup-policies'],
     queryFn: ({ signal }) => api.listCleanupPolicies(signal),
@@ -379,7 +407,19 @@ export function CleanupPoliciesPage() {
                 <td className="px-4 py-3 text-xs">{p.repositories.join(', ') || '—'}</td>
                 <td className="px-4 py-3 font-mono text-xs">{JSON.stringify(p.criteria)}</td>
                 <td className="px-4 py-3 text-right">
-                  <button type="button" onClick={() => deleteMut.mutate(p.name)} className="p-1.5 text-[var(--ar-danger)] cursor-pointer"><Trash2 className="w-4 h-4" /></button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: 'Удаление политики очистки',
+                        message: `Удалить политику очистки «${p.name}»?`,
+                      });
+                      if (ok) deleteMut.mutate(p.name);
+                    }}
+                    className="p-1.5 text-[var(--ar-danger)] cursor-pointer"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
                 </td>
               </tr>
             ))}

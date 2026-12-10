@@ -19,6 +19,7 @@ function formatBytes(b = 0): string {
 export function WelcomePage({ me }: { me: MeResponse }) {
   const isAuthenticated = Boolean(me.authenticated && me.user && !me.user.anonymous);
   const canReadBlobs = isAuthenticated && hasPermission(me.user, 'ar:blobstores:read');
+  const canLoadRepos = isAuthenticated || Boolean(me.anonymous?.enabled);
   const { data: stores } = useQuery({
     queryKey: ['blobstores'],
     queryFn: ({ signal }) => api.listBlobStores(signal),
@@ -27,6 +28,7 @@ export function WelcomePage({ me }: { me: MeResponse }) {
   const { data: repos = [] } = useQuery({
     queryKey: ['repositories'],
     queryFn: ({ signal }) => api.listRepositories(signal),
+    enabled: canLoadRepos,
   });
 
   const totalBlobs = stores?.reduce((acc, s) => acc + (s.metrics?.blob_count ?? 0), 0) ?? 0;

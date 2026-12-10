@@ -121,3 +121,57 @@ func TestRPMParserBoundsCheck(t *testing.T) {
 		t.Fatalf("unexpected valid int32 array: %v", got)
 	}
 }
+
+func TestParseRPMLargeEpochUint64(t *testing.T) {
+	var buf bytes.Buffer
+	lead := make([]byte, 96)
+	copy(lead[:4], rpmLeadMagic)
+	buf.Write(lead)
+	buf.Write([]byte{0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0})
+	_ = binary.Write(&buf, binary.BigEndian, uint32(0))
+	_ = binary.Write(&buf, binary.BigEndian, uint32(0))
+
+	var store bytes.Buffer
+	var entries []rpmIndexEntry
+	addStr := func(tag uint32, s string) {
+		off := uint32(store.Len())
+		store.WriteString(s)
+		store.WriteByte(0)
+		entries = append(entries, rpmIndexEntry{tag: tag, typ: rpmTypeString, offset: off, count: 1})
+	}
+	addU32 := func(tag, val uint32) {
+		for store.Len()%4 != 0 {
+			store.WriteByte(0)
+		}
+		off := uint32(store.Len())
+		_ = binary.Write(&store, binary.BigEndian, val)
+		entries = append(entries, rpmIndexEntry{tag: tag, typ: rpmTypeInt32, offset: off, count: 1})
+	}
+	addStr(tagName, "big-epoch")
+	addStr(tagVersion, "1.0")
+	addStr(tagRelease, "1")
+	addU32(tagEpoch, 0x80000001)
+
+	buf.Write([]byte{0x8e, 0xad, 0xe8, 0x01, 0, 0, 0, 0})
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(entries)))
+	_ = binary.Write(&buf, binary.BigEndian, uint32(store.Len()))
+	for _, e := range entries {
+		_ = binary.Write(&buf, binary.BigEndian, e.tag)
+		_ = binary.Write(&buf, binary.BigEndian, e.typ)
+		_ = binary.Write(&buf, binary.BigEndian, e.offset)
+		_ = binary.Write(&buf, binary.BigEndian, e.count)
+	}
+	buf.Write(store.Bytes())
+
+	meta, err := ParseRPM(bytes.NewReader(buf.Bytes()))
+	if err != nil {
+		t.Fatalf("ParseRPM failed: %v", err)
+	}
+	const wantEpoch = uint64(0x80000001)
+	if meta.Epoch != wantEpoch {
+		t.Fatalf("Epoch = %d, want %d", meta.Epoch, wantEpoch)
+	}
+	if !strings.HasPrefix(meta.FullVersion(), "2147483649:") {
+		t.Fatalf("unexpected FullVersion: %s", meta.FullVersion())
+	}
+}

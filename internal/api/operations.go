@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,7 +85,9 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 	}
 
 	// Потоковые эндпоинты (CSV Dry-Run и Support ZIP)
-	r.Post("/api/v1/cleanup-policies/dry-run", s.handleCleanupDryRunCSV)
+	if s.ops.Cleanup != nil {
+		r.Post("/api/v1/cleanup-policies/dry-run", s.handleCleanupDryRunCSV)
+	}
 	r.Get("/api/v1/system/support-zip", s.handleSupportZIP)
 
 	// --- Content Selectors (CSEL -> PG SQL) ---
@@ -1151,6 +1154,10 @@ func (s *Server) loadOutboundProxySettings(ctx context.Context) httpclient.Proxy
 }
 
 func (s *Server) handleCleanupDryRunCSV(w http.ResponseWriter, r *http.Request) {
+	if s.ops == nil || s.ops.Cleanup == nil {
+		http.Error(w, "cleanup service is unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	p := PrincipalFromContext(r.Context())
 	if p == nil || !p.HasPermission("ar:settings:read") {
 		http.Error(w, "недостаточно прав", http.StatusForbidden)
@@ -1187,11 +1194,25 @@ func (s *Server) handleSupportZIP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "требуются права администратора", http.StatusForbidden)
 		return
 	}
+	if s.ops == nil || s.repoRT == nil {
+		http.Error(w, "support service is unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	var repoMgr = s.repoRT.Manager
+	auditLogs, err := s.sec.ListAuditLogs(r.Context(), "", "", 2000)
+	if err != nil {
+		s.logger.Warn("support-zip: failed to load audit logs", "err", err)
+	}
+	var buf bytes.Buffer
+	if err := support.GenerateSupportZIP(r.Context(), &buf, AppVersion, s.startedAt, s.cfg, s.blobMgr, repoMgr, s.ops.LogHub, auditLogs); err != nil {
+		s.logger.Error("support-zip generation failed", "err", err)
+		http.Error(w, "failed to generate support archive", http.StatusInternalServerError)
+		return
+	}
 	filename := fmt.Sprintf("artifact-registry-support-%s.zip", time.Now().UTC().Format("20060102-150405"))
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename=%q`, filename))
+	w.Header().Set("Content-Length", fmt.Sprintf("%d", buf.Len()))
 	w.WriteHeader(http.StatusOK)
-	var repoMgr = s.repoRT.Manager
-	auditLogs, _ := s.sec.ListAuditLogs(r.Context(), "", "", 2000)
-	_ = support.GenerateSupportZIP(r.Context(), w, AppVersion, s.startedAt, s.cfg, s.blobMgr, repoMgr, s.ops.LogHub, auditLogs)
+	_, _ = buf.WriteTo(w)
 }

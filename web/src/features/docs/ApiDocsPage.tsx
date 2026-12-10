@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Download, ExternalLink, FileCode2, Play, Search } from 'lucide-react';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 interface OpenAPISpec {
   info?: { title?: string; version?: string; description?: string };
@@ -117,6 +118,7 @@ function EndpointCard({
   path: string;
   op: OpenAPIOperation;
 }) {
+  const confirmAction = useConfirm();
   const [open, setOpen] = useState(false);
   const [paramValues, setParamValues] = useState<Record<string, string>>({});
   const reqSchema = op.requestBody?.content?.['application/json']?.schema;
@@ -130,6 +132,14 @@ function EndpointCard({
   const responses = op.responses ?? {};
 
   const runRequest = async () => {
+    if (method.toLowerCase() === 'delete') {
+      const ok = await confirmAction({
+        title: 'Подтверждение DELETE-запроса',
+        message: `Выполнить разрушающий запрос DELETE ${path}?`,
+        confirmLabel: 'Выполнить DELETE',
+      });
+      if (!ok) return;
+    }
     setRunning(true);
     setTryResult('');
     try {

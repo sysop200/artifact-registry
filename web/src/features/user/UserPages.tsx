@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Copy, KeyRound, Plus, Trash2, User } from 'lucide-react';
 import { api, ApiError, type MeResponse } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 export function ProfilePage({ me }: { me: MeResponse }) {
   const [cur, setCur] = useState('');
@@ -80,6 +81,7 @@ export function ProfilePage({ me }: { me: MeResponse }) {
 
 export function TokensPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: tokens = [] } = useQuery({
     queryKey: ['tokens'],
     queryFn: ({ signal }) => api.listTokens(signal),
@@ -182,7 +184,18 @@ export function TokensPage() {
                   {t.expires_at ? new Date(t.expires_at).toLocaleDateString('ru-RU') : 'Бессрочный'}
                 </td>
                 <td className="px-4 py-3 text-right">
-                  <button type="button" onClick={() => delMut.mutate(t.id)} className="p-1.5 rounded text-[var(--ar-danger)] cursor-pointer">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirmAction({
+                        title: 'Отзыв токена доступа',
+                        message: `Отозвать персональный токен «${t.name}» (${t.token_prefix}…)?`,
+                        confirmLabel: 'Отозвать',
+                      });
+                      if (ok) delMut.mutate(t.id);
+                    }}
+                    className="p-1.5 rounded text-[var(--ar-danger)] cursor-pointer"
+                  >
                     <Trash2 className="w-4 h-4" />
                   </button>
                 </td>

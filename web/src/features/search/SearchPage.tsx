@@ -16,6 +16,15 @@ function formatBytes(b = 0): string {
   return `${val.toFixed(1)} ${units[idx]}`;
 }
 
+function encodeAssetDownloadURL(repoName: string, assetPath: string): string {
+  const segs = assetPath
+    .split('/')
+    .filter(Boolean)
+    .map((s) => encodeURIComponent(s))
+    .join('/');
+  return segs ? `/repository/${encodeURIComponent(repoName)}/${segs}` : `/repository/${encodeURIComponent(repoName)}`;
+}
+
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [mode, setMode] = useState<'components' | 'assets'>('components');
@@ -27,7 +36,26 @@ export function SearchPage() {
 
   useEffect(() => {
     setQ(searchParams.get('q') ?? '');
+    setFormat(searchParams.get('format') ?? '');
+    setRepository(searchParams.get('repository') ?? '');
+    setVersion(searchParams.get('version') ?? '');
+    setSha256(searchParams.get('sha256') ?? '');
   }, [searchParams]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const next = new URLSearchParams();
+      if (q.trim()) next.set('q', q.trim());
+      if (format) next.set('format', format);
+      if (repository) next.set('repository', repository);
+      if (version.trim()) next.set('version', version.trim());
+      if (sha256.trim()) next.set('sha256', sha256.trim());
+      if (next.toString() !== searchParams.toString()) {
+        setSearchParams(next, { replace: true });
+      }
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [q, format, repository, version, sha256, searchParams, setSearchParams]);
 
   const { data: repos = [] } = useQuery({
     queryKey: ['repositories'],
@@ -225,7 +253,7 @@ export function SearchPage() {
                     <td className="px-4 py-3 text-right">
                       {c.assets.length > 0 && (
                         <a
-                          href={`/repository/${encodeURIComponent(c.repository_name)}/${c.assets[0].path}`}
+                          href={encodeAssetDownloadURL(c.repository_name, c.assets[0].path)}
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs hover:bg-[var(--ar-hover)] no-underline text-[var(--ar-text)]"
                         >
                           <Download className="w-3.5 h-3.5 text-[var(--ar-primary)]" />
@@ -272,7 +300,7 @@ export function SearchPage() {
                   </td>
                   <td className="px-4 py-3 text-right">
                     <a
-                      href={`/repository/${encodeURIComponent(a.repository_name || '')}/${a.path}`}
+                      href={encodeAssetDownloadURL(a.repository_name || '', a.path)}
                       className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[var(--ar-primary)] text-white text-xs no-underline"
                     >
                       <Download className="w-3.5 h-3.5" />

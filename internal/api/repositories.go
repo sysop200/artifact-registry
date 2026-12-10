@@ -284,11 +284,11 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 			}
 		}
 		if err := s.repoRT.Browse.RebuildRepository(ctx, repo.ID); err != nil {
-			return nil, huma.Error500InternalServerError(err.Error())
+			return nil, mapDomainErr(err)
 		}
 		if s.searchSvc != nil {
 			if err := s.searchSvc.RebuildRepository(ctx, repo.ID); err != nil {
-				return nil, huma.Error500InternalServerError(err.Error())
+				return nil, mapDomainErr(err)
 			}
 		}
 		s.sec.RecordAudit(ctx, p.Username, "", "repository", "rebuild-index", repo.Name, "success", nil)
@@ -815,14 +815,15 @@ func (s *Server) handleSearchAssetsDownload(w http.ResponseWriter, r *http.Reque
 		Limit:      2,
 	})
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		s.logger.Error("search assets download failed", "err", err)
+		http.Error(w, "internal server error", http.StatusInternalServerError)
 		return
 	}
 	if len(res.Items) == 0 {
 		http.NotFound(w, r)
 		return
 	}
-	target := fmt.Sprintf("/repository/%s/%s", res.Items[0].RepositoryName, res.Items[0].Path)
+	target := repository.BuildDownloadURL("", res.Items[0].RepositoryName, res.Items[0].Path)
 	http.Redirect(w, r, target, http.StatusFound)
 }
 

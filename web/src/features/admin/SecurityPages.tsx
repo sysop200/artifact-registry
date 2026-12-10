@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Database, Lock, Pencil, Plus, Save, Search, Shield, ShieldCheck, Trash2, UserCheck, Users, X } from 'lucide-react';
 import { api, ApiError, type PrivilegeRecord } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 function formatPrivilegeActions(raw?: string): string {
   const val = (raw ?? '*').trim();
@@ -69,6 +70,7 @@ function privilegeScopeHint(p: PrivilegeRecord): string {
 
 export function UsersPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: users = [] } = useQuery({
     queryKey: ['users'],
     queryFn: ({ signal }) => api.listUsers(signal),
@@ -198,7 +200,13 @@ export function UsersPage() {
                   {u.username !== 'admin' && (
                     <button
                       type="button"
-                      onClick={() => delMut.mutate(u.username)}
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Удаление пользователя',
+                          message: `Удалить пользователя «${u.username}»?`,
+                        });
+                        if (ok) delMut.mutate(u.username);
+                      }}
                       className="p-1.5 rounded text-[var(--ar-danger)] hover:bg-red-100 dark:hover:bg-red-950 cursor-pointer"
                     >
                       <Trash2 className="w-4 h-4" />
@@ -216,6 +224,7 @@ export function UsersPage() {
 
 export function RolesPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: roles = [] } = useQuery({
     queryKey: ['roles'],
     queryFn: ({ signal }) => api.listRoles(signal),
@@ -516,7 +525,18 @@ export function RolesPage() {
                       </button>
                     )}
                     {!r.read_only && r.name !== 'anonymous' && (
-                      <button type="button" title="Удалить роль" onClick={() => delMut.mutate(r.name)} className="p-1.5 rounded text-[var(--ar-danger)] hover:bg-red-100 dark:hover:bg-red-950 cursor-pointer">
+                      <button
+                        type="button"
+                        title="Удалить роль"
+                        onClick={async () => {
+                          const ok = await confirmAction({
+                            title: 'Удаление роли',
+                            message: `Удалить роль «${r.name}»?`,
+                          });
+                          if (ok) delMut.mutate(r.name);
+                        }}
+                        className="p-1.5 rounded text-[var(--ar-danger)] hover:bg-red-100 dark:hover:bg-red-950 cursor-pointer"
+                      >
                         <Trash2 className="w-4 h-4" />
                       </button>
                     )}
@@ -533,6 +553,7 @@ export function RolesPage() {
 
 export function PrivilegesPage() {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const { data: privs = [] } = useQuery({
     queryKey: ['privileges'],
     queryFn: ({ signal }) => api.listPrivileges(signal),
@@ -541,6 +562,7 @@ export function PrivilegesPage() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [type, setType] = useState('repository-view');
+  const [domain, setDomain] = useState('*');
   const [format, setFormat] = useState('*');
   const [repository, setRepository] = useState('*');
   const [actions, setActions] = useState('browse,read');
@@ -549,11 +571,12 @@ export function PrivilegesPage() {
 
   const createMut = useMutation({
     mutationFn: () => {
+      const cleanDomain = domain.trim() || '*';
       const properties: Record<string, string> =
         type === 'wildcard'
           ? { pattern }
           : type === 'application'
-          ? { domain: format, actions }
+          ? { domain: cleanDomain, actions }
           : { format, repository, actions };
       return api.createPrivilege({ name, description, type, properties });
     },
@@ -601,12 +624,15 @@ export function PrivilegesPage() {
         </div>
         {type === 'wildcard' ? (
           <input value={pattern} onChange={(e) => setPattern(e.target.value)} placeholder="Паттерн (напр. ar:repository-view:apt:*:read)" className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm font-mono" />
+        ) : type === 'application' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <input value={domain} onChange={(e) => setDomain(e.target.value)} placeholder="Домен (*, settings, users, blobstores, tasks...)" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
+            <input value={actions} onChange={(e) => setActions(e.target.value)} placeholder="Действия (read,add,edit,delete,*)" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
+          </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <input value={format} onChange={(e) => setFormat(e.target.value)} placeholder={type === 'application' ? 'Домен (users, blobstores...)' : 'Формат (*, apt, rpm, oci...)'} className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
-            {type !== 'application' && (
-              <input value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="Репозиторий (* или имя)" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
-            )}
+            <input value={format} onChange={(e) => setFormat(e.target.value)} placeholder="Формат (*, apt, rpm, oci...)" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
+            <input value={repository} onChange={(e) => setRepository(e.target.value)} placeholder="Репозиторий (* или имя)" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
             <input value={actions} onChange={(e) => setActions(e.target.value)} placeholder="Действия (browse,read,add,edit,delete,*)" className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm" />
           </div>
         )}
@@ -637,7 +663,17 @@ export function PrivilegesPage() {
                 </td>
                 <td className="px-4 py-3 text-right">
                   {!p.read_only && (
-                    <button type="button" onClick={() => delMut.mutate(p.name)} className="p-1.5 rounded text-[var(--ar-danger)] cursor-pointer">
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        const ok = await confirmAction({
+                          title: 'Удаление привилегии',
+                          message: `Удалить привилегию «${p.name}»?`,
+                        });
+                        if (ok) delMut.mutate(p.name);
+                      }}
+                      className="p-1.5 rounded text-[var(--ar-danger)] cursor-pointer"
+                    >
                       <Trash2 className="w-4 h-4" />
                     </button>
                   )}

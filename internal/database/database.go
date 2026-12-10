@@ -28,15 +28,21 @@ type FreezeGuard struct {
 }
 
 func (f *FreezeGuard) IsFrozen() bool {
+	if f == nil {
+		return false
+	}
 	return f.frozen.Load()
 }
 
 func (f *FreezeGuard) SetFrozen(v bool) {
+	if f == nil {
+		return
+	}
 	f.frozen.Store(v)
 }
 
 func (f *FreezeGuard) CheckWritable() error {
-	if f.frozen.Load() {
+	if f != nil && f.frozen.Load() {
 		return ErrReadOnlyFrozen
 	}
 	return nil

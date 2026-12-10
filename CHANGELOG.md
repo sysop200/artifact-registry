@@ -21,6 +21,25 @@
 
 ---
 
+## [1.1.8-4] — 2026-12-10
+
+### Исправлено (аудит Этап 3 — консистентность API/БД и UX)
+
+- **Консистентность API, БД и парсинга (`T3.2`):**
+  - В `internal/repository/bridge.go` (`hasPathTraversal`) проверка traversal переведена на по-сегментный разбор: легитимные имена вида `file..name.zip` больше не блокируются, а `..`, `%2e%2e`, `\` и NUL отклоняются.
+  - В `internal/repository/content.go`, `internal/search/service.go` и `internal/api/repositories.go` введён `BuildDownloadURL` с `url.PathEscape` для сегментов пути; `NormalizeAssetPath` отклоняет управляющие символы (`\r`, `\n`, control chars); в `ListAssetsByRepo` добавлено экранирование `\`/`%`/`_` для `LIKE ... ESCAPE '\'`.
+  - В `internal/repository/content.go` (`ListComponents`, `GetComponent`) и `internal/search/service.go` (`SearchComponents`) устранено проглатывание ошибок `Query`/`Scan`/`rows.Err()`.
+  - В `internal/api/operations.go`, `internal/support/support.go` и `internal/security/service.go` регистрация `POST /api/v1/cleanup-policies/dry-run` защищена проверкой `s.ops.Cleanup != nil`, `SupportZIP` формируется в буфер до отправки `200 OK` с проверкой ошибок закрытия архива, а лимит `ListAuditLogs` расширен до `2000`.
+  - В `internal/repository/browse.go`, `internal/search/service.go` и `internal/database/database.go` добавлен nil-безопасный freeze-гейт `Freeze.CheckWritable()` для `RebuildRepository`.
+  - В `internal/formats/rpm/parser.go` поле `RPMMetadata.Epoch` переведено с `int32` на `uint64` для исключения отрицательного переполнения при `epoch >= 2^31`.
+- **Frontend UX и исправления UI (`T3.1`):**
+  - Добавлены общие компоненты [ConfirmDialog.tsx](web/src/components/ConfirmDialog.tsx) (подтверждение всех операций удаления, отзывов токенов и `DELETE`-запросов в `ApiDocsPage`) и [Toast.tsx](web/src/components/Toast.tsx) с глобальным `MutationCache.onError` в `web/src/main.tsx`.
+  - В `web/src/features/search/SearchPage.tsx` добавлен debounce 400 мс и по-сегментный `encodeURIComponent` для ссылок скачивания; аналогичное экранирование добавлено в `web/src/features/browse/BrowsePage.tsx` вместе со `staleTime: 45_000` и `refetchOnWindowFocus: false` для `TreeBranch`.
+  - В `web/src/features/admin/OperationsPages.tsx` формы `HTTPProxyPage` и `EmailSMTPPage` синхронизируются с данными один раз без затирания редактируемого ввода при refetch; исправлен `applyEnvProxy`.
+  - В `web/src/features/admin/RepositoriesPage.tsx` исправлено противоречивое условие отображения TLS-цепочки, в `SecurityPages.tsx` (`PrivilegesPage`) выделен отдельный state `domain`, а в `WelcomePage.tsx` добавлен `enabled`-гвард для запроса репозиториев.
+
+---
+
 ## [1.1.8-3] — 2026-12-10
 
 ### Исправлено (аудит Этап 2 — надёжность бизнес-логики, конкурентность и лимиты)

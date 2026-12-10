@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -73,6 +74,45 @@ func NewHTTPBridge(rt *PluginRuntime, db *database.DB, principalFn PrincipalExtr
 	}
 }
 
+// hasPathTraversal проверяет сегменты raw/decoded путей на "..", backslash и control-символы.
+func hasPathTraversal(candidates ...string) bool {
+	for _, raw := range candidates {
+		if raw == "" {
+			continue
+		}
+		if hasTraversalSegments(raw) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasTraversalSegments(raw string) bool {
+	if strings.ContainsRune(raw, 0) || strings.Contains(raw, "\\") {
+		return true
+	}
+	for _, seg := range strings.Split(raw, "/") {
+		if seg == ".." {
+			return true
+		}
+		if strings.ContainsRune(seg, '%') {
+			unescaped, err := url.PathUnescape(seg)
+			if err != nil {
+				continue
+			}
+			if strings.ContainsRune(unescaped, 0) || strings.Contains(unescaped, "\\") {
+				return true
+			}
+			for _, sub := range strings.Split(unescaped, "/") {
+				if sub == ".." {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 // ServeHTTP реализует единый конвейер ТЗ §4.1.1 для /repository/{repoName}/{path...}.
 func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// 1. Заголовки безопасности для артефактов
@@ -86,8 +126,8 @@ func (h *HTTPBridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Защита от path traversal (сырой путь до нормализации роутером)
-	if strings.Contains(r.URL.RawPath, "..") || strings.Contains(r.URL.Path, "..") || strings.Contains(rawPath, "..") || strings.ContainsRune(rawPath, 0) {
+	// Защита от path traversal по сегментам пути (допускает легитимные имена вида file..name.zip)
+	if hasPathTraversal(r.URL.RawPath, r.URL.Path, rawPath) {
 		http.Error(w, "invalid path", http.StatusBadRequest)
 		return
 	}

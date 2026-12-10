@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -104,10 +105,15 @@ func parseBlobRef(ref string) (blobstore.BlobID, bool) {
 	return blobstore.BlobID{ID: idPart, CreatedAt: t.UTC()}, true
 }
 
-// NormalizeAssetPath очищает путь ассета, удаляя ведущие слэши и отклоняя path traversal.
+// NormalizeAssetPath очищает путь ассета, удаляя ведущие слэши и отклоняя path traversal и управляющие символы.
 func NormalizeAssetPath(raw string) (string, error) {
-	if strings.ContainsRune(raw, 0) || strings.Contains(raw, "\\") {
+	if strings.Contains(raw, "\\") {
 		return "", ErrInvalidPath
+	}
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", ErrInvalidPath
+		}
 	}
 	trimmed := strings.TrimPrefix(raw, "/")
 	if trimmed == "" {
@@ -125,6 +131,29 @@ func NormalizeAssetPath(raw string) (string, error) {
 		clean = append(clean, p)
 	}
 	return strings.Join(clean, "/"), nil
+}
+
+// BuildDownloadURL формирует экранированный URL скачивания ассета по имени репозитория и пути.
+func BuildDownloadURL(baseURL, repoName, assetPath string) string {
+	escRepo := url.PathEscape(repoName)
+	clean := strings.TrimPrefix(assetPath, "/")
+	if clean == "" {
+		return fmt.Sprintf("%s/repository/%s", baseURL, escRepo)
+	}
+	parts := strings.Split(clean, "/")
+	escParts := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		escParts = append(escParts, url.PathEscape(seg))
+	}
+	return fmt.Sprintf("%s/repository/%s/%s", baseURL, escRepo, strings.Join(escParts, "/"))
+}
+
+func escapeLikePrefix(prefix string) string {
+	replacer := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+	return replacer.Replace(prefix)
 }
 
 // PutAsset потоково сохраняет бинарные данные в FileBlobStore и атомарно обновляет PostgreSQL.
@@ -324,7 +353,7 @@ func (c *ContentService) PutAsset(ctx context.Context, repo *Repository, req Put
 		out.Asset.ContentType = out.Blob.ContentType
 		cs := out.Blob.Checksums
 		out.Asset.Checksums = &cs
-		out.Asset.DownloadURL = fmt.Sprintf("%s/repository/%s/%s", c.baseURL, repo.Name, out.Asset.Path)
+		out.Asset.DownloadURL = BuildDownloadURL(c.baseURL, repo.Name, out.Asset.Path)
 		out.Asset.Attributes = map[string]any{}
 		_ = json.Unmarshal(outAttrs, &out.Asset.Attributes)
 		return nil
@@ -500,7 +529,7 @@ func (c *ContentService) LinkExistingBlob(ctx context.Context, repo *Repository,
 		out.Asset.ContentType = out.Blob.ContentType
 		cs := out.Blob.Checksums
 		out.Asset.Checksums = &cs
-		out.Asset.DownloadURL = fmt.Sprintf("%s/repository/%s/%s", c.baseURL, repo.Name, out.Asset.Path)
+		out.Asset.DownloadURL = BuildDownloadURL(c.baseURL, repo.Name, out.Asset.Path)
 		out.Asset.Attributes = map[string]any{}
 		_ = json.Unmarshal(outAttrs, &out.Asset.Attributes)
 		return nil
@@ -575,7 +604,7 @@ func (c *ContentService) scanAssetWithBlob(row rowScanner) (*AssetWithBlob, erro
 	out.Asset.ContentType = out.Blob.ContentType
 	cs := out.Blob.Checksums
 	out.Asset.Checksums = &cs
-	out.Asset.DownloadURL = fmt.Sprintf("%s/repository/%s/%s", c.baseURL, out.Asset.RepositoryName, out.Asset.Path)
+	out.Asset.DownloadURL = BuildDownloadURL(c.baseURL, out.Asset.RepositoryName, out.Asset.Path)
 	return &out, nil
 }
 
@@ -629,12 +658,16 @@ func (c *ContentService) OpenAssetBlobRange(ctx context.Context, ab *AssetWithBl
 
 // ListAssetsByRepo возвращает список ассетов репозитория (опционально с фильтром по kind и prefix).
 func (c *ContentService) ListAssetsByRepo(ctx context.Context, repoID uuid.UUID, kind, prefix string) ([]AssetWithBlob, error) {
+	escapedPrefix := ""
+	if prefix != "" {
+		escapedPrefix = escapeLikePrefix(prefix)
+	}
 	rows, err := c.db.Pool.Query(ctx, selectAssetWithBlobBase+`
 		WHERE a.repository_id = $1
 		  AND ($2 = '' OR a.kind = $2)
-		  AND ($3 = '' OR a.path LIKE $3 || '%')
+		  AND ($3 = '' OR a.path LIKE $3 || '%' ESCAPE '\')
 		ORDER BY a.path ASC
-	`, repoID, kind, prefix)
+	`, repoID, kind, escapedPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -704,18 +737,26 @@ func (c *ContentService) ListComponents(ctx context.Context, repoID uuid.UUID, l
 
 	// Подгружаем ассеты одним запросом
 	aRows, err := c.db.Pool.Query(ctx, selectAssetWithBlobBase+` WHERE a.component_id = ANY($1) ORDER BY a.path ASC`, compIDs)
-	if err == nil {
-		defer aRows.Close()
-		byComp := make(map[uuid.UUID][]Asset, len(compIDs))
-		for aRows.Next() {
-			if ab, scanErr := c.scanAssetWithBlob(aRows); scanErr == nil && ab.Asset.ComponentID != nil {
-				byComp[*ab.Asset.ComponentID] = append(byComp[*ab.Asset.ComponentID], ab.Asset)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("list component assets: %w", err)
+	}
+	defer aRows.Close()
+	byComp := make(map[uuid.UUID][]Asset, len(compIDs))
+	for aRows.Next() {
+		ab, scanErr := c.scanAssetWithBlob(aRows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan component asset: %w", scanErr)
 		}
-		for i := range list {
-			if assets, ok := byComp[list[i].ID]; ok {
-				list[i].Assets = assets
-			}
+		if ab.Asset.ComponentID != nil {
+			byComp[*ab.Asset.ComponentID] = append(byComp[*ab.Asset.ComponentID], ab.Asset)
+		}
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate component assets: %w", err)
+	}
+	for i := range list {
+		if assets, ok := byComp[list[i].ID]; ok {
+			list[i].Assets = assets
 		}
 	}
 	return list, nil
@@ -751,13 +792,19 @@ func (c *ContentService) GetComponent(ctx context.Context, componentID uuid.UUID
 	comp.Assets = []Asset{}
 
 	aRows, err := c.db.Pool.Query(ctx, selectAssetWithBlobBase+` WHERE a.component_id = $1 ORDER BY a.path ASC`, comp.ID)
-	if err == nil {
-		defer aRows.Close()
-		for aRows.Next() {
-			if ab, scanErr := c.scanAssetWithBlob(aRows); scanErr == nil {
-				comp.Assets = append(comp.Assets, ab.Asset)
-			}
+	if err != nil {
+		return nil, fmt.Errorf("list assets for component %s: %w", comp.ID, err)
+	}
+	defer aRows.Close()
+	for aRows.Next() {
+		ab, scanErr := c.scanAssetWithBlob(aRows)
+		if scanErr != nil {
+			return nil, fmt.Errorf("scan asset for component %s: %w", comp.ID, scanErr)
 		}
+		comp.Assets = append(comp.Assets, ab.Asset)
+	}
+	if err := aRows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate assets for component %s: %w", comp.ID, err)
 	}
 	return &comp, nil
 }

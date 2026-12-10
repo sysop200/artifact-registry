@@ -34,6 +34,7 @@ import {
   type RepositoryRecord,
   type TLSCheckResult,
 } from '../../api/client';
+import { useConfirm } from '../../components/ConfirmDialog';
 
 function UpstreamTLSChecker({
   remoteURL,
@@ -166,7 +167,7 @@ function UpstreamTLSChecker({
         </div>
       )}
 
-      {result && (!result.trusted || result.chain.length > 0) && !result.trusted && (
+      {result && !result.trusted && (
         <div className="p-3 rounded-lg border border-[var(--ar-warning)] bg-[var(--ar-surface)] space-y-2 text-xs">
           {result.error && (
             <div className="text-[var(--ar-danger)] font-mono break-all">Причина: {result.error}</div>
@@ -270,6 +271,7 @@ function splitCSV(raw: string): string[] {
 
 export function RepositoriesPage({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
+  const confirmAction = useConfirm();
   const canCreateRepo =
     me.authenticated &&
     !me.user?.anonymous &&
@@ -1652,8 +1654,12 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                         {hasPermission(me.user, `ar:repository-admin:${r.format}:${r.name}:delete`) && (
                           <button
                             type="button"
-                            onClick={() => {
-                              if (confirm(`Удалить репозиторий «${r.name}» и все его артефакты?`)) {
+                            onClick={async () => {
+                              const ok = await confirmAction({
+                                title: 'Удаление репозитория',
+                                message: `Удалить репозиторий «${r.name}» и все его артефакты?`,
+                              });
+                              if (ok) {
                                 deleteMut.mutate(r.name);
                               }
                             }}

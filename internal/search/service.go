@@ -231,6 +231,9 @@ func (s *Service) IndexComponent(ctx context.Context, componentID uuid.UUID) err
 
 // RebuildRepository полностью перестраивает search_index для всех компонентов репозитория.
 func (s *Service) RebuildRepository(ctx context.Context, repoID uuid.UUID) error {
+	if err := s.db.Freeze.CheckWritable(); err != nil {
+		return err
+	}
 	if _, err := s.db.Pool.Exec(ctx, `DELETE FROM search_index WHERE repository_id = $1`, repoID); err != nil {
 		return err
 	}
@@ -401,33 +404,40 @@ func (s *Service) SearchComponents(ctx context.Context, p *security.Principal, q
 			WHERE a.component_id = ANY($1)
 			ORDER BY a.path ASC
 		`, compIDs)
-		if err == nil {
-			defer aRows.Close()
-			byComp := make(map[uuid.UUID][]repository.Asset)
-			for aRows.Next() {
-				var (
-					a       repository.Asset
-					csRaw   []byte
-					attrRaw []byte
-				)
-				if aRows.Scan(
-					&a.ID, &a.RepositoryID, &a.RepositoryName, &a.Format, &a.ComponentID, &a.AssetBlobID,
-					&a.Path, &a.Kind, &a.BlobSize, &a.ContentType, &csRaw, &attrRaw,
-					&a.LastDownloaded, &a.CreatedAt, &a.UpdatedAt,
-				) == nil && a.ComponentID != nil {
-					var cs blobstore.Checksums
-					_ = json.Unmarshal(csRaw, &cs)
-					a.Checksums = &cs
-					a.Attributes = map[string]any{}
-					_ = json.Unmarshal(attrRaw, &a.Attributes)
-					a.DownloadURL = fmt.Sprintf("%s/repository/%s/%s", s.baseURL, a.RepositoryName, a.Path)
-					byComp[*a.ComponentID] = append(byComp[*a.ComponentID], a)
-				}
+		if err != nil {
+			return nil, fmt.Errorf("search component assets: %w", err)
+		}
+		defer aRows.Close()
+		byComp := make(map[uuid.UUID][]repository.Asset)
+		for aRows.Next() {
+			var (
+				a       repository.Asset
+				csRaw   []byte
+				attrRaw []byte
+			)
+			if err := aRows.Scan(
+				&a.ID, &a.RepositoryID, &a.RepositoryName, &a.Format, &a.ComponentID, &a.AssetBlobID,
+				&a.Path, &a.Kind, &a.BlobSize, &a.ContentType, &csRaw, &attrRaw,
+				&a.LastDownloaded, &a.CreatedAt, &a.UpdatedAt,
+			); err != nil {
+				return nil, fmt.Errorf("scan search component asset: %w", err)
 			}
-			for i := range items {
-				if al, ok := byComp[items[i].ID]; ok {
-					items[i].Assets = al
-				}
+			if a.ComponentID != nil {
+				var cs blobstore.Checksums
+				_ = json.Unmarshal(csRaw, &cs)
+				a.Checksums = &cs
+				a.Attributes = map[string]any{}
+				_ = json.Unmarshal(attrRaw, &a.Attributes)
+				a.DownloadURL = repository.BuildDownloadURL(s.baseURL, a.RepositoryName, a.Path)
+				byComp[*a.ComponentID] = append(byComp[*a.ComponentID], a)
+			}
+		}
+		if err := aRows.Err(); err != nil {
+			return nil, fmt.Errorf("iterate search component assets: %w", err)
+		}
+		for i := range items {
+			if al, ok := byComp[items[i].ID]; ok {
+				items[i].Assets = al
 			}
 		}
 	}
@@ -538,7 +548,7 @@ func (s *Service) SearchAssets(ctx context.Context, p *security.Principal, q Que
 		a.Checksums = &cs
 		a.Attributes = map[string]any{}
 		_ = json.Unmarshal(attrRaw, &a.Attributes)
-		a.DownloadURL = fmt.Sprintf("%s/repository/%s/%s", s.baseURL, a.RepositoryName, a.Path)
+		a.DownloadURL = repository.BuildDownloadURL(s.baseURL, a.RepositoryName, a.Path)
 		items = append(items, a)
 	}
 	if err := rows.Err(); err != nil {

@@ -67,7 +67,7 @@ type ChangelogEntry struct {
 // RPMMetadata содержит метаданные, извлечённые из бинарного заголовка .rpm на чистом Go.
 type RPMMetadata struct {
 	Name          string           `json:"name"`
-	Epoch         int32            `json:"epoch"`
+	Epoch         uint64           `json:"epoch"`
 	Version       string           `json:"version"`
 	Release       string           `json:"release"`
 	Arch          string           `json:"arch"`
@@ -179,7 +179,7 @@ func ParseRPM(r io.Reader) (*RPMMetadata, error) {
 			meta.Release = readCString(store, e.offset)
 		case tagEpoch:
 			if v, ok := readInt32(store, e.offset); ok {
-				meta.Epoch = int32(v)
+				meta.Epoch = uint64(v)
 			}
 		case tagSummary:
 			meta.Summary = readCString(store, e.offset)
