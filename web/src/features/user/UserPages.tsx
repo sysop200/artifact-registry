@@ -80,7 +80,10 @@ export function ProfilePage({ me }: { me: MeResponse }) {
 
 export function TokensPage() {
   const qc = useQueryClient();
-  const { data: tokens = [] } = useQuery({ queryKey: ['tokens'], queryFn: api.listTokens });
+  const { data: tokens = [] } = useQuery({
+    queryKey: ['tokens'],
+    queryFn: ({ signal }) => api.listTokens(signal),
+  });
   const [name, setName] = useState('');
   const [days, setDays] = useState('90');
   const [plainToken, setPlainToken] = useState('');

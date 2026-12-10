@@ -1,0 +1,73 @@
+# Задачи по исправлению кода (Аудит -> ветка релизов `1.1.8-*`)
+
+- **Дата старта:** 2026-12-10
+- **Основание:** [AUDIT_REPORT.md](AUDIT_REPORT.md), [REFACTORING_PLAN.md](REFACTORING_PLAN.md)
+- **Версионирование:** каждый завершённый этап проверяется на лабораторном стенде (`172.31.6.8` сервер + `172.31.6.9` клиент) и фиксируется версией **`1.1.8-<этап+1>`**:
+  - Этап 0 -> `1.1.8-1`
+  - Этап 1 -> `1.1.8-2`
+  - Этап 2 -> `1.1.8-3`
+  - Этап 3 -> `1.1.8-4`
+  - Этап 4 -> `1.1.8-5`
+  - Этап 5 -> `1.1.8-6`
+
+---
+
+## Этап 0 — Quick Wins: критичные для данных, OOM и запуска (`1.1.8-1`) ✅
+
+- [x] **T0.1 (`ARCH-01`):** Синхронный `net.Listen` (+ проверка `tls.LoadX509KeyPair` и `ServeTLS` при TLS) в `Server.Start()` ([internal/api/server.go](../../internal/api/server.go)) с пробросом ошибки бинда в lifecycle; добавлен тест `TestServerStartPortConflict`.
+- [x] **T0.2 (`CORE-02`):** `defer recover()` в `executeAsync` планировщика ([internal/scheduler/scheduler.go](../../internal/scheduler/scheduler.go)) со статусом `failed`; проверка `ok` из `Registry().Get` в `tasks_v1.go`; добавлен тест `TestExecuteAsyncPanicRecovery`.
+- [x] **T0.3 (`CORE-01`, `BUG-03`):** В GC-задачах ([internal/scheduler/tasks_v1.go](../../internal/scheduler/tasks_v1.go)) добавлена обработка ошибок `ListAssetsByRepo`, `OpenAssetBlob`, `io.ReadAll`, `os.ReadDir`, `db.Pool.Exec`, `rows.Err()`; при ошибке чтения манифестов репозиторий не чистится; лимит чтения манифеста в `oci.gc-unreferenced-blobs` увеличен до `64 МиБ` с пропуском репозитория при превышении.
+- [x] **T0.4 (`FMT-01`):** Bounds-check и лимит `maxRPMArrayElements` в `readStringArray` и `readInt32Array` ([internal/formats/rpm/parser.go](../../internal/formats/rpm/parser.go)) до `make(..., count)`; добавлен тест `TestRPMParserBoundsCheck`.
+- [x] **T0.5 (`FMT-02`):** GPG fail-closed ([internal/formats/apt/mirror.go](../../internal/formats/apt/mirror.go), [internal/formats/rpm/mirror.go](../../internal/formats/rpm/mirror.go), [internal/repository/manager.go](../../internal/repository/manager.go)): ошибка конфигурации при `VerifyUpstreamGPG=true` и пустом `UpstreamGPGKey` в `normalizeBaseConfig` и `Discover`; добавлены тесты `TestNormalizeBaseConfigMirrorGPGFailClosed`, `TestMirrorDiscoverGPGFailClosed`.
+- [x] **T0.6 (`FMT-04`):** В OCI Proxy ([internal/formats/oci/proxy.go](../../internal/formats/oci/proxy.go)) выделен `fetchVerifiedUpstreamBlob` со стримингом во временный файл и сверкой SHA-256 с `digest` до `PutAsset` (при mismatch — `502` без кэширования); добавлен тест `TestFetchVerifiedUpstreamBlob`.
+- [x] **T0.7 (`ARCH-03`, `BUG-04`):** В `runResetPassword` ([cmd/artifact-registry/main.go](../../cmd/artifact-registry/main.go)) добавлена обработка ошибок `LoadOrCreateMasterKey` и `os.WriteFile`.
+- [x] **T0.8 (`FE-01`):** Поддержка `signal?: AbortSignal` в read-методах `api` ([web/src/api/client.ts](../../web/src/api/client.ts)) и проброс `{ signal }` во всех `useQuery`; `mountedRef` в `UpstreamTLSChecker` ([web/src/features/admin/RepositoriesPage.tsx](../../web/src/features/admin/RepositoriesPage.tsx)).
+- [x] **Верификация `1.1.8-1`:** `go vet ./...`, `go test -race -count=1 ./...` (18/18 PASS), `tsc` + `vite build`, `govulncheck ./...` (0 CVE), `npm audit --audit-level=high` (pass), собраны `.deb`/`.rpm` в `dist/`, развёрнут на `172.31.6.8` (`artifact-registry 1.1.8-1`), проверены на `172.31.6.8` (синхронный отказ при занятом порту `exit_code=1` с откатом фаз, `HTTP 400` на `verify_upstream_gpg=true` без ключа) и на клиенте `172.31.6.9` (`https://repo.cisec.local` headers, `dnf makecache`/`repoquery`, `docker pull` + `docker run`).
+
+---
+
+## Этап 1 — Безопасность и целостность цепочки доверия (`1.1.8-2`)
+
+- [ ] **T1.1 (`FMT-03`):** Сверка SHA-256 загружаемых индексов `Packages` / `primary.xml` с подписанным `rel.Files` / `repomd.xml`.
+- [ ] **T1.2 (`ARCH-02`):** При полном совпадении XFF с `trusted_proxies` не переписывать `RemoteAddr`; loopback-доступ к `/metrics` только по фактическому peer-IP.
+- [ ] **T1.3 (`CORE-06`, `BUG-02`, `FMT-15`, `CORE-24`):** Фильтрация прав по `PAT scopes`; роутинг `ar_pat_` в Basic-аутентификации на `AuthenticatePAT`; учёт/аудит неудачных PAT-попыток; пиннинг `SigningMethodHS256` в `oci/token.go`.
+- [ ] **T1.4 (`CORE-05`, `CORE-07`, `CORE-09`, `CORE-12`, `ARCH-11`, `FMT-16`):** Единая санитизация proxy/mirror-конфига + запрет `userinfo` в `RemoteURL`; санитизация CRLF и строгий `STARTTLS` в email; LRU-вытеснение в `ratelimit.go`; `len(jwt_secret) >= 32` при непустом значении; хранение GPG passphrase в `SecretBox` и маскирование приватного ключа.
+- [ ] **Верификация `1.1.8-2`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+
+---
+
+## Этап 2 — Надёжность бизнес-логики, конкурентность и лимиты (`1.1.8-3`)
+
+- [ ] **T2.1 (`CORE-03`, `FMT-17`):** Атомарность `WritePolicyAllowOnce` в транзакции (fail-closed) и устранение KV-race в `apt.go`.
+- [ ] **T2.2 (`CORE-04`, `BUG-06`):** Учёт и отмена `*time.Timer` для `once`-задач, проверка `Enabled` в `RunNow`, логирование просроченных `once`.
+- [ ] **T2.3 (`FMT-06`, `FMT-08`):** Корректный выбор версии и проверка `dist` при `npm publish`; per-upload lock для OCI chunked upload + проверка ошибки финального `PUT`.
+- [ ] **T2.4 (`FMT-05`, `FMT-07`, `FMT-09`, `FMT-10`, `FMT-11`, `FMT-12`):** Сквозной `MaxUploadSize` (`apt`/`rpm`/`raw`/`proxy`/OCI blob), счётчик распакованных байтов и max entries в `streamParsePrimaryXML`, проверка квот в `PutAsset`/`ChunkedUploader`, потоковая подпись в `re_sign`.
+- [ ] **T2.5 (`CORE-08`, `CORE-13`, `BUG-01`, `CORE-21`, `FMT-13`, `FMT-18`):** `mapDomainErr` `default -> 500` с `request_id`; проверка имени до `StoreSecret` (или откат при `23505`); проброс ошибки `UpdateSecret`; валидация regex-фильтров зеркал; удаление обходного `tls.DialWithDialer` и лог невалидных PEM в `TrustStore`.
+- [ ] **Верификация `1.1.8-3`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+
+---
+
+## Этап 3 — Консистентность API/БД и UX (`1.1.8-4`)
+
+- [ ] **T3.1 (`FE-02`..`FE-07`, `FE-10`..`FE-12`, `FE-16`):** Debounce 300–500 мс в поиске; фикс перезаписи форм при refetch и `applyEnvProxy`; единый `ConfirmDialog`; глобальный `MutationCache` `onError`-тост; `encodeURIComponent` для сегментов скачивания; фикс условий в `RepositoriesPage` и state `domain` в `PrivilegesPage`; `staleTime` + `refetchOnWindowFocus: false` в `BrowsePage`; `enabled`-гвард в `WelcomePage`.
+- [ ] **T3.2 (`CORE-14`, `CORE-18`, `CORE-19`, `CORE-20`, `CORE-22`, `CORE-26`, `FMT-19`, `FMT-20`):** Сегментный traversal-guard; `url.PathEscape` в URL; экранирование `%`/`_` в `LIKE`; guard на raw-маршруте `dry-run`; буферизация `SupportZIP` до `WriteHeader` + лимит аудита; проверка `rows.Err()`; `uint64`/clamp для `Epoch`; freeze-гейт/исключение для rebuild-задач.
+- [ ] **Верификация `1.1.8-4`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+
+---
+
+## Этап 4 — Рефакторинг архитектуры и удаление мёртвого кода (`1.1.8-5`)
+
+- [ ] **T4.1 (`FMT-21`, `DUP-01`..`DUP-03`):** Shared-слой для `apt` и `rpm` (upload-size, verify-gpg, repo-lock, KV-backfill, rebuild-metadata).
+- [ ] **T4.2 (`CORE-15`, `CORE-23`, `DUP-05`, `CORE-11`, `ARCH-16`):** TTL-кэш принципала в `VerifySessionJWT`; `sort.Slice` в `Manager.List()`; `chi WrapResponseWriter`; локальный spool для аудита; таймауты приёма тела для загрузочных роутов.
+- [ ] **T4.3 (`FE-08`, `FE-09`, `FE-13`):** Разбиение `RepositoriesPage.tsx`, `OperationsPages.tsx`, `SecurityPages.tsx`; вынос `formatBytes` и `getCSRFCookie`; типизация `SearchParams`/`LoginResponse`/`uploadComponent`; очистка/приведение `i18n`.
+- [ ] **T4.4 (`DEAD-01`..`DEAD-06`, `CORE-27`):** Удаление `blobMeta`, алиасов `formats/plugin.go`, `selector.Evaluate`, `mime.Detect`, неиспользуемых методов `client.ts`; аудит маршрута `/api/v1/search/assets/download`.
+- [ ] **Верификация `1.1.8-5`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+
+---
+
+## Этап 5 — Гигиена сборки, конфигов и документации (`1.1.8-6`)
+
+- [ ] **T5.1 (`ARCH-05`, `ARCH-06`, `ARCH-08`, `BUG-05`, `FE-14`, `FE-15`):** `go mod tidy`; `Makefile` (`lint`, `PG_BIN`, `.gitkeep` в `clean`); `build-packages.sh` (универсальный sed версии, `postgresql >= 16`); `tsconfig` (`noUnusedLocals`/`noUnusedParameters`); `package.json` версия; CI-проверка PR.
+- [ ] **T5.2 (`ARCH-07`, `ARCH-09`..`ARCH-15`, `CORE-16`, `CORE-17`, `CONTRA-05`..`CONTRA-10`):** Синхронизация примеров конфигов (`trusted_proxies`, `metrics_public`, дефолты) и `systemd`-юнитов; логирование ошибок Фазы 8 и advisory lock; второй сигнал и таймаут rollback; фикс `down`-миграции `00005`; статус `GET /api/v1/system/read-only`.
+- [ ] **T5.3 (`CONTRA-01`..`CONTRA-04`, `CONTRA-07`, `CONTRA-08`, `CONTRA-10`):** Актуализация версии, списка миграций (`00001`–`00006`), `/api/openapi` + `/api/schemas`, `EPL-2.0`, 11 задач и описания `blobstore.cleanup-unused` в документации.
+- [ ] **Верификация `1.1.8-6`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.

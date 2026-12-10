@@ -34,7 +34,7 @@ export function App() {
   const qc = useQueryClient();
   const { data: me, isLoading } = useQuery({
     queryKey: ['me'],
-    queryFn: api.me,
+    queryFn: ({ signal }) => api.me(signal),
     retry: false,
   });
 

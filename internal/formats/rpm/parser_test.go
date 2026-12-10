@@ -105,3 +105,19 @@ func TestParseRPM(t *testing.T) {
 		t.Fatalf("unexpected filelists xml: %s", fl)
 	}
 }
+
+func TestRPMParserBoundsCheck(t *testing.T) {
+	store := []byte("one\x00two\x00")
+	if got := readStringArray(store, 0, 0xFFFFFFFF); got != nil {
+		t.Fatalf("expected nil for out-of-bounds string count, got %v", got)
+	}
+	if got := readInt32Array(make([]byte, 8), 0, 0xFFFFFFFF); got != nil {
+		t.Fatalf("expected nil for out-of-bounds int32 count, got %v", got)
+	}
+	if got := readStringArray(store, 0, 2); len(got) != 2 || got[0] != "one" || got[1] != "two" {
+		t.Fatalf("unexpected valid string array: %v", got)
+	}
+	if got := readInt32Array([]byte{0, 0, 0, 1, 0, 0, 0, 2}, 0, 2); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("unexpected valid int32 array: %v", got)
+	}
+}

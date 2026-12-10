@@ -57,7 +57,7 @@ export function Layout({ me }: LayoutProps) {
 
   const { data: repos = [] } = useQuery({
     queryKey: ['repositories'],
-    queryFn: api.listRepositories,
+    queryFn: ({ signal }) => api.listRepositories(signal),
     enabled: Boolean(me.authenticated || me.anonymous.enabled),
   });
 

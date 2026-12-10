@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -29,7 +30,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.7-2"
+var AppVersion = "1.1.8-1"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -95,15 +96,24 @@ func (s *Server) Handler() http.Handler { return s.router }
 
 func (s *Server) Start() error {
 	s.logger.Info("starting HTTP server", "addr", s.cfg.Addr(), "tls", s.cfg.Server.TLS.Enabled)
-	go func() {
-		var err error
-		if s.cfg.Server.TLS.Enabled {
-			err = s.httpServer.ListenAndServeTLS(s.cfg.Server.TLS.CertFile, s.cfg.Server.TLS.KeyFile)
-		} else {
-			err = s.httpServer.ListenAndServe()
+	if s.cfg.Server.TLS.Enabled {
+		if _, err := tls.LoadX509KeyPair(s.cfg.Server.TLS.CertFile, s.cfg.Server.TLS.KeyFile); err != nil {
+			return fmt.Errorf("load TLS keypair: %w", err)
 		}
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			s.logger.Error("HTTP server crashed", "error", err)
+	}
+	ln, err := net.Listen("tcp", s.cfg.Addr())
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", s.cfg.Addr(), err)
+	}
+	go func() {
+		var serveErr error
+		if s.cfg.Server.TLS.Enabled {
+			serveErr = s.httpServer.ServeTLS(ln, s.cfg.Server.TLS.CertFile, s.cfg.Server.TLS.KeyFile)
+		} else {
+			serveErr = s.httpServer.Serve(ln)
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			s.logger.Error("HTTP server crashed", "error", serveErr)
 		}
 	}()
 	return nil

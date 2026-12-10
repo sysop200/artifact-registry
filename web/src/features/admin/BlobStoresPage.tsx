@@ -25,7 +25,7 @@ export function BlobStoresPage() {
   const qc = useQueryClient();
   const { data: stores = [], isLoading, error } = useQuery({
     queryKey: ['blobstores'],
-    queryFn: api.listBlobStores,
+    queryFn: ({ signal }) => api.listBlobStores(signal),
   });
 
   const [editingStore, setEditingStore] = useState<BlobStoreRecord | null>(null);

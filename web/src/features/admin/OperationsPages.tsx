@@ -25,8 +25,15 @@ import { api, ApiError, type ScheduledTaskRecord } from '../../api/client';
 
 export function TasksPage() {
   const qc = useQueryClient();
-  const { data: types = [] } = useQuery({ queryKey: ['task-types'], queryFn: api.listTaskTypes });
-  const { data: tasks = [] } = useQuery({ queryKey: ['tasks'], queryFn: api.listTasks, refetchInterval: 5000 });
+  const { data: types = [] } = useQuery({
+    queryKey: ['task-types'],
+    queryFn: ({ signal }) => api.listTaskTypes(signal),
+  });
+  const { data: tasks = [] } = useQuery({
+    queryKey: ['tasks'],
+    queryFn: ({ signal }) => api.listTasks(signal),
+    refetchInterval: 5000,
+  });
 
   const [editingTask, setEditingTask] = useState<ScheduledTaskRecord | null>(null);
   const [name, setName] = useState('');
@@ -63,13 +70,13 @@ export function TasksPage() {
 
   const { data: execs = [] } = useQuery({
     queryKey: ['task-execs', selectedTaskId],
-    queryFn: () => api.listTaskExecutions(selectedTaskId!),
+    queryFn: ({ signal }) => api.listTaskExecutions(selectedTaskId!, signal),
     enabled: Boolean(selectedTaskId),
     refetchInterval: 3000,
   });
   const { data: logData } = useQuery({
     queryKey: ['task-logs', selectedTaskId],
-    queryFn: () => api.getTaskLogs(selectedTaskId!),
+    queryFn: ({ signal }) => api.getTaskLogs(selectedTaskId!, signal),
     enabled: Boolean(selectedTaskId),
     refetchInterval: 3000,
   });
@@ -271,7 +278,10 @@ function sslSourceLabel(sourceType?: string): string {
 
 export function SSLCertificatesPage() {
   const qc = useQueryClient();
-  const { data: certs = [] } = useQuery({ queryKey: ['ssl-certs'], queryFn: api.listSSLCerts });
+  const { data: certs = [] } = useQuery({
+    queryKey: ['ssl-certs'],
+    queryFn: ({ signal }) => api.listSSLCerts(signal),
+  });
   const [hostPort, setHostPort] = useState('');
   const [note, setNote] = useState('');
   const [pem, setPem] = useState('');
@@ -506,7 +516,10 @@ export function SSLCertificatesPage() {
 
 export function HTTPProxyPage() {
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ['http-proxy'], queryFn: api.getHTTPProxy });
+  const { data } = useQuery({
+    queryKey: ['http-proxy'],
+    queryFn: ({ signal }) => api.getHTTPProxy(signal),
+  });
   const [enabled, setEnabled] = useState(false);
   const [httpProxy, setHttpProxy] = useState('');
   const [httpsProxy, setHttpsProxy] = useState('');
@@ -646,7 +659,10 @@ export function HTTPProxyPage() {
 }
 
 export function EmailSMTPPage() {
-  const { data } = useQuery({ queryKey: ['smtp'], queryFn: api.getSMTP });
+  const { data } = useQuery({
+    queryKey: ['smtp'],
+    queryFn: ({ signal }) => api.getSMTP(signal),
+  });
   const [host, setHost] = useState('');
   const [port, setPort] = useState('587');
   const [username, setUsername] = useState('');
@@ -703,7 +719,10 @@ export function EmailSMTPPage() {
 
 export function WebhooksPage() {
   const qc = useQueryClient();
-  const { data: hooks = [] } = useQuery({ queryKey: ['webhooks'], queryFn: api.listWebhooks });
+  const { data: hooks = [] } = useQuery({
+    queryKey: ['webhooks'],
+    queryFn: ({ signal }) => api.listWebhooks(signal),
+  });
   const [name, setName] = useState('');
   const [url, setUrl] = useState('');
   const [secret, setSecret] = useState('');
@@ -758,13 +777,16 @@ export function SupportLogsPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'audit' ? 'audit' : 'system';
 
-  const { data: lvl } = useQuery({ queryKey: ['log-level'], queryFn: api.getLogLevel });
+  const { data: lvl } = useQuery({
+    queryKey: ['log-level'],
+    queryFn: ({ signal }) => api.getLogLevel(signal),
+  });
   const {
     data: sysLogs = [],
     refetch: refetchSys,
   } = useQuery({
     queryKey: ['sys-logs'],
-    queryFn: () => api.getLogs(200),
+    queryFn: ({ signal }) => api.getLogs(200, signal),
     refetchInterval: activeTab === 'system' ? 4000 : false,
   });
   const setLvlMut = useMutation({
@@ -779,7 +801,7 @@ export function SupportLogsPage() {
     refetch: refetchAudit,
   } = useQuery({
     queryKey: ['audit-logs', domain, actor],
-    queryFn: () => api.listAuditLogs({ domain, actor, limit: '200' }),
+    queryFn: ({ signal }) => api.listAuditLogs({ domain, actor, limit: '200' }, signal),
     enabled: activeTab === 'audit',
   });
 

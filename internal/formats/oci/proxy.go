@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
 	"time"
@@ -291,22 +292,17 @@ func (h *Handler) handleProxyBlob(w http.ResponseWriter, r *http.Request, repo *
 	sfKey := fmt.Sprintf("oci-blob:%s:%s", repo.ID, digest)
 
 	val, err, _ := h.sf.Do(sfKey, func() (any, error) {
-		resp, err := h.fetchUpstreamWithAuth(r.Context(), repo, http.MethodGet, upstreamPath, "")
+		tmpFile, cleanup, err := h.fetchVerifiedUpstreamBlob(r.Context(), repo, upstreamPath, digest)
 		if err != nil {
 			return nil, err
 		}
-		defer func() { _ = resp.Body.Close() }()
-		if resp.StatusCode == http.StatusNotFound {
-			return nil, repository.ErrAssetNotFound
-		}
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return nil, fmt.Errorf("upstream blob HTTP %d", resp.StatusCode)
-		}
+		defer cleanup()
+
 		return h.rt.Content.PutAsset(r.Context(), repo, repository.PutAssetRequest{
 			Path:        cachePath,
 			Kind:        "oci_blob",
 			ContentType: "application/octet-stream",
-			Body:        resp.Body,
+			Body:        tmpFile,
 			Attributes: map[string]any{
 				"cache_token": repo.CacheToken,
 				"oci.image":   image,
@@ -334,4 +330,46 @@ func (h *Handler) handleProxyBlob(w http.ResponseWriter, r *http.Request, repo *
 		return
 	}
 	h.serveBlobAsset(w, r, val.(*repository.AssetWithBlob), digest)
+}
+
+func (h *Handler) fetchVerifiedUpstreamBlob(ctx context.Context, repo *repository.Repository, upstreamPath, digest string) (*os.File, func(), error) {
+	if !strings.HasPrefix(strings.ToLower(digest), "sha256:") {
+		return nil, func() {}, fmt.Errorf("unsupported oci blob digest algorithm: %s", digest)
+	}
+	resp, err := h.fetchUpstreamWithAuth(ctx, repo, http.MethodGet, upstreamPath, "")
+	if err != nil {
+		return nil, func() {}, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, func() {}, repository.ErrAssetNotFound
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, func() {}, fmt.Errorf("upstream blob HTTP %d", resp.StatusCode)
+	}
+	tmpFile, err := os.CreateTemp("", "ar-oci-proxy-blob-*")
+	if err != nil {
+		return nil, func() {}, fmt.Errorf("create temp file for oci blob: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	cleanup := func() {
+		_ = tmpFile.Close()
+		_ = os.Remove(tmpPath)
+	}
+
+	hasher := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(tmpFile, hasher), resp.Body); err != nil {
+		cleanup()
+		return nil, func() {}, fmt.Errorf("stream upstream oci blob: %w", err)
+	}
+	actualDigest := "sha256:" + hex.EncodeToString(hasher.Sum(nil))
+	if !strings.EqualFold(actualDigest, digest) {
+		cleanup()
+		return nil, func() {}, fmt.Errorf("upstream oci blob digest mismatch: expected %s, got %s", digest, actualDigest)
+	}
+	if _, err := tmpFile.Seek(0, io.SeekStart); err != nil {
+		cleanup()
+		return nil, func() {}, fmt.Errorf("rewind verified oci blob: %w", err)
+	}
+	return tmpFile, cleanup, nil
 }

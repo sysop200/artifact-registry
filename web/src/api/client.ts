@@ -595,7 +595,7 @@ export function canAccessAdmin(me: MeResponse | undefined): boolean {
 }
 
 export const api = {
-  me: () => request<MeResponse>('/api/v1/auth/me'),
+  me: (signal?: AbortSignal) => request<MeResponse>('/api/v1/auth/me', { signal }),
   login: (username: string, password: string) =>
     request<{ user: Principal; csrf_token: string; onboarding_required: boolean }>(
       '/api/v1/auth/login',
@@ -613,7 +613,7 @@ export const api = {
       body: JSON.stringify({ new_password, allow_anonymous }),
     }),
 
-  listBlobStores: () => request<BlobStoreRecord[]>('/api/v1/blobstores'),
+  listBlobStores: (signal?: AbortSignal) => request<BlobStoreRecord[]>('/api/v1/blobstores', { signal }),
   createBlobStore: (payload: { name: string; path?: string; soft_quota?: SoftQuotaConfig }) =>
     request<BlobStoreRecord>('/api/v1/blobstores', {
       method: 'POST',
@@ -627,7 +627,7 @@ export const api = {
   deleteBlobStore: (name: string) =>
     request<void>(`/api/v1/blobstores/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
-  listUsers: () => request<UserRecord[]>('/api/v1/security/users'),
+  listUsers: (signal?: AbortSignal) => request<UserRecord[]>('/api/v1/security/users', { signal }),
   createUser: (payload: {
     username: string;
     first_name?: string;
@@ -643,7 +643,7 @@ export const api = {
   deleteUser: (username: string) =>
     request<void>(`/api/v1/security/users/${encodeURIComponent(username)}`, { method: 'DELETE' }),
 
-  listRoles: () => request<RoleRecord[]>('/api/v1/security/roles'),
+  listRoles: (signal?: AbortSignal) => request<RoleRecord[]>('/api/v1/security/roles', { signal }),
   createRole: (payload: {
     name: string;
     description?: string;
@@ -669,7 +669,7 @@ export const api = {
   deleteRole: (name: string) =>
     request<void>(`/api/v1/security/roles/${encodeURIComponent(name)}`, { method: 'DELETE' }),
 
-  listPrivileges: () => request<PrivilegeRecord[]>('/api/v1/security/privileges'),
+  listPrivileges: (signal?: AbortSignal) => request<PrivilegeRecord[]>('/api/v1/security/privileges', { signal }),
   createPrivilege: (payload: {
     name: string;
     description?: string;
@@ -685,7 +685,7 @@ export const api = {
       method: 'DELETE',
     }),
 
-  listTokens: () => request<APITokenRecord[]>('/api/v1/security/tokens'),
+  listTokens: (signal?: AbortSignal) => request<APITokenRecord[]>('/api/v1/security/tokens', { signal }),
   createToken: (payload: { name: string; expires_in_days?: number }) =>
     request<{ token: APITokenRecord; plain_token: string }>('/api/v1/security/tokens', {
       method: 'POST',
@@ -694,21 +694,21 @@ export const api = {
   deleteToken: (id: string) =>
     request<void>(`/api/v1/security/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getAnonymous: () => request<AnonymousSettings>('/api/v1/security/anonymous'),
+  getAnonymous: (signal?: AbortSignal) => request<AnonymousSettings>('/api/v1/security/anonymous', { signal }),
   setAnonymous: (payload: AnonymousSettings) =>
     request<AnonymousSettings>('/api/v1/security/anonymous', {
       method: 'PUT',
       body: JSON.stringify(payload),
     }),
-  getAnonymousRepositories: () =>
-    request<{ repositories: string[] }>('/api/v1/security/anonymous/repositories'),
+  getAnonymousRepositories: (signal?: AbortSignal) =>
+    request<{ repositories: string[] }>('/api/v1/security/anonymous/repositories', { signal }),
   setAnonymousRepositories: (repositories: string[]) =>
     request<{ repositories: string[] }>('/api/v1/security/anonymous/repositories', {
       method: 'PUT',
       body: JSON.stringify({ repositories }),
     }),
 
-  getReadOnly: () => request<{ frozen: boolean }>('/api/v1/system/read-only'),
+  getReadOnly: (signal?: AbortSignal) => request<{ frozen: boolean }>('/api/v1/system/read-only', { signal }),
   setReadOnly: (frozen: boolean, reason: string) =>
     request<{ frozen: boolean }>('/api/v1/system/read-only', {
       method: 'PUT',
@@ -718,10 +718,11 @@ export const api = {
 
   // Repositories, Browse, Search, Upload (Фаза 2)
   listFormats: () => request<FormatInfo[]>('/api/v1/formats'),
-  listRepositories: () => request<RepositoryRecord[]>('/api/v1/repositories'),
-  getRepository: (name: string) =>
+  listRepositories: (signal?: AbortSignal) => request<RepositoryRecord[]>('/api/v1/repositories', { signal }),
+  getRepository: (name: string, signal?: AbortSignal) =>
     request<{ repository: RepositoryRecord; snippets: Snippet[] }>(
-      `/api/v1/repositories/${encodeURIComponent(name)}`
+      `/api/v1/repositories/${encodeURIComponent(name)}`,
+      { signal }
     ),
   createRepository: (payload: {
     name: string;
@@ -779,14 +780,14 @@ export const api = {
     request<{ stopped: boolean }>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/stop`, {
       method: 'POST',
     }),
-  mirrorRuns: (name: string, limit = 20) =>
-    request<MirrorSyncRun[]>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/runs?limit=${limit}`),
-  browseRepository: (name: string, path = '') => {
+  mirrorRuns: (name: string, limit = 20, signal?: AbortSignal) =>
+    request<MirrorSyncRun[]>(`/api/v1/repositories/${encodeURIComponent(name)}/mirror/runs?limit=${limit}`, { signal }),
+  browseRepository: (name: string, path = '', signal?: AbortSignal) => {
     const qs = path ? `?path=${encodeURIComponent(path)}` : '';
-    return request<BrowseNode[]>(`/api/v1/repositories/${encodeURIComponent(name)}/browse${qs}`);
+    return request<BrowseNode[]>(`/api/v1/repositories/${encodeURIComponent(name)}/browse${qs}`, { signal });
   },
-  getAsset: (id: string) =>
-    request<{ asset: AssetRecord; snippets: Snippet[] }>(`/api/v1/assets/${encodeURIComponent(id)}`),
+  getAsset: (id: string, signal?: AbortSignal) =>
+    request<{ asset: AssetRecord; snippets: Snippet[] }>(`/api/v1/assets/${encodeURIComponent(id)}`, { signal }),
   deleteAsset: (id: string) =>
     request<void>(`/api/v1/assets/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   deleteComponent: (id: string) =>
@@ -806,23 +807,23 @@ export const api = {
       body: fd,
     });
   },
-  searchComponents: (params: Record<string, string>) => {
+  searchComponents: (params: Record<string, string>, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v) qs.set(k, v);
     });
-    return request<ComponentSearchResult>(`/api/v1/search?${qs.toString()}`);
+    return request<ComponentSearchResult>(`/api/v1/search?${qs.toString()}`, { signal });
   },
-  searchAssets: (params: Record<string, string>) => {
+  searchAssets: (params: Record<string, string>, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
       if (v) qs.set(k, v);
     });
-    return request<AssetSearchResult>(`/api/v1/search/assets?${qs.toString()}`);
+    return request<AssetSearchResult>(`/api/v1/search/assets?${qs.toString()}`, { signal });
   },
 
   // Фаза 4: Policies, Scheduler, Operations
-  listSelectors: () => request<ContentSelectorRecord[]>('/api/v1/content-selectors'),
+  listSelectors: (signal?: AbortSignal) => request<ContentSelectorRecord[]>('/api/v1/content-selectors', { signal }),
   createSelector: (payload: { name: string; description?: string; expression: string }) =>
     request<ContentSelectorRecord>('/api/v1/content-selectors', { method: 'POST', body: JSON.stringify(payload) }),
   deleteSelector: (name: string) =>
@@ -833,7 +834,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify(payload) }
     ),
 
-  listRoutingRules: () => request<RoutingRuleRecord[]>('/api/v1/routing-rules'),
+  listRoutingRules: (signal?: AbortSignal) => request<RoutingRuleRecord[]>('/api/v1/routing-rules', { signal }),
   createRoutingRule: (payload: { name: string; description?: string; mode: 'ALLOW' | 'BLOCK'; matchers: string[] }) =>
     request<RoutingRuleRecord>('/api/v1/routing-rules', { method: 'POST', body: JSON.stringify(payload) }),
   deleteRoutingRule: (name: string) =>
@@ -844,7 +845,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  listCleanupPolicies: () => request<CleanupPolicyRecord[]>('/api/v1/cleanup-policies'),
+  listCleanupPolicies: (signal?: AbortSignal) => request<CleanupPolicyRecord[]>('/api/v1/cleanup-policies', { signal }),
   createCleanupPolicy: (payload: { name: string; notes?: string; format: string; criteria: CleanupCriteria; repositories: string[] }) =>
     request<CleanupPolicyRecord>('/api/v1/cleanup-policies', { method: 'POST', body: JSON.stringify(payload) }),
   deleteCleanupPolicy: (name: string) =>
@@ -869,8 +870,8 @@ export const api = {
     return res.blob();
   },
 
-  listTaskTypes: () => request<TaskTypeInfo[]>('/api/v1/tasks/types'),
-  listTasks: () => request<ScheduledTaskRecord[]>('/api/v1/tasks'),
+  listTaskTypes: (signal?: AbortSignal) => request<TaskTypeInfo[]>('/api/v1/tasks/types', { signal }),
+  listTasks: (signal?: AbortSignal) => request<ScheduledTaskRecord[]>('/api/v1/tasks', { signal }),
   createTask: (payload: { name: string; type: string; enabled: boolean; schedule_type: string; schedule_expr?: string; properties?: Record<string, unknown> }) =>
     request<ScheduledTaskRecord>('/api/v1/tasks', { method: 'POST', body: JSON.stringify(payload) }),
   updateTask: (id: string, payload: { name: string; type?: string; enabled: boolean; schedule_type: string; schedule_expr?: string; properties?: Record<string, unknown> }) =>
@@ -878,10 +879,12 @@ export const api = {
   deleteTask: (id: string) => request<void>(`/api/v1/tasks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   runTask: (id: string) => request<TaskExecutionRecord>(`/api/v1/tasks/${encodeURIComponent(id)}/run`, { method: 'POST' }),
   stopTask: (id: string) => request<{ stopped: boolean }>(`/api/v1/tasks/${encodeURIComponent(id)}/stop`, { method: 'POST' }),
-  listTaskExecutions: (id: string) => request<TaskExecutionRecord[]>(`/api/v1/tasks/${encodeURIComponent(id)}/executions`),
-  getTaskLogs: (id: string) => request<{ log: string }>(`/api/v1/tasks/${encodeURIComponent(id)}/logs`),
+  listTaskExecutions: (id: string, signal?: AbortSignal) =>
+    request<TaskExecutionRecord[]>(`/api/v1/tasks/${encodeURIComponent(id)}/executions`, { signal }),
+  getTaskLogs: (id: string, signal?: AbortSignal) =>
+    request<{ log: string }>(`/api/v1/tasks/${encodeURIComponent(id)}/logs`, { signal }),
 
-  listSSLCerts: () => request<SSLCertificateRecord[]>('/api/v1/security/ssl-certificates'),
+  listSSLCerts: (signal?: AbortSignal) => request<SSLCertificateRecord[]>('/api/v1/security/ssl-certificates', { signal }),
   addSSLCert: (payload: {
     pem?: string;
     host_port?: string;
@@ -905,31 +908,31 @@ export const api = {
     }),
   deleteSSLCert: (id: string) => request<void>(`/api/v1/security/ssl-certificates/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  listAuditLogs: (params?: { domain?: string; actor?: string; limit?: string }) => {
+  listAuditLogs: (params?: { domain?: string; actor?: string; limit?: string }, signal?: AbortSignal) => {
     const qs = new URLSearchParams();
     if (params?.domain) qs.set('domain', params.domain);
     if (params?.actor) qs.set('actor', params.actor);
     if (params?.limit) qs.set('limit', params.limit);
-    return request<AuditLogRecord[]>(`/api/v1/security/audit?${qs.toString()}`);
+    return request<AuditLogRecord[]>(`/api/v1/security/audit?${qs.toString()}`, { signal });
   },
 
-  getHTTPProxy: () => request<HTTPProxySettings>('/api/v1/system/http'),
+  getHTTPProxy: (signal?: AbortSignal) => request<HTTPProxySettings>('/api/v1/system/http', { signal }),
   saveHTTPProxy: (payload: HTTPProxySettings) =>
     request<HTTPProxySettings>('/api/v1/system/http', { method: 'PUT', body: JSON.stringify(payload) }),
 
-  getSMTP: () => request<SMTPSettings>('/api/v1/system/email'),
+  getSMTP: (signal?: AbortSignal) => request<SMTPSettings>('/api/v1/system/email', { signal }),
   saveSMTP: (payload: SMTPSettings & { password?: string }) =>
     request<SMTPSettings>('/api/v1/system/email', { method: 'PUT', body: JSON.stringify(payload) }),
   testSMTP: (to: string) =>
     request<{ ok: boolean }>('/api/v1/system/email/test', { method: 'POST', body: JSON.stringify({ to }) }),
 
-  listWebhooks: () => request<WebhookRecord[]>('/api/v1/system/webhooks'),
+  listWebhooks: (signal?: AbortSignal) => request<WebhookRecord[]>('/api/v1/system/webhooks', { signal }),
   createWebhook: (payload: { name: string; url: string; secret?: string; events: string[]; enabled: boolean }) =>
     request<WebhookRecord>('/api/v1/system/webhooks', { method: 'POST', body: JSON.stringify(payload) }),
   deleteWebhook: (id: string) => request<void>(`/api/v1/system/webhooks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  getLogLevel: () => request<{ level: string }>('/api/v1/system/logging'),
+  getLogLevel: (signal?: AbortSignal) => request<{ level: string }>('/api/v1/system/logging', { signal }),
   setLogLevel: (level: string) =>
     request<{ level: string }>('/api/v1/system/logging', { method: 'PUT', body: JSON.stringify({ level }) }),
-  getLogs: (limit = 200) => request<SystemLogEntry[]>(`/api/v1/system/logs?limit=${limit}`),
+  getLogs: (limit = 200, signal?: AbortSignal) => request<SystemLogEntry[]>(`/api/v1/system/logs?limit=${limit}`, { signal }),
 };

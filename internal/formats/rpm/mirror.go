@@ -71,6 +71,12 @@ type primaryPkgXML struct {
 
 func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository, fetcher *mirror.Fetcher) (*mirror.DiscoveryResult, error) {
 	cfg := repo.Config.Mirroring
+	if cfg.VerifyUpstreamGPG && strings.TrimSpace(cfg.UpstreamGPGKey) == "" {
+		return nil, fmt.Errorf("%w: включена проверка подписи upstream (verify_upstream_gpg), но не задан публичный GPG-ключ", mirror.ErrUpstreamGPGVerifyFailed)
+	}
+	if !cfg.VerifyUpstreamGPG && d.rt != nil && d.rt.Logger != nil {
+		d.rt.Logger.Warn("rpm mirror sync running without upstream GPG verification", "repo", repo.Name, "remote_url", cfg.RemoteURL)
+	}
 	baseURL := strings.TrimRight(cfg.RemoteURL, "/")
 
 	repomdURL := baseURL + "/repodata/repomd.xml"

@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -106,15 +107,23 @@ func RegisterBuiltinTasksV1(
 		var orphans []orphan
 		for rows.Next() {
 			var o orphan
-			if rows.Scan(&o.id, &o.storeID, &o.ref) == nil {
-				orphans = append(orphans, o)
+			if err := rows.Scan(&o.id, &o.storeID, &o.ref); err != nil {
+				rows.Close()
+				return "", fmt.Errorf("scan orphan asset_blob: %w", err)
 			}
+			orphans = append(orphans, o)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return "", fmt.Errorf("iterate orphan asset_blobs: %w", err)
 		}
 		rows.Close()
 
 		cleaned := 0
 		for _, o := range orphans {
-			if _, err := db.Pool.Exec(ctx, `DELETE FROM asset_blobs WHERE id = $1`, o.id); err == nil {
+			if _, err := db.Pool.Exec(ctx, `DELETE FROM asset_blobs WHERE id = $1`, o.id); err != nil {
+				logf("предупреждение: не удалось удалить asset_blob %s: %v", o.id, err)
+			} else {
 				cleaned++
 			}
 		}
@@ -186,7 +195,10 @@ func RegisterBuiltinTasksV1(
 	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
 		repoName, _ := props["repository"].(string)
 		repos := selectRepos(repoRT, repoName, "apt")
-		plug, _ := repoRT.Manager.Registry().Get("apt")
+		plug, ok := repoRT.Manager.Registry().Get("apt")
+		if !ok || plug == nil {
+			return "", fmt.Errorf("плагин формата %q не зарегистрирован", "apt")
+		}
 		for _, r := range repos {
 			if r.Type != repository.TypeHosted {
 				continue
@@ -208,7 +220,10 @@ func RegisterBuiltinTasksV1(
 	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
 		repoName, _ := props["repository"].(string)
 		repos := selectRepos(repoRT, repoName, "rpm")
-		plug, _ := repoRT.Manager.Registry().Get("rpm")
+		plug, ok := repoRT.Manager.Registry().Get("rpm")
+		if !ok || plug == nil {
+			return "", fmt.Errorf("плагин формата %q не зарегистрирован", "rpm")
+		}
 		for _, r := range repos {
 			if r.Type != repository.TypeHosted {
 				continue
@@ -228,29 +243,50 @@ func RegisterBuiltinTasksV1(
 		DisplayName: "Сборка мусора OCI-слоёв (GC Unreferenced Blobs)",
 		Description: "Удаляет OCI-блобы, на которые не ссылается ни один сохранённый манифест.",
 	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		const maxOCIManifestGCBytes = 64 << 20
 		repoName, _ := props["repository"].(string)
 		repos := selectRepos(repoRT, repoName, "oci")
 		removed := 0
 		for _, r := range repos {
-			manifests, _ := repoRT.Content.ListAssetsByRepo(ctx, r.ID, "oci_manifest", "")
+			manifests, err := repoRT.Content.ListAssetsByRepo(ctx, r.ID, "oci_manifest", "")
+			if err != nil {
+				return "", fmt.Errorf("list oci manifests for %s: %w", r.Name, err)
+			}
 			var manifestText strings.Builder
+			skipRepo := false
 			for _, m := range manifests {
 				rc, _, err := repoRT.Content.OpenAssetBlob(ctx, &m)
 				if err != nil {
-					continue
+					return "", fmt.Errorf("open oci manifest %s/%s: %w", r.Name, m.Asset.Path, err)
 				}
-				raw, _ := io.ReadAll(io.LimitReader(rc, 4<<20))
+				raw, readErr := io.ReadAll(io.LimitReader(rc, maxOCIManifestGCBytes+1))
 				_ = rc.Close()
+				if readErr != nil {
+					return "", fmt.Errorf("read oci manifest %s/%s: %w", r.Name, m.Asset.Path, readErr)
+				}
+				if int64(len(raw)) > maxOCIManifestGCBytes {
+					logf("oci gc[%s]: пропуск репозитория — размер манифеста %s превышает %d Б", r.Name, m.Asset.Path, maxOCIManifestGCBytes)
+					skipRepo = true
+					break
+				}
 				manifestText.Write(raw)
 				manifestText.WriteByte('\n')
 			}
+			if skipRepo {
+				continue
+			}
 			refBlobText := manifestText.String()
 
-			blobs, _ := repoRT.Content.ListAssetsByRepo(ctx, r.ID, "oci_blob", "")
+			blobs, err := repoRT.Content.ListAssetsByRepo(ctx, r.ID, "oci_blob", "")
+			if err != nil {
+				return "", fmt.Errorf("list oci blobs for %s: %w", r.Name, err)
+			}
 			for _, b := range blobs {
 				dg, _ := b.Asset.Attributes["oci.digest"].(string)
 				if dg != "" && !strings.Contains(refBlobText, dg) {
-					if _, err := repoRT.Content.DeleteAssetByID(ctx, b.Asset.ID); err == nil {
+					if _, err := repoRT.Content.DeleteAssetByID(ctx, b.Asset.ID); err != nil {
+						logf("oci gc[%s]: ошибка удаления слоя %s: %v", r.Name, dg, err)
+					} else {
 						removed++
 						logf("oci gc[%s]: удалён неиспользуемый слой %s", r.Name, dg)
 					}
@@ -269,16 +305,22 @@ func RegisterBuiltinTasksV1(
 		days := intProp(props, "retention_days", 30)
 		cutoff := time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour)
 		logDir := filepath.Join(dataDir, "logs", "tasks")
-		entries, _ := os.ReadDir(logDir)
+		entries, err := os.ReadDir(logDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("read task log dir %s: %w", logDir, err)
+		}
 		deletedFiles := 0
 		for _, e := range entries {
-			if info, err := e.Info(); err == nil && info.ModTime().Before(cutoff) {
+			if info, infoErr := e.Info(); infoErr == nil && info.ModTime().Before(cutoff) {
 				if os.Remove(filepath.Join(logDir, e.Name())) == nil {
 					deletedFiles++
 				}
 			}
 		}
-		tag, _ := db.Pool.Exec(ctx, `DELETE FROM revoked_jwts WHERE expires_at < NOW()`)
+		tag, err := db.Pool.Exec(ctx, `DELETE FROM revoked_jwts WHERE expires_at < NOW()`)
+		if err != nil {
+			return "", fmt.Errorf("cleanup revoked_jwts: %w", err)
+		}
 		logf("удалено лог-файлов: %d, истёкших revoked_jwts: %d", deletedFiles, tag.RowsAffected())
 		return fmt.Sprintf("очищено файлов логов: %d, JWT: %d", deletedFiles, tag.RowsAffected()), nil
 	})

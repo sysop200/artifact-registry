@@ -325,8 +325,8 @@ export function ApiDocsPage() {
 
   const { data: spec, isLoading, error } = useQuery<OpenAPISpec>({
     queryKey: ['openapi-spec'],
-    queryFn: async () => {
-      const res = await fetch('/api/openapi.json', { credentials: 'same-origin' });
+    queryFn: async ({ signal }) => {
+      const res = await fetch('/api/openapi.json', { credentials: 'same-origin', signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },

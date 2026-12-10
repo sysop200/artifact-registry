@@ -69,8 +69,14 @@ function privilegeScopeHint(p: PrivilegeRecord): string {
 
 export function UsersPage() {
   const qc = useQueryClient();
-  const { data: users = [] } = useQuery({ queryKey: ['users'], queryFn: api.listUsers });
-  const { data: roles = [] } = useQuery({ queryKey: ['roles'], queryFn: api.listRoles });
+  const { data: users = [] } = useQuery({
+    queryKey: ['users'],
+    queryFn: ({ signal }) => api.listUsers(signal),
+  });
+  const { data: roles = [] } = useQuery({
+    queryKey: ['roles'],
+    queryFn: ({ signal }) => api.listRoles(signal),
+  });
 
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -210,8 +216,14 @@ export function UsersPage() {
 
 export function RolesPage() {
   const qc = useQueryClient();
-  const { data: roles = [] } = useQuery({ queryKey: ['roles'], queryFn: api.listRoles });
-  const { data: privs = [] } = useQuery({ queryKey: ['privileges'], queryFn: api.listPrivileges });
+  const { data: roles = [] } = useQuery({
+    queryKey: ['roles'],
+    queryFn: ({ signal }) => api.listRoles(signal),
+  });
+  const { data: privs = [] } = useQuery({
+    queryKey: ['privileges'],
+    queryFn: ({ signal }) => api.listPrivileges(signal),
+  });
 
   const [editingName, setEditingName] = useState<string | null>(null);
   const [name, setName] = useState('');
@@ -521,7 +533,10 @@ export function RolesPage() {
 
 export function PrivilegesPage() {
   const qc = useQueryClient();
-  const { data: privs = [] } = useQuery({ queryKey: ['privileges'], queryFn: api.listPrivileges });
+  const { data: privs = [] } = useQuery({
+    queryKey: ['privileges'],
+    queryFn: ({ signal }) => api.listPrivileges(signal),
+  });
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -638,11 +653,17 @@ export function PrivilegesPage() {
 
 export function AnonymousPage() {
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ['anonymous'], queryFn: api.getAnonymous });
-  const { data: repos = [] } = useQuery({ queryKey: ['repositories'], queryFn: api.listRepositories });
+  const { data } = useQuery({
+    queryKey: ['anonymous'],
+    queryFn: ({ signal }) => api.getAnonymous(signal),
+  });
+  const { data: repos = [] } = useQuery({
+    queryKey: ['repositories'],
+    queryFn: ({ signal }) => api.listRepositories(signal),
+  });
   const { data: anonRepos } = useQuery({
     queryKey: ['anonymous-repos'],
-    queryFn: api.getAnonymousRepositories,
+    queryFn: ({ signal }) => api.getAnonymousRepositories(signal),
   });
 
   const [selectedRepos, setSelectedRepos] = useState<string[]>([]);
@@ -840,7 +861,10 @@ export function AnonymousPage() {
 
 export function ReadOnlyPage() {
   const qc = useQueryClient();
-  const { data } = useQuery({ queryKey: ['read-only'], queryFn: api.getReadOnly });
+  const { data } = useQuery({
+    queryKey: ['read-only'],
+    queryFn: ({ signal }) => api.getReadOnly(signal),
+  });
   const [reason, setReason] = useState('Плановое резервное копирование');
 
   const mut = useMutation({

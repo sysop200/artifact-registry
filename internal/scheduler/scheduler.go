@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -503,20 +504,44 @@ func (s *Scheduler) executeAsync(runCtx context.Context, cancel context.CancelFu
 		}
 	}
 
+	finished := false
+	defer func() {
+		if r := recover(); r != nil {
+			stack := debug.Stack()
+			logf("КРИТИЧЕСКАЯ ОШИБКА (panic): %v\n%s", r, string(stack))
+			if s.logger != nil {
+				s.logger.Error("scheduler task panicked",
+					"task_id", t.ID,
+					"task_name", t.Name,
+					"task_type", t.Type,
+					"execution_id", execID,
+					"panic", r,
+					"stack", string(stack),
+				)
+			}
+			if !finished {
+				s.finishExecution(t.ID, execID, "failed", fmt.Sprintf("panic: %v", r))
+				finished = true
+			}
+		}
+	}()
+
 	// Берём PostgreSQL advisory lock на отдельном соединении, чтобы избежать двойного запуска
-	conn, err := s.db.Pool.Acquire(runCtx)
-	if err == nil {
-		lockKey := advisoryLockKey(t.ID)
-		var locked bool
-		_ = conn.QueryRow(runCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&locked)
-		defer func() {
-			_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockKey)
-			conn.Release()
-		}()
-		if !locked {
-			logf("задача пропущена: удерживается advisory lock другим процессом")
-			s.finishExecution(t.ID, execID, "cancelled", "удерживается блокировка другим экземпляром")
-			return
+	if s.db != nil && s.db.Pool != nil {
+		conn, err := s.db.Pool.Acquire(runCtx)
+		if err == nil {
+			lockKey := advisoryLockKey(t.ID)
+			var locked bool
+			_ = conn.QueryRow(runCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&locked)
+			defer func() {
+				_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockKey)
+				conn.Release()
+			}()
+			if !locked {
+				logf("задача пропущена: удерживается advisory lock другим процессом")
+				s.finishExecution(t.ID, execID, "cancelled", "удерживается блокировка другим экземпляром")
+				return
+			}
 		}
 	}
 
@@ -541,17 +566,20 @@ func (s *Scheduler) executeAsync(runCtx context.Context, cancel context.CancelFu
 	}
 
 	s.finishExecution(t.ID, execID, status, msg)
+	finished = true
 }
 
 func (s *Scheduler) finishExecution(taskID, execID uuid.UUID, status, msg string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	_, _ = s.db.Pool.Exec(ctx, `
-		UPDATE task_executions SET status = $2, finished_at = NOW(), message = $3 WHERE id = $1
-	`, execID, status, msg)
-	_, _ = s.db.Pool.Exec(ctx, `
-		UPDATE scheduled_tasks SET last_run_at = NOW(), last_status = $2, updated_at = NOW() WHERE id = $1
-	`, taskID, status)
+	if s.db != nil && s.db.Pool != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = s.db.Pool.Exec(ctx, `
+			UPDATE task_executions SET status = $2, finished_at = NOW(), message = $3 WHERE id = $1
+		`, execID, status, msg)
+		_, _ = s.db.Pool.Exec(ctx, `
+			UPDATE scheduled_tasks SET last_run_at = NOW(), last_status = $2, updated_at = NOW() WHERE id = $1
+		`, taskID, status)
+	}
 	if s.bus != nil {
 		s.bus.Publish("task.status", map[string]any{"task_id": taskID, "execution_id": execID, "status": status, "message": msg})
 	}

@@ -31,7 +31,7 @@ export function SearchPage() {
 
   const { data: repos = [] } = useQuery({
     queryKey: ['repositories'],
-    queryFn: api.listRepositories,
+    queryFn: ({ signal }) => api.listRepositories(signal),
   });
 
   const activeParams = {
@@ -44,13 +44,13 @@ export function SearchPage() {
 
   const compQuery = useQuery({
     queryKey: ['search-components', activeParams],
-    queryFn: () => api.searchComponents(activeParams),
+    queryFn: ({ signal }) => api.searchComponents(activeParams, signal),
     enabled: mode === 'components',
   });
 
   const assetQuery = useQuery({
     queryKey: ['search-assets', activeParams],
-    queryFn: () => api.searchAssets(activeParams),
+    queryFn: ({ signal }) => api.searchAssets(activeParams, signal),
     enabled: mode === 'assets',
   });
 

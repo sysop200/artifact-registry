@@ -7,7 +7,7 @@ import { api, ApiError, hasAnyRepoAdmin, hasPermission, type AssetRecord, type M
 export function UploadPage({ me }: { me: MeResponse }) {
   const { data: repos = [], isLoading } = useQuery({
     queryKey: ['repositories'],
-    queryFn: api.listRepositories,
+    queryFn: ({ signal }) => api.listRepositories(signal),
   });
 
   const hostedRepos = repos.filter(

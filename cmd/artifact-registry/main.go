@@ -134,8 +134,15 @@ func runResetPassword(cfgPath string) {
 		fmt.Fprintf(os.Stderr, "ошибка сброса пароля admin: %v\n", err)
 		os.Exit(1)
 	}
-	box, _ := security.LoadOrCreateMasterKey(cfg.Security.MasterKey, cfg.Storage.DataDir)
+	box, err := security.LoadOrCreateMasterKey(cfg.Security.MasterKey, cfg.Storage.DataDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "ошибка загрузки/создания master.key: %v\n", err)
+		os.Exit(1)
+	}
 	sec := security.NewService(db, cfg.Security, cfg.Storage.DataDir, box, logger)
-	_ = os.WriteFile(sec.AdminPasswordFilePath(), []byte(newPass+"\n"), 0o600)
+	if err := os.WriteFile(sec.AdminPasswordFilePath(), []byte(newPass+"\n"), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "ошибка сохранения нового пароля в %s: %v\n", sec.AdminPasswordFilePath(), err)
+		os.Exit(1)
+	}
 	fmt.Printf("Пароль пользователя 'admin' сброшен и сохранён в %s\n", sec.AdminPasswordFilePath())
 }

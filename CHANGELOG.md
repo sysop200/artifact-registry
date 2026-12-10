@@ -21,6 +21,20 @@
 
 ---
 
+## [1.1.8-1] — 2026-12-10
+
+### Исправлено (Аудит — Этап 0: Quick Wins)
+- **Синхронный старт HTTP-сервера (`internal/api/server.go`, `ARCH-01`):** `Server.Start()` выполняет `net.Listen` (и проверяет `tls.LoadX509KeyPair` при TLS) синхронно до запуска горутины, пробрасывая ошибку занятого порта в 9-фазный lifecycle (`TestServerStartPortConflict`).
+- **Восстановление после паник в планировщике (`internal/scheduler/scheduler.go`, `tasks_v1.go`, `CORE-02`):** в `executeAsync` добавлен `defer recover()` с переводом выполнения в статус `failed` (`TestExecuteAsyncPanicRecovery`); в `apt.rebuild-metadata` и `rpm.rebuild-metadata` проверяется наличие плагина.
+- **Защита GC и фоновой очистки от потери данных (`internal/scheduler/tasks_v1.go`, `CORE-01`, `BUG-03`):** добавлена обработка ошибок в `oci.gc-unreferenced-blobs`, `blobstore.cleanup-unused` и `logs.cleanup`, убран срез `4 MiB` на чтении OCI-манифеста (лимит `64 MiB` с безопасным пропуском репозитория при превышении).
+- **Защита парсера RPM от OOM (`internal/formats/rpm/parser.go`, `FMT-01`):** добавлены проверки границ и верхний предел `maxRPMArrayElements` до аллокации в `readStringArray` и `readInt32Array` (`TestRPMParserBoundsCheck`).
+- **Fail-closed для GPG-верификации зеркал (`internal/repository/manager.go`, `apt/mirror.go`, `rpm/mirror.go`, `FMT-02`):** запрещено сохранение и запуск синхронизации `mirroring` при `verify_upstream_gpg=true` и пустом `upstream_gpg_key` (`TestNormalizeBaseConfigMirrorGPGFailClosed`, `TestMirrorDiscoverGPGFailClosed`).
+- **Верификация SHA-256 блобов в OCI Proxy (`internal/formats/oci/proxy.go`, `FMT-04`):** скачивание блобов с upstream стримится во временный файл с проверкой `sha256` до записи в `PutAsset` (`TestFetchVerifiedUpstreamBlob`).
+- **Обработка ошибок в `reset-password` (`cmd/artifact-registry/main.go`, `ARCH-03`, `BUG-04`):** проверяются ошибки `LoadOrCreateMasterKey` и `os.WriteFile`.
+- **Отмена запросов на фронтенде (`web/src/api/client.ts`, `web/src/features/*`, `FE-01`):** read-методы `api` принимают `AbortSignal`, все `useQuery` пробрасывают `{ signal }`; в `UpstreamTLSChecker` добавлена защита от `setState` после размонтирования.
+
+---
+
 ## [1.1.7-2] — 2026-12-08
 
 ### Безопасность (Hardening и Security Gate)

@@ -7,8 +7,14 @@ import { api, ApiError, type CleanupCriteria } from '../../api/client';
 
 export function ContentSelectorsPage() {
   const qc = useQueryClient();
-  const { data: selectors = [] } = useQuery({ queryKey: ['selectors'], queryFn: api.listSelectors });
-  const { data: repos = [] } = useQuery({ queryKey: ['repositories'], queryFn: api.listRepositories });
+  const { data: selectors = [] } = useQuery({
+    queryKey: ['selectors'],
+    queryFn: ({ signal }) => api.listSelectors(signal),
+  });
+  const { data: repos = [] } = useQuery({
+    queryKey: ['repositories'],
+    queryFn: ({ signal }) => api.listRepositories(signal),
+  });
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -122,7 +128,10 @@ export function ContentSelectorsPage() {
 
 export function RoutingRulesPage() {
   const qc = useQueryClient();
-  const { data: rules = [] } = useQuery({ queryKey: ['routing-rules'], queryFn: api.listRoutingRules });
+  const { data: rules = [] } = useQuery({
+    queryKey: ['routing-rules'],
+    queryFn: ({ signal }) => api.listRoutingRules(signal),
+  });
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -219,8 +228,14 @@ export function RoutingRulesPage() {
 
 export function CleanupPoliciesPage() {
   const qc = useQueryClient();
-  const { data: policies = [] } = useQuery({ queryKey: ['cleanup-policies'], queryFn: api.listCleanupPolicies });
-  const { data: repos = [] } = useQuery({ queryKey: ['repositories'], queryFn: api.listRepositories });
+  const { data: policies = [] } = useQuery({
+    queryKey: ['cleanup-policies'],
+    queryFn: ({ signal }) => api.listCleanupPolicies(signal),
+  });
+  const { data: repos = [] } = useQuery({
+    queryKey: ['repositories'],
+    queryFn: ({ signal }) => api.listRepositories(signal),
+  });
 
   const [name, setName] = useState('');
   const [format, setFormat] = useState('ALL');

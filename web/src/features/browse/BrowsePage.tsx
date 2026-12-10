@@ -54,7 +54,7 @@ function TreeBranch({
 }: TreeBranchProps) {
   const { data: nodes = [], isLoading, isError, error } = useQuery({
     queryKey: ['browse-nodes', repoName, path, refreshKey],
-    queryFn: () => api.browseRepository(repoName, path),
+    queryFn: ({ signal }) => api.browseRepository(repoName, path, signal),
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
@@ -163,7 +163,7 @@ export function BrowsePage({ me }: { me: MeResponse }) {
 
   const { data: repos = [], isLoading } = useQuery({
     queryKey: ['repositories'],
-    queryFn: api.listRepositories,
+    queryFn: ({ signal }) => api.listRepositories(signal),
   });
 
   const [selectedRepo, setSelectedRepo] = useState(repoParam ?? '');
@@ -219,13 +219,13 @@ export function BrowsePage({ me }: { me: MeResponse }) {
 
   const { data: repoDetail, isLoading: repoDetailLoading } = useQuery({
     queryKey: ['repository-detail', selectedRepo],
-    queryFn: () => api.getRepository(selectedRepo),
+    queryFn: ({ signal }) => api.getRepository(selectedRepo, signal),
     enabled: Boolean(selectedRepo && currentRepo),
   });
 
   const { data: assetDetail, isLoading: assetLoading } = useQuery({
     queryKey: ['asset-detail', selectedAssetId],
-    queryFn: () => api.getAsset(selectedAssetId!),
+    queryFn: ({ signal }) => api.getAsset(selectedAssetId!, signal),
     enabled: Boolean(selectedAssetId),
   });
 

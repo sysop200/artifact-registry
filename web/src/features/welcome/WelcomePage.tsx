@@ -21,12 +21,12 @@ export function WelcomePage({ me }: { me: MeResponse }) {
   const canReadBlobs = isAuthenticated && hasPermission(me.user, 'ar:blobstores:read');
   const { data: stores } = useQuery({
     queryKey: ['blobstores'],
-    queryFn: api.listBlobStores,
+    queryFn: ({ signal }) => api.listBlobStores(signal),
     enabled: canReadBlobs,
   });
   const { data: repos = [] } = useQuery({
     queryKey: ['repositories'],
-    queryFn: api.listRepositories,
+    queryFn: ({ signal }) => api.listRepositories(signal),
   });
 
   const totalBlobs = stores?.reduce((acc, s) => acc + (s.metrics?.blob_count ?? 0), 0) ?? 0;

@@ -290,6 +290,9 @@ func normalizeBaseConfig(repoType string, cfg *RepositoryConfig) error {
 				return fmt.Errorf("%w: фильтрация отдельных пакетов (exclude_debuginfo/exclude_source/regex/keep_last_n) несовместима с режимом upstream_verbatim — переключитесь в режим re_sign", ErrInvalidConfiguration)
 			}
 		}
+		if cfg.Mirroring.VerifyUpstreamGPG && strings.TrimSpace(cfg.Mirroring.UpstreamGPGKey) == "" {
+			return fmt.Errorf("%w: при включённом verify_upstream_gpg необходимо указать публичный ключ upstream_gpg_key", ErrInvalidConfiguration)
+		}
 		cfg.Proxy = nil
 		cfg.WritePolicy = WritePolicyReadOnly
 	default:

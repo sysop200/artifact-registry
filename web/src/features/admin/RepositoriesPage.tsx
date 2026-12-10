@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
@@ -45,6 +45,13 @@ function UpstreamTLSChecker({
   canImportSSL: boolean;
 }) {
   const qc = useQueryClient();
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [result, setResult] = useState<TLSCheckResult | null>(null);
   const [checkErr, setCheckErr] = useState('');
   const [importMsg, setImportMsg] = useState('');
@@ -61,10 +68,12 @@ function UpstreamTLSChecker({
   const checkMut = useMutation({
     mutationFn: () => api.checkTLS(trimmed),
     onSuccess: (res) => {
+      if (!mountedRef.current) return;
       setResult(res);
       setCheckErr('');
     },
     onError: (e) => {
+      if (!mountedRef.current) return;
       setResult(null);
       setCheckErr(e instanceof ApiError ? e.message : 'Ошибка проверки TLS');
     },
@@ -88,11 +97,15 @@ function UpstreamTLSChecker({
             }
       ),
     onSuccess: () => {
-      setImportMsg('Сертификат добавлен в TrustStore. Повторная проверка TLS...');
       qc.invalidateQueries({ queryKey: ['ssl-certs'] });
+      if (!mountedRef.current) return;
+      setImportMsg('Сертификат добавлен в TrustStore. Повторная проверка TLS...');
       checkMut.mutate();
     },
-    onError: (e) => setCheckErr(e instanceof ApiError ? e.message : 'Не удалось добавить сертификат'),
+    onError: (e) => {
+      if (!mountedRef.current) return;
+      setCheckErr(e instanceof ApiError ? e.message : 'Не удалось добавить сертификат');
+    },
   });
 
   if (!isHTTPS) {
@@ -266,16 +279,16 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
       ));
   const { data: repos = [], isLoading, error } = useQuery({
     queryKey: ['repositories'],
-    queryFn: api.listRepositories,
+    queryFn: ({ signal }) => api.listRepositories(signal),
   });
   const { data: stores = [] } = useQuery({
     queryKey: ['blobstores'],
-    queryFn: api.listBlobStores,
+    queryFn: ({ signal }) => api.listBlobStores(signal),
     enabled: me.authenticated && hasPermission(me.user, 'ar:blobstores:read'),
   });
   const { data: routingRules = [] } = useQuery({
     queryKey: ['routing-rules'],
-    queryFn: api.listRoutingRules,
+    queryFn: ({ signal }) => api.listRoutingRules(signal),
     enabled: me.authenticated && hasPermission(me.user, 'ar:settings:read'),
   });
 
@@ -354,14 +367,14 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
 
   const { data: detailData } = useQuery({
     queryKey: ['repository-detail', selectedRepoName],
-    queryFn: () => api.getRepository(selectedRepoName!),
+    queryFn: ({ signal }) => api.getRepository(selectedRepoName!, signal),
     enabled: Boolean(selectedRepoName),
   });
 
   const isSelectedMirroring = detailData?.repository.type === 'mirroring';
   const { data: mirrorRuns = [] } = useQuery({
     queryKey: ['mirror-runs', selectedRepoName],
-    queryFn: () => api.mirrorRuns(selectedRepoName!, 20),
+    queryFn: ({ signal }) => api.mirrorRuns(selectedRepoName!, 20, signal),
     enabled: Boolean(selectedRepoName && isSelectedMirroring),
     refetchInterval: (q) => {
       const list = q.state.data;

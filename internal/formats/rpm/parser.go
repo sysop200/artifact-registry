@@ -347,7 +347,16 @@ func readCString(store []byte, off uint32) string {
 	return string(sub)
 }
 
+const maxRPMArrayElements = 250_000
+
 func readStringArray(store []byte, off, count uint32) []string {
+	if count == 0 || count > maxRPMArrayElements || int(off) < 0 || int(off) >= len(store) {
+		return nil
+	}
+	rem := len(store) - int(off)
+	if int(count) > rem {
+		return nil
+	}
 	out := make([]string, 0, count)
 	pos := int(off)
 	for i := uint32(0); i < count && pos < len(store); i++ {
@@ -370,6 +379,13 @@ func readInt32(store []byte, off uint32) (uint32, bool) {
 }
 
 func readInt32Array(store []byte, off, count uint32) []uint32 {
+	if count == 0 || count > maxRPMArrayElements || int(off) < 0 || int(off) >= len(store) {
+		return nil
+	}
+	rem := len(store) - int(off)
+	if int(count)*4 > rem {
+		return nil
+	}
 	out := make([]uint32, 0, count)
 	pos := int(off)
 	for i := uint32(0); i < count && pos+4 <= len(store); i++ {
