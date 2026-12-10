@@ -21,6 +21,26 @@
 
 ---
 
+## [1.1.8-5] — 2026-12-10
+
+### Изменено и рефакторинг (аудит Этап 4 — архитектура, производительность и очистка кода)
+
+- **Shared-слой APT/RPM и планировщик (`T4.1`):**
+  - Создан пакет `internal/formats/shared/pkghelpers.go` (`RepoLockMap`, `OpenCompressedReader`, `CheckUpstreamGPGPreflight`, `FetchAndVerifyDetachedGPG`, `VerifyMetadataDigest`, `LoadOrBackfillProxyKV`), устраняющий дублирование логики в `internal/formats/apt/` и `internal/formats/rpm/`.
+  - В `internal/scheduler/tasks_v1.go` задачи `apt.rebuild-metadata` и `rpm.rebuild-metadata` объединены через `registerRebuildMetadataTask`.
+- **Ядро, производительность, аудит и HTTP (`T4.2`):**
+  - В `internal/repository/manager.go` (`List`) пузырьковая сортировка O(n²) заменена на `sort.Slice`.
+  - В `internal/security/service.go` добавлен TTL-кэш принципала (`10s`, лимит `2048` записей) для `VerifySessionJWT` с мгновенной инвалидацией при `RevokeSessionJWT`, смене пароля, управлении пользователями, ролями, привилегиями и правами anonymous.
+  - В `internal/security/service.go` добавлен локальный JSONL-буфер `audit-spool.jsonl` и `FlushAuditSpool` на случай временной недоступности PostgreSQL при `RecordAudit`.
+  - В `internal/api/middleware.go` и `internal/api/server.go` кастомная обёртка ответа заменена на `errorCaptureWriter` поверх `chi middleware.NewWrapResponseWriter`; добавлен `bodyReadTimeoutMiddleware` (`30s` для API / `15m` для загрузок с сбросом deadline) при сохранении стриминга без `WriteTimeout` для загрузок и SSE.
+- **Декомпозиция фронтенда и контракты API (`T4.3`):**
+  - Монолитные страницы разбиты на модули: `web/src/features/admin/operations/*`, `web/src/features/admin/security/*` и `web/src/features/admin/repositories/{UpstreamTLSChecker,MirrorSyncPanel}.tsx`.
+  - Типы API вынесены в `web/src/api/types.ts` (добавлены `SearchParams`, `LoginResponse`, унифицирован `uploadComponent`), общие утилиты — в `web/src/utils/format.ts` (`formatBytes`, `encodeAssetDownloadURL`, `splitCSV`), `ApiDocsPage.tsx` переведён на экспорт `getCSRFCookie`.
+- **Удаление мёртвого кода (`T4.4`):**
+  - Удалены `internal/formats/plugin.go`, неиспользуемый тип `blobMeta` в `manager.go`, неиспользуемый `selector.Evaluate`/`EvalTarget`, публичный экспорт `mime.Detect` (`detect`), неиспользуемые методы `getSystemInfo`/`listFormats`/`deleteComponent` из `client.ts` и 13 неиспользуемых ключей из `web/src/i18n/ru.json`.
+
+---
+
 ## [1.1.8-4] — 2026-12-10
 
 ### Исправлено (аудит Этап 3 — консистентность API/БД и UX)

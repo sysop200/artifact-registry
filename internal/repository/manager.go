@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
 	"sync"
 
@@ -190,13 +191,9 @@ func (m *Manager) List() []Repository {
 	}
 	m.mu.RUnlock()
 	// Детерминированная сортировка по имени
-	for i := 0; i < len(out); i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j].Name < out[i].Name {
-				out[i], out[j] = out[j], out[i]
-			}
-		}
-	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
 	return out
 }
 
@@ -689,10 +686,6 @@ func (m *Manager) Delete(ctx context.Context, name string) error {
 	}
 
 	// Собираем blob_ref ассетов репозитория для мягкого удаления после каскадного DELETE
-	type blobMeta struct {
-		ref       string
-		createdAt any
-	}
 	var refs []struct {
 		ref       string
 		createdAt string

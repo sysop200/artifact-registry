@@ -21,18 +21,7 @@ import {
 } from 'lucide-react';
 import { api, ApiError, hasPermission, type BrowseNode, type MeResponse } from '../../api/client';
 import { useConfirm } from '../../components/ConfirmDialog';
-
-function formatBytes(b = 0): string {
-  if (b < 1024) return `${b} Б`;
-  const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
-  let val = b / 1024;
-  let idx = 0;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(1)} ${units[idx]}`;
-}
+import { encodeAssetDownloadURL, formatBytes } from '../../utils/format';
 
 interface TreeBranchProps {
   repoName: string;
@@ -616,7 +605,7 @@ export function BrowsePage({ me }: { me: MeResponse }) {
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     <a
-                      href={`/repository/${encodeURIComponent(assetDetail.asset.repository_name || selectedRepo)}/${assetDetail.asset.path.split('/').filter(Boolean).map(encodeURIComponent).join('/')}`}
+                      href={encodeAssetDownloadURL(assetDetail.asset.repository_name || selectedRepo, assetDetail.asset.path)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--ar-primary)] hover:bg-[var(--ar-primary-hover)] text-white text-xs font-semibold no-underline"
                     >
                       <Download className="w-3.5 h-3.5" />

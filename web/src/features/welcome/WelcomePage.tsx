@@ -3,18 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import { Database, HardDrive, Package, ShieldCheck, Activity } from 'lucide-react';
 import { api, hasPermission, type MeResponse } from '../../api/client';
-
-function formatBytes(b = 0): string {
-  if (b < 1024) return `${b} Б`;
-  const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
-  let val = b / 1024;
-  let idx = 0;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(1)} ${units[idx]}`;
-}
+import { formatBytes } from '../../utils/format';
 
 export function WelcomePage({ me }: { me: MeResponse }) {
   const isAuthenticated = Boolean(me.authenticated && me.user && !me.user.anonymous);

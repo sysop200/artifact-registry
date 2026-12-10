@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Download, ExternalLink, FileCode2, Play, Search } from 'lucide-react';
+import { getCSRFCookie } from '../../api/client';
 import { useConfirm } from '../../components/ConfirmDialog';
 
 interface OpenAPISpec {
@@ -42,11 +43,6 @@ const METHOD_COLORS: Record<string, string> = {
   delete: 'bg-[var(--ar-danger)]',
   head: 'bg-slate-600',
 };
-
-function readCookie(name: string): string {
-  const match = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
-  return match ? decodeURIComponent(match[1]) : '';
-}
 
 function resolveRef(spec: OpenAPISpec, ref: string): unknown {
   if (!ref.startsWith('#/')) return null;
@@ -157,7 +153,7 @@ function EndpointCard({
         urlPath += `?${query.join('&')}`;
       }
       const headers: Record<string, string> = {};
-      const csrf = readCookie('AR_CSRF');
+      const csrf = getCSRFCookie();
       if (csrf) headers['X-CSRF-Token'] = csrf;
       const init: RequestInit = {
         method: method.toUpperCase(),

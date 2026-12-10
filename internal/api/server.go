@@ -31,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.8-4"
+var AppVersion = "1.1.8-5"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -84,6 +84,9 @@ func NewServer(
 		startedAt: time.Now().UTC(),
 	}
 	s.buildRouter()
+	// Глобальные http.Server.ReadTimeout/WriteTimeout намеренно не заданы, чтобы не обрывать потоковое
+	// скачивание многогигабайтных артефактов и длительные SSE-подключения (/api/v1/events/stream).
+	// Защита от slowloris обеспечивается ReadHeaderTimeout, IdleTimeout и bodyReadTimeoutMiddleware.
 	s.httpServer = &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           s.router,
@@ -127,6 +130,7 @@ func (s *Server) Shutdown(ctx context.Context) error {
 func (s *Server) buildRouter() {
 	r := chi.NewRouter()
 	r.Use(middleware.RequestID)
+	r.Use(bodyReadTimeoutMiddleware(30*time.Second, 15*time.Minute))
 	r.Use(trustedRealIPMiddleware(parseTrustedProxies(s.cfg.Server.TrustedProxies)))
 	r.Use(slogRecovererMiddleware(s.logger))
 	r.Use(securityHeadersMiddleware)

@@ -57,11 +57,11 @@
 
 ## Этап 4 — Рефакторинг архитектуры и удаление мёртвого кода (`1.1.8-5`)
 
-- [ ] **T4.1 (`FMT-21`, `DUP-01`..`DUP-03`):** Shared-слой для `apt` и `rpm` (upload-size, verify-gpg, repo-lock, KV-backfill, rebuild-metadata).
-- [ ] **T4.2 (`CORE-15`, `CORE-23`, `DUP-05`, `CORE-11`, `ARCH-16`):** TTL-кэш принципала в `VerifySessionJWT`; `sort.Slice` в `Manager.List()`; `chi WrapResponseWriter`; локальный spool для аудита; таймауты приёма тела для загрузочных роутов.
-- [ ] **T4.3 (`FE-08`, `FE-09`, `FE-13`):** Разбиение `RepositoriesPage.tsx`, `OperationsPages.tsx`, `SecurityPages.tsx`; вынос `formatBytes` и `getCSRFCookie`; типизация `SearchParams`/`LoginResponse`/`uploadComponent`; очистка/приведение `i18n`.
-- [ ] **T4.4 (`DEAD-01`..`DEAD-06`, `CORE-27`):** Удаление `blobMeta`, алиасов `formats/plugin.go`, `selector.Evaluate`, `mime.Detect`, неиспользуемых методов `client.ts`; аудит маршрута `/api/v1/search/assets/download`.
-- [ ] **Верификация `1.1.8-5`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+- [x] **T4.1 (`FMT-21`, `DUP-01`..`DUP-03`):** Общий пакет `internal/formats/shared/pkghelpers.go` для `apt` и `rpm` (`RepoLockMap`, `OpenCompressedReader`, `CheckUpstreamGPGPreflight`, `FetchAndVerifyDetachedGPG`, `VerifyMetadataDigest`, `LoadOrBackfillProxyKV`); унификация задач пересборки метаданных в `scheduler/tasks_v1.go` (`registerRebuildMetadataTask`).
+- [x] **T4.2 (`CORE-15`, `CORE-23`, `DUP-05`, `CORE-11`, `ARCH-16`):** TTL-кэш принципала (`10s`, лимит 2048) в `VerifySessionJWT` с мгновенной инвалидацией по `jti`/RBAC/onboarding; `sort.Slice` в `Manager.List()`; `errorCaptureWriter` поверх `chi middleware.NewWrapResponseWriter`; локальный JSONL spool (`audit-spool.jsonl` + `FlushAuditSpool`) для `RecordAudit`; `bodyReadTimeoutMiddleware` (`30s` API / `15m` uploads с очисткой deadline и сохранением безлимитного стриминга для GET/SSE).
+- [x] **T4.3 (`FE-08`, `FE-09`, `FE-13`):** Декомпозиция `OperationsPages.tsx` (`operations/*`), `SecurityPages.tsx` (`security/*`) и `RepositoriesPage.tsx` (`UpstreamTLSChecker`, `MirrorSyncPanel`); вынос типов в `web/src/api/types.ts` и утилит `formatBytes`/`encodeAssetDownloadURL`/`splitCSV` в `web/src/utils/format.ts`; экспорт и переиспользование `getCSRFCookie`; типизация `SearchParams`/`LoginResponse` и единый query-параметр `repository` в `uploadComponent`; очистка неиспользуемых ключей `web/src/i18n/ru.json`.
+- [x] **T4.4 (`DEAD-01`..`DEAD-06`, `CORE-27`):** Удалены `blobMeta`, `internal/formats/plugin.go`, `selector.Evaluate`/`EvalTarget`, публичный экспорт `mime.Detect` (сведён к `detect`), неиспользуемые методы `getSystemInfo`/`listFormats`/`deleteComponent` в `client.ts` и 13 мёртвых ключей в `ru.json`; маршрут `GET /api/v1/search/assets/download` проверен и сохранён как контрактный API-эндпоинт ТЗ для прямых интеграций.
+- [x] **Верификация `1.1.8-5`:** `tsc --noEmit` + `vite build`, `govulncheck ./...` (0 уязвимостей), `go vet ./...`, `go test -race -count=1 ./...` (21 тестовый пакет PASS), сборка `1.1.8-5` и `.deb`/`.rpm`, деплой и проверка на стенде `172.31.6.8` (новый бандл `index-BurErPpO.js`, `version: 1.1.8-5`, кэш `auth/me` и мгновенная инвалидация при `logout`, сортированный список репозиториев, сниппеты APT/RPM) и клиенте `172.31.6.9` (`dnf makecache --refresh`, `npm ping`, `pip download`, `docker pull`).
 
 ---
 

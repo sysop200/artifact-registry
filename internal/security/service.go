@@ -1,6 +1,8 @@
 package security
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"artifact-registry/internal/config"
@@ -103,6 +106,27 @@ type AuthRealm interface {
 	Authenticate(ctx context.Context, username, secret string) (*Principal, error)
 }
 
+type cachedPrincipal struct {
+	principal *Principal
+	expiresAt time.Time
+}
+
+const (
+	principalCacheTTL        = 10 * time.Second
+	principalCacheMaxEntries = 2048
+)
+
+type auditSpoolRecord struct {
+	OccurredAt time.Time `json:"occurred_at"`
+	Actor      string    `json:"actor"`
+	IP         string    `json:"ip,omitempty"`
+	Domain     string    `json:"domain"`
+	Action     string    `json:"action"`
+	Target     string    `json:"target"`
+	Outcome    string    `json:"outcome"`
+	DetailsRaw []byte    `json:"details_raw,omitempty"`
+}
+
 // Service управляет аутентификацией, RBAC, токенами, сессиями, Onboarding и аудитом.
 type Service struct {
 	db        *database.DB
@@ -115,6 +139,11 @@ type Service struct {
 	mu        sync.RWMutex
 	realms    []AuthRealm
 	protector *AuthProtector
+
+	pCacheMu     sync.RWMutex
+	pCache       map[string]cachedPrincipal
+	auditSpoolMu sync.Mutex
+	hasSpool     atomic.Bool
 }
 
 func NewService(db *database.DB, cfg config.SecurityConfig, dataDir string, box *SecretBox, logger *slog.Logger) *Service {
@@ -126,8 +155,14 @@ func NewService(db *database.DB, cfg config.SecurityConfig, dataDir string, box 
 		jwtSecret: box.DeriveJWTSecret(cfg.JWTSecret),
 		logger:    logger,
 		protector: NewAuthProtector(),
+		pCache:    make(map[string]cachedPrincipal),
 	}
 	s.realms = []AuthRealm{&localRealm{svc: s}}
+	if dataDir != "" {
+		if _, err := os.Stat(s.auditSpoolPath()); err == nil {
+			s.hasSpool.Store(true)
+		}
+	}
 	return s
 }
 
@@ -595,6 +630,78 @@ func (s *Service) IssueSessionJWT(p *Principal) (tokenString, jti string, expire
 	return tokenString, jti, expiresAt, err
 }
 
+func clonePrincipal(p *Principal) *Principal {
+	if p == nil {
+		return nil
+	}
+	cp := *p
+	cp.Roles = append([]string(nil), p.Roles...)
+	cp.Permissions = append([]string(nil), p.Permissions...)
+	return &cp
+}
+
+func (s *Service) getCachedPrincipal(jti string) (*Principal, bool) {
+	if jti == "" {
+		return nil, false
+	}
+	now := time.Now()
+	s.pCacheMu.RLock()
+	entry, ok := s.pCache[jti]
+	s.pCacheMu.RUnlock()
+	if !ok || now.After(entry.expiresAt) {
+		if ok {
+			s.pCacheMu.Lock()
+			if cur, still := s.pCache[jti]; still && now.After(cur.expiresAt) {
+				delete(s.pCache, jti)
+			}
+			s.pCacheMu.Unlock()
+		}
+		return nil, false
+	}
+	return clonePrincipal(entry.principal), true
+}
+
+func (s *Service) setCachedPrincipal(jti string, p *Principal) {
+	if jti == "" || p == nil {
+		return
+	}
+	now := time.Now()
+	s.pCacheMu.Lock()
+	defer s.pCacheMu.Unlock()
+	if s.pCache == nil {
+		s.pCache = make(map[string]cachedPrincipal)
+	}
+	if len(s.pCache) >= principalCacheMaxEntries {
+		for k, v := range s.pCache {
+			if now.After(v.expiresAt) {
+				delete(s.pCache, k)
+			}
+		}
+		if len(s.pCache) >= principalCacheMaxEntries {
+			s.pCache = make(map[string]cachedPrincipal)
+		}
+	}
+	s.pCache[jti] = cachedPrincipal{
+		principal: clonePrincipal(p),
+		expiresAt: now.Add(principalCacheTTL),
+	}
+}
+
+// InvalidatePrincipalCache очищает TTL-кэш принципалов (или конкретный JWT при непустом jti).
+func (s *Service) InvalidatePrincipalCache(jti ...string) {
+	s.pCacheMu.Lock()
+	defer s.pCacheMu.Unlock()
+	if len(jti) == 0 {
+		s.pCache = make(map[string]cachedPrincipal)
+		return
+	}
+	for _, id := range jti {
+		if id != "" {
+			delete(s.pCache, id)
+		}
+	}
+}
+
 func (s *Service) VerifySessionJWT(ctx context.Context, tokenString string) (*Principal, error) {
 	var claims sessionClaims
 	tok, err := jwt.ParseWithClaims(tokenString, &claims, func(t *jwt.Token) (any, error) {
@@ -607,9 +714,14 @@ func (s *Service) VerifySessionJWT(ctx context.Context, tokenString string) (*Pr
 		return nil, ErrTokenRevoked
 	}
 
+	if cached, hit := s.getCachedPrincipal(claims.ID); hit {
+		return cached, nil
+	}
+
 	var revoked bool
 	_ = s.db.Pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM revoked_jwts WHERE jti = $1)`, claims.ID).Scan(&revoked)
 	if revoked {
+		s.InvalidatePrincipalCache(claims.ID)
 		return nil, ErrTokenRevoked
 	}
 
@@ -634,6 +746,7 @@ func (s *Service) VerifySessionJWT(ctx context.Context, tokenString string) (*Pr
 		return nil, err
 	}
 	p.SessionJTI = claims.ID
+	s.setCachedPrincipal(claims.ID, p)
 	return p, nil
 }
 
@@ -641,6 +754,7 @@ func (s *Service) RevokeSessionJWT(ctx context.Context, jti string) error {
 	if jti == "" {
 		return nil
 	}
+	s.InvalidatePrincipalCache(jti)
 	_, err := s.db.Pool.Exec(ctx, `
 		INSERT INTO revoked_jwts (jti, expires_at)
 		VALUES ($1, NOW() + $2::interval)
@@ -693,6 +807,7 @@ func (s *Service) ChangePassword(ctx context.Context, userID, newPassword string
 	if username == "admin" {
 		_ = os.Remove(s.AdminPasswordFilePath())
 	}
+	s.InvalidatePrincipalCache()
 	return nil
 }
 
@@ -872,6 +987,7 @@ func (s *Service) UpdateUser(ctx context.Context, username string, u User) (*Use
 		return nil, err
 	}
 	updated.Roles = u.Roles
+	s.InvalidatePrincipalCache()
 	return &updated, nil
 }
 
@@ -889,6 +1005,7 @@ func (s *Service) DeleteUser(ctx context.Context, username string) error {
 	if tag.RowsAffected() == 0 {
 		return ErrUserNotFound
 	}
+	s.InvalidatePrincipalCache()
 	return nil
 }
 
@@ -1008,6 +1125,7 @@ func (s *Service) CreateOrUpdateRole(ctx context.Context, r Role, isUpdate bool)
 	if out.Roles == nil {
 		out.Roles = []string{}
 	}
+	s.InvalidatePrincipalCache()
 	return &out, nil
 }
 
@@ -1029,6 +1147,9 @@ func (s *Service) DeleteRole(ctx context.Context, name string) error {
 		return ErrReadOnlyEntity
 	}
 	_, err := s.db.Pool.Exec(ctx, `DELETE FROM roles WHERE name = $1`, name)
+	if err == nil {
+		s.InvalidatePrincipalCache()
+	}
 	return err
 }
 
@@ -1062,7 +1183,7 @@ func (s *Service) SetAnonymousRepositories(ctx context.Context, selected []Anony
 	if err := s.db.Freeze.CheckWritable(); err != nil {
 		return err
 	}
-	return s.db.WithTx(ctx, func(tx pgx.Tx) error {
+	err := s.db.WithTx(ctx, func(tx pgx.Tx) error {
 		var roleID uuid.UUID
 		if err := tx.QueryRow(ctx, `SELECT id FROM roles WHERE name = 'anonymous'`).Scan(&roleID); err != nil {
 			return err
@@ -1118,6 +1239,10 @@ func (s *Service) SetAnonymousRepositories(ctx context.Context, selected []Anony
 		}
 		return nil
 	})
+	if err == nil {
+		s.InvalidatePrincipalCache()
+	}
+	return err
 }
 
 // --- Privileges CRUD ---
@@ -1191,6 +1316,9 @@ func (s *Service) DeletePrivilege(ctx context.Context, name string) error {
 		return ErrReadOnlyEntity
 	}
 	_, err := s.db.Pool.Exec(ctx, `DELETE FROM privileges WHERE name = $1`, name)
+	if err == nil {
+		s.InvalidatePrincipalCache()
+	}
 	return err
 }
 
@@ -1341,6 +1469,103 @@ func (s *Service) ListAuditLogs(ctx context.Context, domain, actor string, limit
 	return out, rows.Err()
 }
 
+func (s *Service) auditSpoolPath() string {
+	if s.dataDir == "" {
+		return ""
+	}
+	return filepath.Join(s.dataDir, "audit-spool.jsonl")
+}
+
+func (s *Service) spoolAuditRecord(rec auditSpoolRecord) error {
+	spoolPath := s.auditSpoolPath()
+	if spoolPath == "" {
+		return errors.New("audit spool path not configured")
+	}
+	line, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	s.auditSpoolMu.Lock()
+	defer s.auditSpoolMu.Unlock()
+	if err := os.MkdirAll(filepath.Dir(spoolPath), 0o750); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(spoolPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if _, err := f.Write(append(line, '\n')); err != nil {
+		return err
+	}
+	s.hasSpool.Store(true)
+	return nil
+}
+
+// FlushAuditSpool переносит накопленные в локальном spool-файле записи аудита в PostgreSQL.
+func (s *Service) FlushAuditSpool(ctx context.Context) (int, error) {
+	spoolPath := s.auditSpoolPath()
+	if spoolPath == "" || s.db == nil || s.db.Pool == nil {
+		return 0, nil
+	}
+	s.auditSpoolMu.Lock()
+	defer s.auditSpoolMu.Unlock()
+
+	raw, err := os.ReadFile(spoolPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			s.hasSpool.Store(false)
+			return 0, nil
+		}
+		return 0, err
+	}
+
+	flushed := 0
+	var remaining [][]byte
+	scanner := bufio.NewScanner(bytes.NewReader(raw))
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		var rec auditSpoolRecord
+		if uErr := json.Unmarshal(line, &rec); uErr != nil {
+			continue // повреждённую строку не переотправляем бесконечно
+		}
+		if len(remaining) > 0 {
+			remaining = append(remaining, append([]byte(nil), line...))
+			continue
+		}
+		var ipVal any
+		if rec.IP != "" {
+			ipVal = rec.IP
+		}
+		_, insErr := s.db.Pool.Exec(ctx, `
+			INSERT INTO audit_logs (occurred_at, actor_username, actor_ip, domain, action, target, outcome, details)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`, rec.OccurredAt, rec.Actor, ipVal, rec.Domain, rec.Action, rec.Target, rec.Outcome, rec.DetailsRaw)
+		if insErr != nil {
+			remaining = append(remaining, append([]byte(nil), line...))
+			continue
+		}
+		flushed++
+	}
+	if len(remaining) == 0 {
+		_ = os.Remove(spoolPath)
+		s.hasSpool.Store(false)
+	} else {
+		var out bytes.Buffer
+		for _, r := range remaining {
+			out.Write(r)
+			out.WriteByte('\n')
+		}
+		_ = os.WriteFile(spoolPath, out.Bytes(), 0o600)
+		s.hasSpool.Store(true)
+	}
+	return flushed, scanner.Err()
+}
+
 func (s *Service) RecordAudit(ctx context.Context, actor, ip, domain, action, target, outcome string, details map[string]any) {
 	raw, _ := json.Marshal(details)
 	ipStr := strings.TrimSpace(ip)
@@ -1348,15 +1573,43 @@ func (s *Service) RecordAudit(ctx context.Context, actor, ip, domain, action, ta
 		ipStr = ClientIPFromContext(ctx)
 	}
 	ipStr = strings.TrimPrefix(strings.TrimSuffix(ipStr, "]"), "[")
-	var ipVal any
+	var (
+		ipVal any
+		ipTxt string
+	)
 	if parsed := net.ParseIP(ipStr); parsed != nil {
-		ipVal = parsed.String()
+		ipTxt = parsed.String()
+		ipVal = ipTxt
 	}
-	_, err := s.db.Pool.Exec(ctx, `
-		INSERT INTO audit_logs (actor_username, actor_ip, domain, action, target, outcome, details)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
-	`, actor, ipVal, domain, action, target, outcome, raw)
+	var err error
+	if s.db != nil && s.db.Pool != nil {
+		_, err = s.db.Pool.Exec(ctx, `
+			INSERT INTO audit_logs (actor_username, actor_ip, domain, action, target, outcome, details)
+			VALUES ($1, $2, $3, $4, $5, $6, $7)
+		`, actor, ipVal, domain, action, target, outcome, raw)
+	} else {
+		err = errors.New("database pool is unavailable")
+	}
 	if err != nil {
-		s.logger.Warn("failed to persist audit record", "domain", domain, "action", action, "error", err)
+		if spoolErr := s.spoolAuditRecord(auditSpoolRecord{
+			OccurredAt: time.Now().UTC(),
+			Actor:      actor,
+			IP:         ipTxt,
+			Domain:     domain,
+			Action:     action,
+			Target:     target,
+			Outcome:    outcome,
+			DetailsRaw: raw,
+		}); spoolErr != nil && s.logger != nil {
+			s.logger.Warn("failed to persist audit record and spool", "domain", domain, "action", action, "db_err", err, "spool_err", spoolErr)
+		} else if s.logger != nil {
+			s.logger.Warn("audit DB unavailable; spooled audit record locally", "domain", domain, "action", action, "error", err)
+		}
+		return
+	}
+	if s.hasSpool.Load() {
+		if _, flushErr := s.FlushAuditSpool(ctx); flushErr != nil && s.logger != nil {
+			s.logger.Warn("audit spool flush error", "error", flushErr)
+		}
 	}
 }

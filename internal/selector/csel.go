@@ -152,16 +152,6 @@ func isIdentPart(c byte) bool {
 // Node — узел AST выражения CSEL.
 type Node interface {
 	toSQL(args *[]any, startIdx int) (string, error)
-	eval(t EvalTarget) bool
-}
-
-// EvalTarget задаёт поля ассета/компонента для проверки CSEL в памяти.
-type EvalTarget struct {
-	Format  string
-	Path    string
-	Group   string
-	Name    string
-	Version string
 }
 
 type binaryNode struct {
@@ -186,18 +176,10 @@ func (b *binaryNode) toSQL(args *[]any, startIdx int) (string, error) {
 	return fmt.Sprintf("(%s %s %s)", l, op, r), nil
 }
 
-func (b *binaryNode) eval(t EvalTarget) bool {
-	if b.op == tokOr {
-		return b.left.eval(t) || b.right.eval(t)
-	}
-	return b.left.eval(t) && b.right.eval(t)
-}
-
 type compareNode struct {
 	field string
 	op    tokenKind
 	value string
-	re    *regexp.Regexp
 }
 
 var allowedFieldSQL = map[string]string{
@@ -234,34 +216,6 @@ func (c *compareNode) toSQL(args *[]any, startIdx int) (string, error) {
 		return fmt.Sprintf("%s ~ $%d", col, idx), nil
 	default:
 		return "", ErrSyntax
-	}
-}
-
-func (c *compareNode) eval(t EvalTarget) bool {
-	var fieldVal string
-	switch c.field {
-	case "format":
-		fieldVal = t.Format
-	case "path":
-		fieldVal = t.Path
-	case "coordinate.group":
-		fieldVal = t.Group
-	case "coordinate.name":
-		fieldVal = t.Name
-	case "coordinate.version":
-		fieldVal = t.Version
-	}
-	switch c.op {
-	case tokEq:
-		return fieldVal == c.value
-	case tokNeq:
-		return fieldVal != c.value
-	case tokPre:
-		return strings.HasPrefix(fieldVal, c.value)
-	case tokReg:
-		return c.re != nil && c.re.MatchString(fieldVal)
-	default:
-		return false
 	}
 }
 
@@ -359,11 +313,9 @@ func (p *parser) parsePrimary() (Node, error) {
 	}
 	if op.kind == tokReg {
 		// Валидируем через RE2 (Go regexp гарантирует линейное время O(n) без риска ReDoS)
-		compiled, err := regexp.Compile(valTok.val)
-		if err != nil {
+		if _, err := regexp.Compile(valTok.val); err != nil {
 			return nil, fmt.Errorf("%w: некорректное регулярное выражение %q: %v", ErrSyntax, valTok.val, err)
 		}
-		node.re = compiled
 	}
 	return node, nil
 }
@@ -396,13 +348,4 @@ func CompileToSQL(expr string, startArgIdx int) (whereSQL string, args []any, er
 	}
 	whereSQL, err = ast.toSQL(&args, startArgIdx)
 	return whereSQL, args, err
-}
-
-// Evaluate вычисляет CSEL-выражение в памяти для указанного артефакта.
-func Evaluate(expr string, target EvalTarget) (bool, error) {
-	ast, err := Parse(expr)
-	if err != nil {
-		return false, err
-	}
-	return ast.eval(target), nil
 }

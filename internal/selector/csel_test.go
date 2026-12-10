@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestCSELParseCompileAndEval(t *testing.T) {
+func TestCSELParseAndCompileToSQL(t *testing.T) {
 	expr := `format == "raw" && (path =^ "releases/" || coordinate.name =~ "^demo-[0-9]+$") && coordinate.version != "0.0.0"`
 
 	sqlWhere, args, err := CompileToSQL(expr, 1)
@@ -18,18 +18,8 @@ func TestCSELParseCompileAndEval(t *testing.T) {
 	if !strings.Contains(sqlWhere, "r.format = $1") || !strings.Contains(sqlWhere, "a.path LIKE $2") || !strings.Contains(sqlWhere, "COALESCE(c.name, '') ~ $3") {
 		t.Fatalf("unexpected compiled SQL: %s", sqlWhere)
 	}
-
-	ok, err := Evaluate(expr, EvalTarget{Format: "raw", Path: "releases/v1/app.bin", Name: "other", Version: "1.0.0"})
-	if err != nil || !ok {
-		t.Fatalf("expected match #1, got (%v, %v)", ok, err)
-	}
-	ok, err = Evaluate(expr, EvalTarget{Format: "raw", Path: "misc/app.bin", Name: "demo-42", Version: "1.0.0"})
-	if err != nil || !ok {
-		t.Fatalf("expected match #2, got (%v, %v)", ok, err)
-	}
-	ok, err = Evaluate(expr, EvalTarget{Format: "raw", Path: "releases/v1/app.bin", Name: "demo-42", Version: "0.0.0"})
-	if err != nil || ok {
-		t.Fatalf("expected mismatch on version 0.0.0, got (%v, %v)", ok, err)
+	if args[1] != "releases/%" {
+		t.Fatalf("expected LIKE prefix arg 'releases/%%', got %v", args[1])
 	}
 
 	// Недопустимое поле / SQL-инъекция должны отклоняться

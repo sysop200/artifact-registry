@@ -3,18 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, HardDrive, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { api, ApiError, type BlobStoreRecord, type SoftQuotaConfig } from '../../api/client';
 import { useConfirm } from '../../components/ConfirmDialog';
-
-function formatBytes(b = 0): string {
-  if (b < 1024) return `${b} Б`;
-  const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
-  let val = b / 1024;
-  let idx = 0;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(1)} ${units[idx]}`;
-}
+import { formatBytes } from '../../utils/format';
 
 function quotaTypeLabel(type?: string): string {
   if (type === 'spaceUsedQuota') return 'Макс. занято';

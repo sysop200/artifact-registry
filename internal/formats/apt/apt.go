@@ -19,14 +19,13 @@ import (
 	"path"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
+	"artifact-registry/internal/formats/shared"
 	"artifact-registry/internal/gpg"
 	"artifact-registry/internal/repository"
 
 	"github.com/dsnet/compress/bzip2"
-	"github.com/google/uuid"
 )
 
 const (
@@ -48,25 +47,13 @@ type discoveredAPTSource struct {
 
 // Plugin реализует формат APT/DEB (Debian, Ubuntu, Kali) для hosted и proxy репозиториев.
 type Plugin struct {
-	mu          sync.Mutex
-	repoLocks   map[uuid.UUID]*sync.Mutex
+	repoLocks *shared.RepoLockMap
 }
 
 func New() *Plugin {
 	return &Plugin{
-		repoLocks: make(map[uuid.UUID]*sync.Mutex),
+		repoLocks: shared.NewRepoLockMap(),
 	}
-}
-
-func (p *Plugin) lockRepo(id uuid.UUID) *sync.Mutex {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	m, ok := p.repoLocks[id]
-	if !ok {
-		m = &sync.Mutex{}
-		p.repoLocks[id] = m
-	}
-	return m
 }
 
 func (p *Plugin) Name() string { return FormatName }
@@ -379,7 +366,7 @@ func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, 
 	if !canRebuild {
 		return nil
 	}
-	mu := p.lockRepo(repo.ID)
+	mu := p.repoLocks.Mutex(repo.ID)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -785,7 +772,7 @@ func (p *Plugin) recordProxyReleaseMetadata(ctx context.Context, repo *repositor
 	if key == "" {
 		key = "_root"
 	}
-	lock := p.lockRepo(repo.ID)
+	lock := p.repoLocks.Mutex(repo.ID)
 	lock.Lock()
 	defer lock.Unlock()
 
@@ -837,56 +824,45 @@ func (p *Plugin) extractReleaseSource(ctx context.Context, assetPath string, ab 
 }
 
 func (p *Plugin) discoverCachedProxySources(ctx context.Context, repo *repository.Repository, rt *repository.PluginRuntime) []discoveredAPTSource {
-	if rt == nil || rt.Manager == nil {
-		return nil
-	}
-	entries, err := rt.Manager.ListKV(ctx, repo.ID, kvCategoryProxySources)
-	if err == nil && len(entries) > 0 {
-		out := make([]discoveredAPTSource, 0, len(entries))
-		for _, e := range entries {
-			var src discoveredAPTSource
-			if json.Unmarshal([]byte(e.Value), &src) == nil {
-				out = append(out, src)
+	rawVals := shared.LoadOrBackfillProxyKV(ctx, rt, repo.ID, kvCategoryProxySources, func() map[string]string {
+		if rt == nil || rt.Content == nil {
+			return nil
+		}
+		// Fallback для уже закэшированных репозиториев: сканируем сохранённые InRelease / Release
+		assets, err := rt.Content.ListAssetsByRepo(ctx, repo.ID, "", "")
+		if err != nil {
+			return nil
+		}
+		bySubpath := make(map[string]discoveredAPTSource)
+		// Сначала Release, потом InRelease чтобы InRelease имел приоритет
+		for _, pass := range []string{"Release", "InRelease"} {
+			for i := range assets {
+				a := &assets[i]
+				if path.Base(a.Asset.Path) != pass {
+					continue
+				}
+				if src, ok := p.extractReleaseSource(ctx, a.Asset.Path, a, rt); ok {
+					bySubpath[src.Subpath] = src
+				}
 			}
 		}
-		sort.Slice(out, func(i, j int) bool { return out[i].Subpath < out[j].Subpath })
-		if len(out) > 0 {
-			return out
-		}
-	}
-	if rt.Content == nil {
-		return nil
-	}
-	// Fallback для уже закэшированных репозиториев: сканируем сохранённые InRelease / Release
-	assets, err := rt.Content.ListAssetsByRepo(ctx, repo.ID, "", "")
-	if err != nil {
-		return nil
-	}
-	bySubpath := make(map[string]discoveredAPTSource)
-	// Сначала Release, потом InRelease чтобы InRelease имел приоритет
-	for _, pass := range []string{"Release", "InRelease"} {
-		for i := range assets {
-			a := &assets[i]
-			if path.Base(a.Asset.Path) != pass {
-				continue
+		encoded := make(map[string]string, len(bySubpath))
+		for sp, src := range bySubpath {
+			key := sp
+			if key == "" {
+				key = "_root"
 			}
-			if src, ok := p.extractReleaseSource(ctx, a.Asset.Path, a, rt); ok {
-				bySubpath[src.Subpath] = src
-			}
+			raw, _ := json.Marshal(src)
+			encoded[key] = string(raw)
 		}
-	}
-	if len(bySubpath) == 0 {
-		return nil
-	}
-	out := make([]discoveredAPTSource, 0, len(bySubpath))
-	for sp, src := range bySubpath {
-		key := sp
-		if key == "" {
-			key = "_root"
+		return encoded
+	})
+	out := make([]discoveredAPTSource, 0, len(rawVals))
+	for _, val := range rawVals {
+		var src discoveredAPTSource
+		if json.Unmarshal([]byte(val), &src) == nil {
+			out = append(out, src)
 		}
-		raw, _ := json.Marshal(src)
-		_ = rt.Manager.SetKV(ctx, repo.ID, kvCategoryProxySources, key, string(raw))
-		out = append(out, src)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Subpath < out[j].Subpath })
 	return out

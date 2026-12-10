@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"artifact-registry/internal/config"
 	"artifact-registry/internal/security"
@@ -221,5 +222,33 @@ func TestTrustedRealIPAllTrustedChainPreservesPeer(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if seenClientIP != "10.0.0.5" || seenPeerIP != "10.0.0.5" {
 		t.Fatalf("expected all-trusted XFF chain not to overwrite peer addr; got client=%q peer=%q", seenClientIP, seenPeerIP)
+	}
+}
+
+func TestRequestLoggingAndBodyReadTimeoutMiddleware(t *testing.T) {
+	hub := support.NewLogHub(slog.LevelDebug, 20)
+	base := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: hub.LevelVar()})
+	logger := slog.New(support.NewTeeHandler(base, hub))
+
+	h := bodyReadTimeoutMiddleware(5*time.Second, 30*time.Second)(
+		requestLoggingMiddleware(logger)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/plain")
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte("bad request detail"))
+		})),
+	)
+
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/test", strings.NewReader(`{}`))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+	entries := hub.Recent(5)
+	if len(entries) == 0 || entries[len(entries)-1].Message != "http request error" {
+		t.Fatalf("expected logged http request error, got %+v", entries)
+	}
+	if entries[len(entries)-1].Attrs["error"] != "bad request detail" {
+		t.Fatalf("expected error body snippet in log attrs, got %+v", entries[len(entries)-1].Attrs)
 	}
 }

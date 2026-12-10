@@ -45,8 +45,7 @@ var extMap = map[string]string{
 	".md5":    "text/plain; charset=utf-8",
 }
 
-// Detect определяет MIME-тип по имени файла и первым байтам (magic bytes).
-func Detect(filename string, head []byte) string {
+func detect(filename string, head []byte) string {
 	base := filepath.Base(filename)
 	lower := strings.ToLower(base)
 
@@ -73,7 +72,7 @@ func Detect(filename string, head []byte) string {
 
 // Validate проверяет соответствие magic bytes расширению и формату при strict == true.
 func Validate(format, filename string, head []byte, strict bool) (string, error) {
-	detected := Detect(filename, head)
+	detected := detect(filename, head)
 	if !strict || len(head) == 0 {
 		return detected, nil
 	}

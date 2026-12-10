@@ -2,24 +2,19 @@ package apt
 
 import (
 	"bufio"
-	"bytes"
-	"compress/bzip2"
-	"compress/gzip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 
+	"artifact-registry/internal/formats/shared"
 	"artifact-registry/internal/gpg"
 	"artifact-registry/internal/mirror"
 	"artifact-registry/internal/repository"
-
-	"github.com/ulikunitz/xz"
 )
 
 // MirrorDriver реализует зеркалирование APT/DEB-репозиториев (InRelease/Release + Packages).
@@ -43,11 +38,12 @@ type parsedRelease struct {
 
 func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository, fetcher *mirror.Fetcher) (*mirror.DiscoveryResult, error) {
 	cfg := repo.Config.Mirroring
-	if cfg.VerifyUpstreamGPG && strings.TrimSpace(cfg.UpstreamGPGKey) == "" {
-		return nil, fmt.Errorf("%w: включена проверка подписи upstream (verify_upstream_gpg), но не задан публичный GPG-ключ", mirror.ErrUpstreamGPGVerifyFailed)
+	var logger *slog.Logger
+	if d.rt != nil {
+		logger = d.rt.Logger
 	}
-	if !cfg.VerifyUpstreamGPG && d.rt != nil && d.rt.Logger != nil {
-		d.rt.Logger.Warn("apt mirror sync running without upstream GPG verification", "repo", repo.Name, "remote_url", cfg.RemoteURL)
+	if err := shared.CheckUpstreamGPGPreflight(cfg, FormatName, repo.Name, logger); err != nil {
+		return nil, err
 	}
 	baseURL := strings.TrimRight(cfg.RemoteURL, "/")
 
@@ -98,20 +94,11 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 		}
 		releaseRaw = raw
 		releaseBody = string(raw)
-		if cfg.VerifyUpstreamGPG && strings.TrimSpace(cfg.UpstreamGPGKey) != "" {
-			gRaw, _, gerr := fetcher.FetchBytes(ctx, baseURL+"/"+distPrefix+"/Release.gpg")
-			if gerr != nil {
-				return nil, fmt.Errorf("%w: не удалось загрузить Release.gpg: %v", mirror.ErrUpstreamGPGVerifyFailed, gerr)
-			}
-			if verr := gpg.VerifyDetachedArmored(cfg.UpstreamGPGKey, releaseRaw, gRaw); verr != nil {
-				return nil, fmt.Errorf("%w: проверка Release.gpg: %v", mirror.ErrUpstreamGPGVerifyFailed, verr)
-			}
-			releaseGPGRaw = gRaw
-		} else if cfg.SigningMode == repository.MirrorSignUpstreamVerbatim {
-			if gRaw, _, gerr := fetcher.FetchBytes(ctx, baseURL+"/"+distPrefix+"/Release.gpg"); gerr == nil {
-				releaseGPGRaw = gRaw
-			}
+		gRaw, gerr := shared.FetchAndVerifyDetachedGPG(ctx, cfg, fetcher, baseURL+"/"+distPrefix+"/Release.gpg", "Release.gpg", releaseRaw)
+		if gerr != nil {
+			return nil, gerr
 		}
+		releaseGPGRaw = gRaw
 	}
 
 	rel := parseReleaseFile(releaseBody)
@@ -175,7 +162,7 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 				continue
 			}
 
-			r, cleanup, err := openAPTCompressedReader(chosenPath, chosenRaw)
+			r, cleanup, err := shared.OpenCompressedReader(chosenPath, chosenRaw)
 			if err != nil {
 				return nil, fmt.Errorf("decompress %s: %w", chosenPath, err)
 			}
@@ -271,19 +258,7 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 }
 
 func verifyAPTFileSHA256(relPath string, raw []byte, expectedHex string, requireChecksum bool) error {
-	expectedHex = strings.ToLower(strings.TrimSpace(expectedHex))
-	if expectedHex == "" {
-		if requireChecksum {
-			return fmt.Errorf("%w: в Release отсутствует SHA-256 контрольная сумма для %s", mirror.ErrChecksumMismatch, relPath)
-		}
-		return nil
-	}
-	sum := sha256.Sum256(raw)
-	got := hex.EncodeToString(sum[:])
-	if !strings.EqualFold(got, expectedHex) {
-		return fmt.Errorf("%w: контрольная сумма %s не совпадает (ожидалось sha256=%s, получено %s)", mirror.ErrChecksumMismatch, relPath, expectedHex, got)
-	}
-	return nil
+	return shared.VerifyMetadataDigest("sha256", relPath, raw, expectedHex, requireChecksum)
 }
 
 func stripClearsignEnvelope(raw string) string {
@@ -383,28 +358,6 @@ func normalizeList(items []string) []string {
 		out = append(out, it)
 	}
 	return out
-}
-
-func openAPTCompressedReader(filename string, raw []byte) (io.Reader, func(), error) {
-	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".xz"):
-		xr, err := xz.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return xr, func() {}, nil
-	case strings.HasSuffix(lower, ".gz"):
-		gr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return gr, func() { _ = gr.Close() }, nil
-	case strings.HasSuffix(lower, ".bz2"):
-		return bzip2.NewReader(bytes.NewReader(raw)), func() {}, nil
-	default:
-		return bytes.NewReader(raw), func() {}, nil
-	}
 }
 
 func streamParsePackagesIndex(r io.Reader, baseURL, component string) ([]mirror.PackageEntry, error) {

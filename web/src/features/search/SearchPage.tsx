@@ -3,27 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Download, FolderTree, Search as SearchIcon } from 'lucide-react';
 import { api } from '../../api/client';
-
-function formatBytes(b = 0): string {
-  if (b < 1024) return `${b} Б`;
-  const units = ['КБ', 'МБ', 'ГБ', 'ТБ'];
-  let val = b / 1024;
-  let idx = 0;
-  while (val >= 1024 && idx < units.length - 1) {
-    val /= 1024;
-    idx++;
-  }
-  return `${val.toFixed(1)} ${units[idx]}`;
-}
-
-function encodeAssetDownloadURL(repoName: string, assetPath: string): string {
-  const segs = assetPath
-    .split('/')
-    .filter(Boolean)
-    .map((s) => encodeURIComponent(s))
-    .join('/');
-  return segs ? `/repository/${encodeURIComponent(repoName)}/${segs}` : `/repository/${encodeURIComponent(repoName)}`;
-}
+import { encodeAssetDownloadURL, formatBytes } from '../../utils/format';
 
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();

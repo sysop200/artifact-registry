@@ -1,27 +1,18 @@
 package rpm
 
 import (
-	"bytes"
-	"compress/bzip2"
-	"compress/gzip"
 	"context"
-	"crypto/sha1" //nolint:gosec // требуется для обратной совместимости со старыми RPM-репозиториями (repomd.xml checksum type=sha/sha1)
-	"crypto/sha256"
-	"crypto/sha512"
-	"encoding/hex"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 
-	"artifact-registry/internal/gpg"
+	"artifact-registry/internal/formats/shared"
 	"artifact-registry/internal/mirror"
 	"artifact-registry/internal/repository"
-
-	"github.com/klauspost/compress/zstd"
-	"github.com/ulikunitz/xz"
 )
 
 // MirrorDriver реализует зеркалирование RPM-репозиториев (repomd.xml + primary.xml).
@@ -76,11 +67,12 @@ type primaryPkgXML struct {
 
 func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository, fetcher *mirror.Fetcher) (*mirror.DiscoveryResult, error) {
 	cfg := repo.Config.Mirroring
-	if cfg.VerifyUpstreamGPG && strings.TrimSpace(cfg.UpstreamGPGKey) == "" {
-		return nil, fmt.Errorf("%w: включена проверка подписи upstream (verify_upstream_gpg), но не задан публичный GPG-ключ", mirror.ErrUpstreamGPGVerifyFailed)
+	var logger *slog.Logger
+	if d.rt != nil {
+		logger = d.rt.Logger
 	}
-	if !cfg.VerifyUpstreamGPG && d.rt != nil && d.rt.Logger != nil {
-		d.rt.Logger.Warn("rpm mirror sync running without upstream GPG verification", "repo", repo.Name, "remote_url", cfg.RemoteURL)
+	if err := shared.CheckUpstreamGPGPreflight(cfg, FormatName, repo.Name, logger); err != nil {
+		return nil, err
 	}
 	baseURL := strings.TrimRight(cfg.RemoteURL, "/")
 
@@ -90,20 +82,9 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 		return nil, fmt.Errorf("fetch repodata/repomd.xml: %w", err)
 	}
 
-	var repomdAsc []byte
-	if cfg.VerifyUpstreamGPG && strings.TrimSpace(cfg.UpstreamGPGKey) != "" {
-		ascRaw, _, ascErr := fetcher.FetchBytes(ctx, baseURL+"/repodata/repomd.xml.asc")
-		if ascErr != nil {
-			return nil, fmt.Errorf("%w: не удалось загрузить repodata/repomd.xml.asc: %v", mirror.ErrUpstreamGPGVerifyFailed, ascErr)
-		}
-		if verr := gpg.VerifyDetachedArmored(cfg.UpstreamGPGKey, repomdRaw, ascRaw); verr != nil {
-			return nil, fmt.Errorf("%w: %v", mirror.ErrUpstreamGPGVerifyFailed, verr)
-		}
-		repomdAsc = ascRaw
-	} else if cfg.SigningMode == repository.MirrorSignUpstreamVerbatim {
-		if ascRaw, _, ascErr := fetcher.FetchBytes(ctx, baseURL+"/repodata/repomd.xml.asc"); ascErr == nil {
-			repomdAsc = ascRaw
-		}
+	repomdAsc, err := shared.FetchAndVerifyDetachedGPG(ctx, cfg, fetcher, baseURL+"/repodata/repomd.xml.asc", "repodata/repomd.xml.asc", repomdRaw)
+	if err != nil {
+		return nil, err
 	}
 
 	var md repomdXML
@@ -134,7 +115,7 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 		return nil, verr
 	}
 
-	reader, cleanup, err := openCompressedReader(primaryHref, primaryRaw)
+	reader, cleanup, err := shared.OpenCompressedReader(primaryHref, primaryRaw)
 	if err != nil {
 		return nil, fmt.Errorf("decompress %s: %w", primaryHref, err)
 	}
@@ -211,60 +192,7 @@ func (d *MirrorDriver) Discover(ctx context.Context, repo *repository.Repository
 }
 
 func verifyRepomdChecksum(entry repomdDataXML, data []byte, requireChecksum bool) error {
-	expected := strings.ToLower(strings.TrimSpace(entry.Checksum.Value))
-	csType := strings.ToLower(strings.TrimSpace(entry.Checksum.Type))
-	if expected == "" {
-		if requireChecksum {
-			return fmt.Errorf("%w: в repomd.xml отсутствует контрольная сумма для %s", mirror.ErrChecksumMismatch, entry.Location.Href)
-		}
-		return nil
-	}
-	var got string
-	switch csType {
-	case "sha256", "":
-		sum := sha256.Sum256(data)
-		got = hex.EncodeToString(sum[:])
-	case "sha512":
-		sum := sha512.Sum512(data)
-		got = hex.EncodeToString(sum[:])
-	case "sha", "sha1":
-		sum := sha1.Sum(data) //nolint:gosec // поддержка legacy repomd.xml
-		got = hex.EncodeToString(sum[:])
-	default:
-		return fmt.Errorf("%w: неподдерживаемый тип контрольной суммы %q для %s", mirror.ErrChecksumMismatch, csType, entry.Location.Href)
-	}
-	if !strings.EqualFold(got, expected) {
-		return fmt.Errorf("%w: контрольная сумма %s (%s) не совпадает (ожидалось %s, получено %s)", mirror.ErrChecksumMismatch, entry.Location.Href, csType, expected, got)
-	}
-	return nil
-}
-
-func openCompressedReader(filename string, raw []byte) (io.Reader, func(), error) {
-	lower := strings.ToLower(filename)
-	switch {
-	case strings.HasSuffix(lower, ".gz"):
-		gr, err := gzip.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return gr, func() { _ = gr.Close() }, nil
-	case strings.HasSuffix(lower, ".zst") || strings.HasSuffix(lower, ".zstd"):
-		zr, err := zstd.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return zr, func() { zr.Close() }, nil
-	case strings.HasSuffix(lower, ".xz"):
-		xr, err := xz.NewReader(bytes.NewReader(raw))
-		if err != nil {
-			return nil, func() {}, err
-		}
-		return xr, func() {}, nil
-	case strings.HasSuffix(lower, ".bz2"):
-		return bzip2.NewReader(bytes.NewReader(raw)), func() {}, nil
-	default:
-		return bytes.NewReader(raw), func() {}, nil
-	}
+	return shared.VerifyMetadataDigest(entry.Checksum.Type, entry.Location.Href, data, entry.Checksum.Value, requireChecksum)
 }
 
 const (

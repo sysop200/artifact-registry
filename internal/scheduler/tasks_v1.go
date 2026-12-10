@@ -187,55 +187,21 @@ func RegisterBuiltinTasksV1(
 		return fmt.Sprintf("переиндексировано репозиториев: %d", len(repos)), nil
 	})
 
-	// 7. apt.rebuild-metadata
-	s.RegisterTaskType(TaskTypeInfo{
-		Type:        "apt.rebuild-metadata",
-		DisplayName: "Пересборка метаданных APT (Packages/Release/GPG)",
-		Description: "Перегенерирует Packages{,.gz,.bz2}, Release, Release.gpg и InRelease для hosted APT-репозиториев.",
-	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
-		repoName, _ := props["repository"].(string)
-		repos := selectRepos(repoRT, repoName, "apt")
-		plug, ok := repoRT.Manager.Registry().Get("apt")
-		if !ok || plug == nil {
-			return "", fmt.Errorf("плагин формата %q не зарегистрирован", "apt")
-		}
-		for _, r := range repos {
-			if r.Type != repository.TypeHosted {
-				continue
-			}
-			cp := r
-			if err := plug.RebuildIndex(ctx, &cp, repoRT); err != nil {
-				return "", err
-			}
-			logf("пересобраны APT метаданные для %q", r.Name)
-		}
-		return fmt.Sprintf("обновлено APT-репозиториев: %d", len(repos)), nil
-	})
-
-	// 8. rpm.rebuild-metadata
-	s.RegisterTaskType(TaskTypeInfo{
-		Type:        "rpm.rebuild-metadata",
-		DisplayName: "Пересборка метаданных RPM (repodata + GPG)",
-		Description: "Перегенерирует primary/filelists/other.xml.gz, repomd.xml и repomd.xml.asc для hosted RPM-репозиториев.",
-	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
-		repoName, _ := props["repository"].(string)
-		repos := selectRepos(repoRT, repoName, "rpm")
-		plug, ok := repoRT.Manager.Registry().Get("rpm")
-		if !ok || plug == nil {
-			return "", fmt.Errorf("плагин формата %q не зарегистрирован", "rpm")
-		}
-		for _, r := range repos {
-			if r.Type != repository.TypeHosted {
-				continue
-			}
-			cp := r
-			if err := plug.RebuildIndex(ctx, &cp, repoRT); err != nil {
-				return "", err
-			}
-			logf("пересобраны RPM repodata для %q", r.Name)
-		}
-		return fmt.Sprintf("обновлено RPM-репозиториев: %d", len(repos)), nil
-	})
+	// 7. apt.rebuild-metadata & 8. rpm.rebuild-metadata
+	registerRebuildMetadataTask(
+		s, repoRT,
+		"apt.rebuild-metadata", "apt",
+		"Пересборка метаданных APT (Packages/Release/GPG)",
+		"Перегенерирует Packages{,.gz,.bz2}, Release, Release.gpg и InRelease для hosted APT-репозиториев.",
+		"APT метаданные", "APT-репозиториев",
+	)
+	registerRebuildMetadataTask(
+		s, repoRT,
+		"rpm.rebuild-metadata", "rpm",
+		"Пересборка метаданных RPM (repodata + GPG)",
+		"Перегенерирует primary/filelists/other.xml.gz, repomd.xml и repomd.xml.asc для hosted RPM-репозиториев.",
+		"RPM repodata", "RPM-репозиториев",
+	)
 
 	// 9. oci.gc-unreferenced-blobs
 	s.RegisterTaskType(TaskTypeInfo{
@@ -352,4 +318,34 @@ func intProp(props map[string]any, key string, def int) int {
 	default:
 		return def
 	}
+}
+
+func registerRebuildMetadataTask(
+	s *Scheduler,
+	repoRT *repository.PluginRuntime,
+	taskType, format, displayName, description, logNoun, summaryNoun string,
+) {
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        taskType,
+		DisplayName: displayName,
+		Description: description,
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		repos := selectRepos(repoRT, repoName, format)
+		plug, ok := repoRT.Manager.Registry().Get(format)
+		if !ok || plug == nil {
+			return "", fmt.Errorf("плагин формата %q не зарегистрирован", format)
+		}
+		for _, r := range repos {
+			if r.Type != repository.TypeHosted {
+				continue
+			}
+			cp := r
+			if err := plug.RebuildIndex(ctx, &cp, repoRT); err != nil {
+				return "", err
+			}
+			logf("пересобраны %s для %q", logNoun, r.Name)
+		}
+		return fmt.Sprintf("обновлено %s: %d", summaryNoun, len(repos)), nil
+	})
 }

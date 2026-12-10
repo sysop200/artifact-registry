@@ -17,13 +17,11 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
+	"artifact-registry/internal/formats/shared"
 	"artifact-registry/internal/gpg"
 	"artifact-registry/internal/repository"
-
-	"github.com/google/uuid"
 )
 
 const (
@@ -41,25 +39,13 @@ type cachedRPMFragments struct {
 
 // Plugin реализует формат RPM (YUM / DNF) для hosted и proxy репозиториев.
 type Plugin struct {
-	mu        sync.Mutex
-	repoLocks map[uuid.UUID]*sync.Mutex
+	repoLocks *shared.RepoLockMap
 }
 
 func New() *Plugin {
 	return &Plugin{
-		repoLocks: make(map[uuid.UUID]*sync.Mutex),
+		repoLocks: shared.NewRepoLockMap(),
 	}
-}
-
-func (p *Plugin) lockRepo(id uuid.UUID) *sync.Mutex {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	m, ok := p.repoLocks[id]
-	if !ok {
-		m = &sync.Mutex{}
-		p.repoLocks[id] = m
-	}
-	return m
 }
 
 func (p *Plugin) Name() string { return FormatName }
@@ -318,7 +304,7 @@ func (p *Plugin) RebuildIndex(ctx context.Context, repo *repository.Repository, 
 	if !canRebuild {
 		return nil
 	}
-	mu := p.lockRepo(repo.ID)
+	mu := p.repoLocks.Mutex(repo.ID)
 	mu.Lock()
 	defer mu.Unlock()
 
@@ -732,44 +718,34 @@ func (p *Plugin) resolveProxySubpaths(ctx context.Context, repo *repository.Repo
 			return explicit
 		}
 	}
-	if rt == nil || rt.Manager == nil {
+	vals := shared.LoadOrBackfillProxyKV(ctx, rt, repo.ID, kvCategoryProxySources, func() map[string]string {
+		if rt == nil || rt.Content == nil {
+			return nil
+		}
+		assets, err := rt.Content.ListAssetsByRepo(ctx, repo.ID, "rpm_metadata", "")
+		if err != nil {
+			return nil
+		}
+		discovered := make(map[string]string)
+		for _, a := range assets {
+			sp, ok := parseRPMRepomdSubpath(a.Asset.Path)
+			if !ok {
+				continue
+			}
+			key := sp
+			if key == "" {
+				key = "_root"
+			}
+			discovered[key] = sp
+		}
+		return discovered
+	})
+	if len(vals) == 0 {
 		return []string{""}
 	}
-	if entries, err := rt.Manager.ListKV(ctx, repo.ID, kvCategoryProxySources); err == nil && len(entries) > 0 {
-		out := make([]string, 0, len(entries))
-		for _, e := range entries {
-			out = append(out, strings.Trim(e.Value, "/"))
-		}
-		sort.Strings(out)
-		return out
-	}
-	if rt.Content == nil {
-		return []string{""}
-	}
-	assets, err := rt.Content.ListAssetsByRepo(ctx, repo.ID, "rpm_metadata", "")
-	if err != nil {
-		return []string{""}
-	}
-	seen := make(map[string]struct{})
-	var out []string
-	for _, a := range assets {
-		sp, ok := parseRPMRepomdSubpath(a.Asset.Path)
-		if !ok {
-			continue
-		}
-		if _, dup := seen[sp]; dup {
-			continue
-		}
-		seen[sp] = struct{}{}
-		key := sp
-		if key == "" {
-			key = "_root"
-		}
-		_ = rt.Manager.SetKV(ctx, repo.ID, kvCategoryProxySources, key, sp)
-		out = append(out, sp)
-	}
-	if len(out) == 0 {
-		return []string{""}
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		out = append(out, strings.Trim(v, "/"))
 	}
 	sort.Strings(out)
 	return out

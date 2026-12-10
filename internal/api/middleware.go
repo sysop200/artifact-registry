@@ -224,48 +224,58 @@ func metricsMiddleware(next http.Handler) http.Handler {
 
 const maxLoggedErrorBodyBytes = 512
 
-type responseCaptureWriter struct {
-	http.ResponseWriter
-	status      int
-	wroteHeader bool
-	bytes       int64
-	errBuf      bytes.Buffer
+type errorCaptureWriter struct {
+	middleware.WrapResponseWriter
+	errBuf bytes.Buffer
 }
 
-func (rw *responseCaptureWriter) WriteHeader(code int) {
-	if !rw.wroteHeader {
-		rw.status = code
-		rw.wroteHeader = true
+func (rw *errorCaptureWriter) Write(p []byte) (int, error) {
+	n, err := rw.WrapResponseWriter.Write(p)
+	status := rw.Status()
+	if status == 0 {
+		status = http.StatusOK
 	}
-	rw.ResponseWriter.WriteHeader(code)
-}
-
-func (rw *responseCaptureWriter) Write(p []byte) (int, error) {
-	if !rw.wroteHeader {
-		rw.status = http.StatusOK
-		rw.wroteHeader = true
-	}
-	if rw.status >= 400 && rw.errBuf.Len() < maxLoggedErrorBodyBytes {
+	if status >= 400 && rw.errBuf.Len() < maxLoggedErrorBodyBytes && n > 0 {
 		rem := maxLoggedErrorBodyBytes - rw.errBuf.Len()
-		if len(p) > rem {
-			_, _ = rw.errBuf.Write(p[:rem])
-		} else {
-			_, _ = rw.errBuf.Write(p)
+		chunk := p[:n]
+		if len(chunk) > rem {
+			chunk = chunk[:rem]
 		}
+		_, _ = rw.errBuf.Write(chunk)
 	}
-	n, err := rw.ResponseWriter.Write(p)
-	rw.bytes += int64(n)
 	return n, err
 }
 
-func (rw *responseCaptureWriter) Flush() {
-	if f, ok := rw.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
+// bodyReadTimeoutMiddleware ограничивает время чтения тела запроса для защиты от slowloris-атак:
+// control-plane API получает apiTimeout (30s), а потоковые загрузки артефактов — uploadTimeout (15m).
+// Потоки скачивания и SSE не ограничиваются WriteTimeout, чтобы не обрывать длительные передачи.
+func bodyReadTimeoutMiddleware(apiTimeout, uploadTimeout time.Duration) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/events/stream" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			var timeout time.Duration
+			switch r.Method {
+			case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+				if strings.HasPrefix(r.URL.Path, "/repository/") ||
+					strings.HasPrefix(r.URL.Path, "/v2") ||
+					r.URL.Path == "/api/v1/components" {
+					timeout = uploadTimeout
+				} else {
+					timeout = apiTimeout
+				}
+			}
+			if timeout > 0 {
+				rc := http.NewResponseController(w)
+				if err := rc.SetReadDeadline(time.Now().Add(timeout)); err == nil {
+					defer func() { _ = rc.SetReadDeadline(time.Time{}) }()
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
-}
-
-func (rw *responseCaptureWriter) Unwrap() http.ResponseWriter {
-	return rw.ResponseWriter
 }
 
 func slogRecovererMiddleware(logger *slog.Logger) func(http.Handler) http.Handler {
@@ -302,10 +312,10 @@ func requestLoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handl
 				return
 			}
 			start := time.Now()
-			rw := &responseCaptureWriter{ResponseWriter: w, status: http.StatusOK}
+			rw := &errorCaptureWriter{WrapResponseWriter: middleware.NewWrapResponseWriter(w, r.ProtoMajor)}
 			next.ServeHTTP(rw, r)
 
-			status := rw.status
+			status := rw.Status()
 			if status == 0 {
 				status = http.StatusOK
 			}
@@ -328,7 +338,7 @@ func requestLoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handl
 				"path", r.URL.Path,
 				"status", status,
 				"duration_ms", time.Since(start).Milliseconds(),
-				"bytes", rw.bytes,
+				"bytes", rw.BytesWritten(),
 				"client_ip", clientIP(r),
 				"user", user,
 			}
