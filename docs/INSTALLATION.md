@@ -194,7 +194,7 @@ logging:
 
 ### 4.3. Применение миграций БД
 
-Миграции PostgreSQL (таблицы `00001_core_storage` … `00005_mirroring`) применяются автоматически при старте `serve`, но перед первым запуском рекомендуется выполнить их явно:
+Миграции PostgreSQL (таблицы `00001_core_storage` … `00006_ssl_cert_metadata`) применяются автоматически при старте `serve`, но перед первым запуском рекомендуется выполнить их явно:
 
 ```bash
 sudo -u artifact-registry /usr/local/bin/artifact-registry migrate -c /etc/artifact-registry/config.yaml
@@ -352,7 +352,7 @@ docker compose -f deploy/dev/docker-compose.yml up -d postgres
 
 1. Включите режим **Read-Only Freeze** через Web UI (*Система → Read-Only*) или API:
    ```bash
-   curl -X POST -u admin:<ПАРОЛЬ> \
+   curl -X PUT -u admin:<ПАРОЛЬ> \
      -H "Content-Type: application/json" \
      -d '{"frozen":true,"reason":"scheduled backup"}' \
      https://registry.example.com/api/v1/system/read-only
@@ -369,7 +369,7 @@ docker compose -f deploy/dev/docker-compose.yml up -d postgres
    ```
 4. Отключите режим **Read-Only Freeze**:
    ```bash
-   curl -X POST -u admin:<ПАРОЛЬ> \
+   curl -X PUT -u admin:<ПАРОЛЬ> \
      -H "Content-Type: application/json" \
      -d '{"frozen":false}' \
      https://registry.example.com/api/v1/system/read-only
@@ -380,7 +380,7 @@ docker compose -f deploy/dev/docker-compose.yml up -d postgres
 - **Liveness:** `GET /healthz` → `200 {"status":"ok"}`
 - **Readiness:** `GET /readyz` → `200 {"status":"ready"}` (проверяет жизненный цикл и `pgx.Ping`)
 - **Prometheus Metrics:** `GET /metrics` (метрики HTTP-запросов, латентности, Go runtime)
-- **OpenAPI 3.1 Docs:** `GET /api/docs` и `GET /api/openapi.json`
+- **OpenAPI 3.1 Docs:** `GET /api/docs`, `GET /api/openapi.json` (`.yaml`) и `GET /api/schemas/{name}.json`
 - **Диагностический архив Support ZIP:** Web UI → *Поддержка и логи* → «Скачать Support ZIP» (секреты и пароли автоматически заменяются на `***REDACTED***`).
 - **Журнал systemd:** `journalctl -u artifact-registry -f`
 

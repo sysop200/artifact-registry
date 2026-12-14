@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, HardDrive, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { api, ApiError, type BlobStoreRecord, type SoftQuotaConfig } from '../../api/client';

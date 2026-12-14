@@ -1,0 +1,95 @@
+name: CI (Pull Request & Main)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: Build, Lint & Test
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-bookworm-slim
+
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            gcc \
+            libc6-dev
+          rm -rf /var/lib/apt/lists/*
+          node -v
+          npm -v
+          git --version
+
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        env:
+          GITEA_SERVER: ${{ gitea.server_url }}
+          REPO: ${{ gitea.repository }}
+          TOKEN: ${{ gitea.token }}
+          REF: ${{ gitea.ref }}
+        run: |
+          set -euo pipefail
+          SERVER="${GITEA_SERVER%/}"
+          AUTH="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git init --object-format=sha256 .
+          git remote add origin "${SERVER}/${REPO}.git"
+          git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH}" \
+            fetch --depth=1 origin "${REF}"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          git log -1 --oneline
+
+      - name: Install Go (from go.mod)
+        shell: bash
+        run: |
+          set -euo pipefail
+          GO_VERSION="$(awk '/^go / {print $2; exit}' go.mod)"
+          TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+          curl -fSL --retry 5 --retry-delay 5 --connect-timeout 30 \
+            -o "/tmp/${TARBALL}" "https://go.dev/dl/${TARBALL}"
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf "/tmp/${TARBALL}"
+          rm -f "/tmp/${TARBALL}"
+          ln -sf /usr/local/go/bin/go /usr/local/bin/go
+          ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          go version
+
+      - name: Check go.mod and go.sum tidiness
+        shell: bash
+        run: |
+          set -euo pipefail
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      - name: Typecheck & build Frontend SPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci --no-audit --no-fund
+          npx tsc -b --noEmit
+          npm run build
+          npm audit --audit-level=high
+          touch dist/.gitkeep
+
+      - name: Run go vet, build & tests (-race)
+        shell: bash
+        run: |
+          set -euo pipefail
+          go vet ./...
+          CGO_ENABLED=0 go build -trimpath ./cmd/artifact-registry
+          go test -race -count=1 ./...

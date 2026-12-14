@@ -17,7 +17,7 @@ import (
 	"artifact-registry/internal/search"
 )
 
-// RegisterBuiltinTasksV1 регистрирует все 10 встроенных фоновых задач v1 (ТЗ §4.7).
+// RegisterBuiltinTasksV1 регистрирует 10 из 11 встроенных фоновых задач v1 (11-я задача repository.mirror-sync регистрируется в app.go).
 func RegisterBuiltinTasksV1(
 	s *Scheduler,
 	db *database.DB,
@@ -87,7 +87,7 @@ func RegisterBuiltinTasksV1(
 	s.RegisterTaskType(TaskTypeInfo{
 		Type:        "blobstore.cleanup-unused",
 		DisplayName: "Очистка неиспользуемых Asset Blobs",
-		Description: "Находит записи asset_blobs без ссылок из assets и переводит их в soft-delete.",
+		Description: "Находит записи asset_blobs без ссылок из assets и удаляет их из таблицы asset_blobs (без удаления файлов до blobstore.compact).",
 	}, func(ctx context.Context, _ map[string]any, logf func(string, ...any)) (string, error) {
 		rows, err := db.Pool.Query(ctx, `
 			SELECT ab.id, ab.blob_store_id, ab.blob_ref

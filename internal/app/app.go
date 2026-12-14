@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -36,6 +37,7 @@ import (
 	"artifact-registry/internal/webhook"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 )
 
 // Application — корневой контейнер зависимостей и жизненного цикла Artifact Registry.
@@ -99,6 +101,7 @@ func newLoggerWithHub(cfg config.LoggingConfig) (*slog.Logger, *support.LogHub) 
 func New(cfg *config.Config, spaFS fs.FS) *Application {
 	logger, logHub := newLoggerWithHub(cfg.Logging)
 	lm := NewLifecycleManager(logger)
+	lm.SetRollbackTimeout(cfg.Server.ShutdownTimeout)
 	a := &Application{
 		Config:    cfg,
 		Logger:    logger,
@@ -330,16 +333,22 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 			selectorSvc := selector.NewService(a.DB)
 			cleanupSvc := cleanup.NewService(a.DB, a.RepoRT)
 			sslSvc := ssl.NewService(a.DB, a.RepoRT.HTTPClient)
-			_ = sslSvc.ReloadTrustStore(ctx)
+			if err := sslSvc.ReloadTrustStore(ctx); err != nil {
+				logger.Warn("failed to reload custom ssl truststore", "error", err)
+			}
 
 			// Загружаем сохранённый Outbound HTTP Proxy и динамический Anti-SSRF whitelist
 			var proxyRaw []byte
-			if err := a.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'http_proxy'`).Scan(&proxyRaw); err == nil {
+			if err := a.DB.Pool.QueryRow(ctx, `SELECT value FROM system_settings WHERE key = 'http_proxy'`).Scan(&proxyRaw); err != nil {
+				if !errors.Is(err, pgx.ErrNoRows) {
+					logger.Warn("failed to load saved outbound http settings", "error", err)
+				}
+			} else {
 				var ps httpclient.ProxySettings
-				if json.Unmarshal(proxyRaw, &ps) == nil {
-					if err := a.RepoRT.HTTPClient.SetProxyConfig(ps); err != nil {
-						logger.Warn("failed to apply saved outbound http settings", "error", err)
-					}
+				if err := json.Unmarshal(proxyRaw, &ps); err != nil {
+					logger.Warn("failed to unmarshal saved outbound http settings", "error", err)
+				} else if err := a.RepoRT.HTTPClient.SetProxyConfig(ps); err != nil {
+					logger.Warn("failed to apply saved outbound http settings", "error", err)
 				}
 			}
 

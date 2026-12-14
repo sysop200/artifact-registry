@@ -34,6 +34,7 @@ CREATE INDEX IF NOT EXISTS idx_mirror_sync_runs_status ON mirror_sync_runs (stat
 -- +goose Down
 -- +goose StatementBegin
 DROP TABLE IF EXISTS mirror_sync_runs;
+DELETE FROM repositories WHERE type = 'mirroring';
 ALTER TABLE repositories DROP CONSTRAINT IF EXISTS repositories_type_check;
 ALTER TABLE repositories ADD CONSTRAINT repositories_type_check CHECK (type IN ('hosted', 'proxy'));
 -- +goose StatementEnd

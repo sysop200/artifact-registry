@@ -265,7 +265,7 @@ sudo journalctl -u artifact-registry -n 50 --no-pager
 ## 6. Эксплуатация распределённой схемы (бэкап и обновление)
 
 ### Консистентное резервное копирование
-1. Включите режим **Read-Only Freeze** (Web UI → *Система → Read-Only* или API `POST /api/v1/system/read-only` с `{"frozen":true}`).
+1. Включите режим **Read-Only Freeze** (Web UI → *Система → Read-Only* или API `PUT /api/v1/system/read-only` с `{"frozen":true}`).
 2. Выполните дамп удалённой БД:
    ```bash
    pg_dump -Fc "postgres://registry:<DB_PASSWORD>@<DB_IP>:5432/artifact_registry?sslmode=require" \

@@ -573,10 +573,32 @@ func (s *Scheduler) executeAsync(runCtx context.Context, cancel context.CancelFu
 	// Берём PostgreSQL advisory lock на отдельном соединении, чтобы избежать двойного запуска
 	if s.db != nil && s.db.Pool != nil {
 		conn, err := s.db.Pool.Acquire(runCtx)
-		if err == nil {
+		if err != nil {
+			logf("предупреждение: не удалось получить соединение БД для advisory lock (выполнение без блокировки): %v", err)
+			if s.logger != nil {
+				s.logger.Warn("scheduler failed to acquire db connection for advisory lock",
+					"task_id", t.ID,
+					"task_name", t.Name,
+					"error", err,
+				)
+			}
+		} else {
 			lockKey := advisoryLockKey(t.ID)
 			var locked bool
-			_ = conn.QueryRow(runCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&locked)
+			if lockErr := conn.QueryRow(runCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&locked); lockErr != nil {
+				conn.Release()
+				logf("ошибка проверки advisory lock: %v", lockErr)
+				if s.logger != nil {
+					s.logger.Error("scheduler failed to query advisory lock",
+						"task_id", t.ID,
+						"task_name", t.Name,
+						"error", lockErr,
+					)
+				}
+				s.finishExecution(t.ID, execID, "failed", fmt.Sprintf("ошибка advisory lock: %v", lockErr))
+				finished = true
+				return
+			}
 			defer func() {
 				_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockKey)
 				conn.Release()
@@ -584,6 +606,7 @@ func (s *Scheduler) executeAsync(runCtx context.Context, cancel context.CancelFu
 			if !locked {
 				logf("задача пропущена: удерживается advisory lock другим процессом")
 				s.finishExecution(t.ID, execID, "cancelled", "удерживается блокировка другим экземпляром")
+				finished = true
 				return
 			}
 		}

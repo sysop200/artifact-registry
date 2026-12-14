@@ -58,7 +58,7 @@ chmod 0750 "${DEB_ROOT}/opt/artifact-registry/data" "${DEB_ROOT}/opt/artifact-re
 install -m 0755 "${BINARY_PATH}" "${DEB_ROOT}/opt/artifact-registry/bin/artifact-registry"
 install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${DEB_ROOT}/opt/artifact-registry/bin/setup-instance.sh"
 install -m 0640 "${SCRIPT_DIR}/config.yaml.example" "${DEB_ROOT}/opt/artifact-registry/config.yaml"
-sed "s|Artifact-Registry/1\.1\.[0-9-]*|Artifact-Registry/${VERSION}|g" -i "${DEB_ROOT}/opt/artifact-registry/config.yaml"
+sed -E "s|Artifact-Registry/[0-9][0-9A-Za-z._-]*|Artifact-Registry/${VERSION}|g" -i "${DEB_ROOT}/opt/artifact-registry/config.yaml"
 install -m 0644 "${SCRIPT_DIR}/artifact-registry.service" "${DEB_ROOT}/lib/systemd/system/artifact-registry.service"
 ln -sf "/opt/artifact-registry/bin/artifact-registry" "${DEB_ROOT}/usr/bin/artifact-registry"
 
@@ -72,7 +72,7 @@ Priority: optional
 Architecture: amd64
 Maintainer: Nekhoroshev M.V. <sysop200@cisec.ru>
 Installed-Size: ${INSTALLED_SIZE_KB}
-Depends: postgresql (>= 15), postgresql-contrib, ca-certificates, systemd, adduser, openssl
+Depends: postgresql (>= 16), postgresql-contrib, ca-certificates, systemd, adduser, openssl
 Recommends: nginx
 Homepage: https://git.cisec.ru/admin/artifact-registry
 Description: Artifact Registry — универсальный менеджер пакетов и артефактов
@@ -137,7 +137,7 @@ mkdir -p "${SRC_DIR}"
 install -m 0755 "${BINARY_PATH}" "${SRC_DIR}/artifact-registry"
 install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${SRC_DIR}/setup-instance.sh"
 install -m 0640 "${SCRIPT_DIR}/config.yaml.example" "${SRC_DIR}/config.yaml"
-sed "s|Artifact-Registry/1\.1\.[0-9-]*|Artifact-Registry/${VERSION}|g" -i "${SRC_DIR}/config.yaml"
+sed -E "s|Artifact-Registry/[0-9][0-9A-Za-z._-]*|Artifact-Registry/${VERSION}|g" -i "${SRC_DIR}/config.yaml"
 install -m 0644 "${SCRIPT_DIR}/artifact-registry.service" "${SRC_DIR}/artifact-registry.service"
 
 cat > "${RPM_TOP}/SPECS/artifact-registry.spec" <<EOF
@@ -153,8 +153,8 @@ License:        EPL-2.0
 URL:            https://git.cisec.ru/admin/artifact-registry
 BuildArch:      x86_64
 
-Requires:       (postgresql-server >= 15 or postgresql16-server or postgresql17-server or postgresql18-server)
-Requires:       (postgresql-contrib >= 15 or postgresql16-contrib or postgresql17-contrib or postgresql18-contrib)
+Requires:       (postgresql-server >= 16 or postgresql16-server or postgresql17-server or postgresql18-server)
+Requires:       (postgresql-contrib >= 16 or postgresql16-contrib or postgresql17-contrib or postgresql18-contrib)
 Requires:       ca-certificates
 Requires:       systemd
 Requires:       openssl

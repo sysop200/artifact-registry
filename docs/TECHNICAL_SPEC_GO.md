@@ -43,7 +43,7 @@
 | **HTTP-сервер и роутинг** | `net/http` + **`go-chi/chi/v5`** | Идиоматичный, совместимый со стандартным `http.Handler`, чистые middleware-цепочки, встроенная поддержка TLS. |
 | **OpenAPI 3.1 / Валидация** | **`huma/v2`** + `go-playground/validator/v10` | Автогенерация OpenAPI 3.1 и документации напрямую из Go-структур, встроенная поддержка ошибок RFC 7807. |
 | **База данных** | **PostgreSQL 16+** (`jackc/pgx/v5`) | Единая СУБД для dev и prod: нативные `JSONB`, `UUID`, `INET`, полнотекстовый поиск (`tsvector` + GIN + `pg_trgm`), `LISTEN/NOTIFY`, advisory locks. |
-| **SQL-слой и миграции** | **`sqlc`** + **`pressly/goose/v3`** (`embed.FS`) | Типобезопасный SQL с проверкой на этапе компиляции, детерминированные миграции, встроенные в бинарник. |
+| **SQL-слой и миграции** | **`pgx/v5`** (параметризованный SQL) + **`pressly/goose/v3`** (`embed.FS`) | Детерминированные миграции, встроенные в бинарник, и параметризованные запросы `pgx/v5` без внешних генераторов кода. |
 | **Хранение блобов** | **v1:** `FileBlobStore` (локальная ФС)<br>**v2:** `S3BlobStore` (`aws/aws-sdk-go-v2` — AWS S3 / MinIO / Ceph / Yandex OS) | Чёткий интерфейс `BlobStore` в v1; акцент v1 на надёжность и производительность локальной файловой версии. |
 | **Кэширование** | **`maypok86/otter`** (in-memory LRU/S3-FIFO) | Negative Cache (404), кэш RBAC-прав, кэш DNS Anti-SSRF. |
 | **Защита от Thundering Herd** | **`golang.org/x/sync/singleflight`** | Дедупликация параллельных proxy-запросов к upstream и пересборки индексов/метаданных. |
@@ -131,8 +131,7 @@ artifact-registry/
 │   ├── app/                          # Сборка зависимостей (DI), Phased LifecycleManager, Graceful Shutdown
 │   ├── config/                       # Загрузка YAML/ENV(AR_*)/flags, валидация конфига, TLS-настройки
 │   ├── database/                     # Подключение pgx/v5 (PostgreSQL), миграции goose, транзакции, freeze-guard
-│   │   ├── migrations/
-│   │   └── sqlc/                     # Сгенерированный типобезопасный DAO-код
+│   │   └── migrations/               # Встроенные SQL-миграции (00001_core_storage … 00006_ssl_cert_metadata)
 │   ├── events/                       # Внутренняя типизированная шина событий + SSE hub
 │   ├── blobstore/                    # Интерфейс BlobStore, SoftDelete, Compaction, Quotas, Metrics
 │   │   ├── file/                     # Локальное файловое хранилище FileBlobStore (v1)
@@ -373,7 +372,7 @@ type BlobStore interface {
 - **Policies & Rules:** `/api/v1/cleanup-policies` (+ `/preview`, `/dry-run`), `/api/v1/routing-rules` (+ `/preview`), `/api/v1/content-selectors` (+ `/preview`).
 - **Security:** `/api/v1/security/users`, `/api/v1/security/roles`, `/api/v1/security/privileges`, `/api/v1/security/realms`, `/api/v1/security/anonymous`, `/api/v1/security/tokens`, `/api/v1/security/ssl-certificates`, `/api/v1/security/secrets/re-encrypt`, `/api/v1/security/audit`.
 - **Operations:** `/api/v1/tasks` (+ `/{id}/run`, `/{id}/stop`, `/{id}/executions`, `/{id}/logs`), `/api/v1/system/status`, `/api/v1/system/read-only`, `/api/v1/system/info`, `/api/v1/system/support-zip`, `/api/v1/system/email`, `/api/v1/system/http`, `/api/v1/system/webhooks`, `/api/v1/system/logging`, `/api/v1/system/logs`, `/api/v1/events/stream` (SSE).
-- **Документация:** `/api/openapi.json`, `/api/docs` (Swagger UI / Scalar).
+- **Документация:** `/api/openapi.json`, `/api/openapi.yaml`, `/api/schemas`, `/api/docs` (автономный OpenAPI UI).
 - **Формат ошибок:** **RFC 7807 (`application/problem+json`)**.
 
 ---
@@ -420,7 +419,7 @@ type BlobStore interface {
 | **Холодный старт** | ≤ 2 секунд (включая миграции на существующей БД). |
 | **Потребление памяти** | ≤ 150 МБ RAM в простое; ≤ 1 ГБ при 500 одновременных соединениях. |
 | **Надёжность** | Атомарность записи `FileBlobStore` (`tmp → rename`), транзакционность PostgreSQL, Graceful Shutdown (дожидается активных загрузок/скачиваний). |
-| **Безопасность** | Параметризованный SQL (`sqlc`), защита от ReDoS (Go `regexp` O(n)), Anti-SSRF в `DialContext`, Argon2id, AES-256-GCM, CSRF/CSP/HSTS, встроенный TLS. |
+| **Безопасность** | Параметризованный SQL (`pgx/v5`), защита от ReDoS (Go `regexp` O(n)), Anti-SSRF в `DialContext`, Argon2id, AES-256-GCM, CSRF/CSP/HSTS, встроенный TLS. |
 | **Поставка (Prod)** | Единый статический бинарник Linux (`amd64`/`arm64`) со встроенным SPA (`//go:embed`) + `systemd` unit + `config.yaml` (без обязательного Docker). |
 | **Окружение разработки (Dev)** | Kali Linux 2026.02 + JetBrains GoLand + `deploy/dev/docker-compose.yml` (PostgreSQL 16 + MinIO) + `Makefile`. |
 
@@ -431,7 +430,7 @@ type BlobStore interface {
 Подробный живой план реализации со статусами стадий ведётся в файле `/home/nmv/Project/artifact-registry/docs/ROADMAP.md`.
 
 - **Фаза 1 — Фундамент и инфраструктура (v1):**
-  - Аудит и рефакторинг существующего каркаса в `/home/nmv/Project/artifact-registry` под текущее ТЗ (Go 1.27+, конфиг, `slog`, `LifecycleManager`, `chi`, OpenAPI 3.1 `huma/v2`, `deploy/dev/docker-compose.yml` PostgreSQL 16 + MinIO, миграции `goose` + `sqlc`).
+  - Аудит и рефакторинг существующего каркаса в `/home/nmv/Project/artifact-registry` под текущее ТЗ (Go 1.27+, конфиг, `slog`, `LifecycleManager`, `chi`, OpenAPI 3.1 `huma/v2`, `deploy/dev/docker-compose.yml` PostgreSQL 16 + MinIO, миграции `goose` + `pgx/v5`).
   - `FileBlobStore` (атомарная запись, chunked upload для OCI, soft-delete, compaction, квоты, метрики).
   - Локальная безопасность (Users, Roles, Privileges, PAT, Basic Auth, JWT cookie, CSRF, Secrets `AES-256-GCM`, Onboarding).
   - Frontend SPA каркас (React 19 + TS + Vite + Tailwind v4 / shadcn/ui, сине-бежевая палитра, русский язык, App Shell, Login, Onboarding, `//go:embed`).

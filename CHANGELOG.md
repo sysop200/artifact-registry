@@ -21,6 +21,28 @@
 
 ---
 
+## [1.1.8-6] — 2026-12-14
+
+### Гигиена сборки, конфигов, эксплуатации и документации (аудит Этап 5)
+
+- **Сборка, зависимости и CI (`T5.1`):**
+  - Выполнен `go mod tidy` с реклассификацией прямых зависимостей из `// indirect`.
+  - В `Makefile` добавлена цель `lint`, автоопределение `PG_BIN` через `pg_config --bindir` и сохранение `web/dist/.gitkeep` в `clean` / `web-build`.
+  - В `deploy/packaging/build-packages.sh` шаблон подстановки `User-Agent` сделан независимым от ветки `1.1.x`, а минимальная зависимость PostgreSQL выровнена до `>= 16`.
+  - В `web/tsconfig.json` включены `noUnusedLocals` и `noUnusedParameters` (очищены 24 неиспользуемых импорта в компонентах SPA); версия в `web/package.json` и `package-lock.json` синхронизирована с `1.1.8-6`.
+  - Добавлен CI-пайплайн проверки PR и ветки `main` ([.gitea/workflows/ci.yml](.gitea/workflows/ci.yml)): проверка чистоты `go.mod`/`go.sum`, `tsc -b --noEmit`, `vite build`, `npm audit`, `go vet`, сборка и `go test -race`.
+- **Конфиги, systemd, жизненный цикл и API (`T5.2`):**
+  - Примеры конфигураций (`configs/config.example.yaml`, `deploy/packaging/config.yaml.example`, `docs/standalone_install/config.yaml`) и `internal/config/config.go` синхронизированы: добавлены `server.trusted_proxies` и `server.metrics_public`, обновлены `user_agent` (`Artifact-Registry/1.1.8-6`) и согласованы дефолты (`password_min_length`, `outbound.timeout`).
+  - Унифицированы `systemd`-юниты (`deploy/systemd/artifact-registry.service`, `deploy/packaging/artifact-registry.service`, `docs/standalone_install/artifact-registry.service`): `TimeoutStopSec=35s`, `PrivateTmp=true`, `EnvironmentFile`, единый hardening.
+  - В `internal/app/app.go` добавлено логирование ошибок Фазы 8 (`ReloadTrustStore`, чтение/применение `http_proxy`); в `cmd/artifact-registry/main.go` повторный `SIGINT`/`SIGTERM` форсирует завершение процесса (`os.Exit(130)`); в `internal/app/lifecycle.go` откат при сбое запуска ограничен `ShutdownTimeout` (`SetRollbackTimeout`).
+  - В `internal/scheduler/scheduler.go` добавлено логирование пропуска `pg_try_advisory_lock` при ошибке пула и разделена обработка ошибки запроса блокировки и занятого лока; в `internal/scheduler/tasks_v1.go` уточнено описание `blobstore.cleanup-unused` и комментарий о 10+1 встроенных задачах.
+  - В `internal/database/migrations/00005_mirroring.sql` исправлена `down`-миграция (удаление `mirroring`-строк до восстановления `CHECK`-ограничения).
+  - Эндпоинт `GET /api/v1/system/read-only` в `internal/api/server.go` закрыт правом `ar:settings:read` (`TestSystemReadOnlyRequiresPermission`).
+- **Документация (`T5.3`):**
+  - Актуализированы [readme.md](readme.md), [docs/INSTALLATION.md](docs/INSTALLATION.md), [docs/standalone_install/README.md](docs/standalone_install/README.md), [docs/ROADMAP.md](docs/ROADMAP.md), [docs/TECHNICAL_SPEC_GO.md](docs/TECHNICAL_SPEC_GO.md) и [docs/SESSION_HANDOFF.md](docs/SESSION_HANDOFF.md): версия `v1.1.8-6`, Go `1.27.4`, миграции `00001`–`00006`, `/api/openapi` и `/api/schemas`, `EPL-2.0`, `goose + pgx/v5`, 11 задач планировщика и описание `blobstore.cleanup-unused`.
+
+---
+
 ## [1.1.8-5] — 2026-12-10
 
 ### Изменено и рефакторинг (аудит Этап 4 — архитектура, производительность и очистка кода)

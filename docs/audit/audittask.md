@@ -67,7 +67,17 @@
 
 ## Этап 5 — Гигиена сборки, конфигов и документации (`1.1.8-6`)
 
-- [ ] **T5.1 (`ARCH-05`, `ARCH-06`, `ARCH-08`, `BUG-05`, `FE-14`, `FE-15`):** `go mod tidy`; `Makefile` (`lint`, `PG_BIN`, `.gitkeep` в `clean`); `build-packages.sh` (универсальный sed версии, `postgresql >= 16`); `tsconfig` (`noUnusedLocals`/`noUnusedParameters`); `package.json` версия; CI-проверка PR.
-- [ ] **T5.2 (`ARCH-07`, `ARCH-09`..`ARCH-15`, `CORE-16`, `CORE-17`, `CONTRA-05`..`CONTRA-10`):** Синхронизация примеров конфигов (`trusted_proxies`, `metrics_public`, дефолты) и `systemd`-юнитов; логирование ошибок Фазы 8 и advisory lock; второй сигнал и таймаут rollback; фикс `down`-миграции `00005`; статус `GET /api/v1/system/read-only`.
-- [ ] **T5.3 (`CONTRA-01`..`CONTRA-04`, `CONTRA-07`, `CONTRA-08`, `CONTRA-10`):** Актуализация версии, списка миграций (`00001`–`00006`), `/api/openapi` + `/api/schemas`, `EPL-2.0`, 11 задач и описания `blobstore.cleanup-unused` в документации.
-- [ ] **Верификация `1.1.8-6`:** тесты + стенд `172.31.6.8` / `172.31.6.9`.
+- [x] **T5.1 (`ARCH-05`, `ARCH-06`, `ARCH-08`, `BUG-05`, `FE-14`, `FE-15`):** `go mod tidy`; `Makefile` (`lint`, `PG_BIN`, `.gitkeep` в `clean`); `build-packages.sh` (универсальный sed версии, `postgresql >= 16`); `tsconfig` (`noUnusedLocals`/`noUnusedParameters`); `package.json` версия; CI-проверка PR.
+- [x] **T5.2 (`ARCH-07`, `ARCH-09`..`ARCH-15`, `CORE-16`, `CORE-17`, `CONTRA-05`..`CONTRA-10`):** Синхронизация примеров конфигов (`trusted_proxies`, `metrics_public`, дефолты) и `systemd`-юнитов; логирование ошибок Фазы 8 и advisory lock; второй сигнал и таймаут rollback; фикс `down`-миграции `00005`; статус `GET /api/v1/system/read-only`.
+- [x] **T5.3 (`CONTRA-01`..`CONTRA-04`, `CONTRA-07`, `CONTRA-08`, `CONTRA-10`):** Актуализация `readme.md` в корне проекта (версия, требования Go, список миграций `00001`–`00006`, `/api/openapi` + `/api/schemas`, задачи планировщика) и остальной документации (`INSTALLATION.md`, `ROADMAP.md`, `TECHNICAL_SPEC_GO.md`, `SESSION_HANDOFF.md`: `EPL-2.0`, `goose + pgx/v5`, 11 задач и описание `blobstore.cleanup-unused`).
+
+  В рамках T5.3 по readme.md будут обновлены:
+
+  • шапка релиза (Текущая версия и таблица форматов) до v1.1.8-6;
+  • ссылки API в разделе 1 (/api/openapi.json → /api/openapi и /api/schemas);
+  • таблица стека в разделе 3.2 (версия Go по go.mod и список миграций 00001_core_storage … 00006_ssl_cert_metadata);
+  • структура репозитория в разделе 3.5 (deploy/packaging/, docs/standalone_install/, docs/audit/, docs/adr/);
+  • пример вывода ./bin/artifact-registry version в разделе 5.4 (artifact-registry 1.1.8-6).
+
+
+- [x] **Верификация `1.1.8-6`:** `go1.27.5` (`go.mod`), `tsc -b --noEmit` + `vite build`, `npm audit --audit-level=high`, `govulncheck ./...` (exit 0, 0 CVE), `go vet ./...`, `go test -race -count=1 ./...` (22 тестовых пакета PASS), изолированный PostgreSQL E2E smoke-тест (`00005` down+up, `/api/openapi.json`/`yaml` 200, `read-only` 401/200), собраны `.deb`/`.rpm` + `SHA256SUMS-1.1.8-6`, развёрнут на стенде `172.31.6.8` (`artifact-registry 1.1.8-6`, `/healthz`/`/readyz`, `/api/openapi.*`, `/metrics` 200/401, `read-only` 401/200) и проверен на клиенте `172.31.6.9` (`https://repo.cisec.local`, `dnf makecache --refresh`, `npm ping`, `pip download`, `docker pull`).

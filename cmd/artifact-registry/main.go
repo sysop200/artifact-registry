@@ -69,10 +69,17 @@ func runServe(cfgPath string) {
 		os.Exit(1)
 	}
 
-	sigCh := make(chan os.Signal, 1)
+	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	sig := <-sigCh
 	application.Logger.Info("shutdown signal received", "signal", sig.String())
+
+	// Повторный сигнал завершает процесс немедленно, не дожидаясь ShutdownTimeout.
+	go func() {
+		sig2 := <-sigCh
+		application.Logger.Warn("second shutdown signal received, forcing immediate exit", "signal", sig2.String())
+		os.Exit(130)
+	}()
 
 	stopCtx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()

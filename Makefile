@@ -3,7 +3,7 @@
 BINARY_NAME := artifact-registry
 BIN_DIR := bin
 CMD_PATH := ./cmd/artifact-registry
-PG_BIN := /usr/lib/postgresql/18/bin
+PG_BIN := $(shell pg_config --bindir 2>/dev/null || echo /usr/lib/postgresql/18/bin)
 PG_DATA := .pgdata-dev
 PG_PORT := 5432
 
@@ -13,7 +13,7 @@ web-install:
 	cd web && npm ci || npm install
 
 web-build:
-	cd web && npm run build
+	cd web && npm run build && touch dist/.gitkeep
 
 web-dev:
 	cd web && npm run dev
@@ -39,6 +39,14 @@ test:
 test-race:
 	go test -race -count=1 ./...
 
+lint:
+	go vet ./...
+	@if command -v golangci-lint >/dev/null 2>&1; then \
+		golangci-lint run ./...; \
+	else \
+		echo "golangci-lint не найден в PATH; выполнена проверка go vet ./..."; \
+	fi
+
 # Docker Compose (PostgreSQL 16 + MinIO) для локальной разработки
 dev-up:
 	docker compose -f deploy/dev/docker-compose.yml up -d
@@ -63,4 +71,6 @@ dev-pg-stop:
 	fi
 
 clean:
-	rm -rf $(BIN_DIR) web/dist
+	rm -rf $(BIN_DIR)
+	@if [ -d web/dist ]; then find web/dist -mindepth 1 -maxdepth 1 ! -name '.gitkeep' -exec rm -rf {} +; fi
+	@mkdir -p web/dist && touch web/dist/.gitkeep

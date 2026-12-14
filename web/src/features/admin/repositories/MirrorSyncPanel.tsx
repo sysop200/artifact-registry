@@ -1,4 +1,3 @@
-import React from 'react';
 import { CloudDownload, Gauge, Play, Square, X } from 'lucide-react';
 import type { MirrorDryRunResult, MirrorSyncRun, RepositoryRecord } from '../../../api/client';
 import { formatBytes } from '../../../utils/format';

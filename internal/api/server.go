@@ -31,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.8-5"
+var AppVersion = "1.1.8-6"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -1194,6 +1194,9 @@ func (s *Server) registerSystemRoutes(api huma.API) {
 			Frozen bool `json:"frozen"`
 		}
 	}, error) {
+		if _, err := requirePerm(ctx, "ar:settings:read"); err != nil {
+			return nil, err
+		}
 		out := &struct {
 			Body struct {
 				Frozen bool `json:"frozen"`

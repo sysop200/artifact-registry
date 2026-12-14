@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 )
 
 // Phase описывает упорядоченный этап жизненного цикла приложения.
@@ -60,18 +61,29 @@ type Component struct {
 
 // LifecycleManager запускает компоненты строго по фазам и останавливает их в обратном порядке.
 type LifecycleManager struct {
-	mu           sync.RWMutex
-	logger       *slog.Logger
-	components   []Component
-	started      []Component
-	currentPhase Phase
-	ready        bool
+	mu              sync.RWMutex
+	logger          *slog.Logger
+	rollbackTimeout time.Duration
+	components      []Component
+	started         []Component
+	currentPhase    Phase
+	ready           bool
 }
 
 func NewLifecycleManager(logger *slog.Logger) *LifecycleManager {
 	return &LifecycleManager{
-		logger:       logger,
-		currentPhase: PhaseOff,
+		logger:          logger,
+		rollbackTimeout: 30 * time.Second,
+		currentPhase:    PhaseOff,
+	}
+}
+
+// SetRollbackTimeout задаёт таймаут отката запущенных компонентов при ошибке старта.
+func (m *LifecycleManager) SetRollbackTimeout(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d > 0 {
+		m.rollbackTimeout = d
 	}
 }
 
@@ -110,7 +122,15 @@ func (m *LifecycleManager) StartAll(ctx context.Context) error {
 			if c.Start != nil {
 				if err := c.Start(ctx); err != nil {
 					m.logger.Error("component failed to start", "phase", phase.String(), "component", c.Name, "error", err)
-					_ = m.StopAll(context.Background())
+					m.mu.RLock()
+					timeout := m.rollbackTimeout
+					m.mu.RUnlock()
+					if timeout <= 0 {
+						timeout = 30 * time.Second
+					}
+					stopCtx, cancel := context.WithTimeout(context.Background(), timeout)
+					_ = m.StopAll(stopCtx)
+					cancel()
 					return fmt.Errorf("start component %s (phase %s): %w", c.Name, phase.String(), err)
 				}
 			}

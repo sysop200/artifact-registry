@@ -4,7 +4,7 @@
 
 Поставляется в виде **единого статического бинарного файла** (`CGO_ENABLED=0`, ~21 МБ) без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.4` (Фазы 0–4.5 дорожной карты + патчи `v1.1.1`–`v1.1.4`)  
+> **Текущая версия:** `v1.1.8-6` (Фазы 0–4.5 дорожной карты + патчи и аудит `v1.1.1`–`v1.1.8-6`)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
 > **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (общая)](docs/INSTALLATION.md) · [Установка (RHEL + удалённая БД)](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md) · [Лабораторный стенд](docs/setup_laboratory_stend.md)
 
@@ -34,7 +34,7 @@
   - `hosted` — собственные приватные/корпоративные репозитории для публикации артефактов;
   - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream, отдачей stale-кэша и **staggered Happy Eyeballs** (`250 мс`) при недоступности части CDN IP;
   - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron): поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора), переключатель очистки устаревших пакетов (**`prune`**), предварительная оценка объёма (**Dry-Run**), пул воркеров (`1..16`), ограничение скорости (МБ/с), проверка `SHA-256` и квот диска, live-прогресс по SSE.
-- **Поддерживаемые форматы артефактов (`v1.1.4`):**
+- **Поддерживаемые форматы артефактов (`v1.1.8-6`):**
 
 | Формат | Возможности (`hosted`, `proxy`, `mirroring`) |
 |---|---|
@@ -62,7 +62,7 @@
   - **Custom SSL TrustStore** (загрузка PEM и импорт сертификатов с `host:port`, горячее обновление `RootCAs`);
   - **Outbound HTTP/HTTPS Proxy** с `nonProxyHosts` и горячим применением без рестарта;
   - **SMTP-уведомления** (`none`/`starttls`/`tls`) и **Webhooks** (асинхронная очередь с ретраями и подписью `X-ArtifactRegistry-Signature-256` HMAC-SHA256);
-  - **REST API OpenAPI 3.1** (`/api/docs`, `/api/openapi.json`, ошибки RFC 7807), **Prometheus** (`/metrics`), пробы `/healthz` и `/readyz`, события реального времени **SSE** (`/api/v1/events/stream`);
+  - **REST API OpenAPI 3.1** (автономный `/api/docs`, `/api/openapi.json` / `/api/openapi.yaml`, `/api/schemas`, ошибки RFC 7807), **Prometheus** (`/metrics`), пробы `/healthz` и `/readyz`, события реального времени **SSE** (`/api/v1/events/stream`);
   - **Log Viewer** со сквозным структурированным логированием HTTP-запросов/ошибок (`5xx`→`ERROR`, `4xx`→`WARN`), динамическим переключением уровня `slog` на лету и генератором санитизированного **Support ZIP** (с автоматическим маскированием секретов `***REDACTED***`);
   - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, навигация по форматам (`RAW`, `APT`, `RPM`, `PyPI`, `npm`, `OCI`) в подменю «Обзор», древовидный просмотр (`BrowseNode`) с **мгновенной генерацией и автоопределением конфигурации подключения репозитория в ОС** (включая подсказки аутентификации), полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов, редактирование репозиториев и полное администрирование.
 
@@ -206,8 +206,8 @@ flowchart TB
 
 | Слой | Технологии и библиотеки |
 |---|---|
-| **Backend** | Go `1.24+` (сборка `CGO_ENABLED=0`), `chi/v5`, `huma/v2` (OpenAPI 3.1, RFC 7807), `koanf/v2` (YAML + ENV) |
-| **База данных** | PostgreSQL `16+`, драйвер `pgx/v5`, встроенные SQL-миграции `goose/v3` (`00001_core_storage` … `00005_mirroring`) |
+| **Backend** | Go `1.27+` (`go.mod`: `1.27.5`, сборка `CGO_ENABLED=0`), `chi/v5`, `huma/v2` (OpenAPI 3.1, RFC 7807), `koanf/v2` (YAML + ENV) |
+| **База данных** | PostgreSQL `16+`, драйвер `pgx/v5`, встроенные SQL-миграции `goose/v3` (`00001_core_storage` … `00006_ssl_cert_metadata`) |
 | **Криптография и кэш** | `golang.org/x/crypto` (`Argon2id`), стандартный `crypto/aes` (`AES-256-GCM`), `golang-jwt/jwt/v5`, `gopenpgp/v3` (GPG), `maypok86/otter` (Negative Cache), `golang.org/x/sync/singleflight` |
 | **Планировщик и метрики** | `robfig/cron/v3`, `prometheus/client_golang`, структурированное логирование `log/slog` |
 | **Frontend SPA** | React `19`, TypeScript `5.7`, Vite `6`, Tailwind CSS `v4`, React Router `v7`, TanStack React Query, `i18next`, `lucide-react` |
@@ -243,8 +243,11 @@ artifact-registry/
 │   └── config.example.yaml        # Пример конфигурации сервера
 ├── deploy/
 │   ├── dev/docker-compose.yml     # PostgreSQL 16 + MinIO для локальной разработки
+│   ├── packaging/                 # Сборка пакетов .deb/.rpm, config.yaml.example, setup-instance.sh
 │   └── systemd/                   # Юнит-файл systemd (artifact-registry.service)
 ├── docs/
+│   ├── adr/                       # Архитектурные решения (ADR-001: Dependency Firewall)
+│   ├── audit/                     # Отчёт аудита кода, план рефакторинга и трекер этапов
 │   ├── images/                    # Скриншоты веб-интерфейса
 │   ├── TECHNICAL_SPEC_GO.md       # Полное техническое задание (редакция v2.0)
 │   ├── ROADMAP.md                 # Дорожная карта разработки
@@ -370,7 +373,7 @@ sudo cat /var/lib/artifact-registry/admin.password
 ### 5.1. Предусловия
 
 На локальной машине должны быть установлены:
-- **Go** `1.24+` (проект разрабатывался и тестировался на Go `1.27.4`);
+- **Go** `1.27+` (по `go.mod` — Go `1.27.5`);
 - **Node.js** `20+` и **npm** (тестировалось на Node.js `v22`);
 - **PostgreSQL 16+** — либо **Docker + Docker Compose** (для запуска БД в контейнере);
 - **GNU Make** и **Git**.
@@ -429,7 +432,7 @@ make build
 
 # 3. Проверить собранный бинарник
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.1.4
+# Ожидаемый вывод: artifact-registry 1.1.8-6
 ```
 
 > **Примечание для разработчиков:** `vite build` очищает каталог `web/dist/` (включая `web/dist/.gitkeep`). Перед `git commit` убедитесь, что `web/dist/.gitkeep` присутствует (`touch web/dist/.gitkeep`).
@@ -572,16 +575,18 @@ make build-backend   # Сборка статического Go-бинарник
 make web-build       # Сборка TypeScript + Vite SPA
 make test            # Запуск unit-тестов (go test -v ./...)
 make test-race       # Запуск unit-тестов с детектором гонок (go test -race -count=1 ./...)
+make lint            # Проверка go vet и golangci-lint (при наличии)
+make package         # Полная сборка и упаковка .deb / .rpm в ./dist
 make dev-up          # Запуск Docker Compose (PostgreSQL 16 + MinIO)
 make dev-down        # Остановка Docker Compose
-make clean           # Удаление ./bin и ./web/dist
+make clean           # Очистка ./bin и ./web/dist (с сохранением .gitkeep)
 ```
 
 ---
 
 ## 8. Дорожная карта (`v2.0`)
 
-Текущий релиз **`v1.1.4`** (Фазы 0–4.5, включая Mirroring для `rpm` и `apt` и серию эксплуатационных патчей `v1.1.1`–`v1.1.4`) полностью завершён и проверен на лабораторном стенде (`RPM`, `APT`, `PyPI` Proxy). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
+Текущий релиз **`v1.1.8-6`** (Фазы 0–4.5, включая Mirroring для `rpm` и `apt`, серию эксплуатационных патчей `v1.1.1`–`v1.1.7-2` и полный цикл исправлений по аудиту `v1.1.8-1`–`v1.1.8-6`) полностью завершён и проверен на лабораторном стенде (`RPM`, `APT`, `PyPI`, `npm`, `Docker/OCI`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
 
 - **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI.
 - **`S3BlobStore`:** объектное хранилище (AWS S3, MinIO, Ceph RGW, Yandex Object Storage) с Multipart Upload, SSE-S3/KMS и пакетным удалением.

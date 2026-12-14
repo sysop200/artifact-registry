@@ -1,4 +1,4 @@
-# Конфигурация Artifact Registry v1.1.0 (распределённая схема: удалённый PostgreSQL)
+# Конфигурация Artifact Registry v1.1.8-6 (распределённая схема: удалённый PostgreSQL)
 # Размещается по пути: /etc/artifact-registry/config.yaml (права: root:artifact-registry 0640)
 # Любой параметр можно переопределить через переменные окружения AR_* (например AR_DATABASE__DSN).
 
@@ -9,6 +9,10 @@ server:
   port: 8081
   # Внешний URL, по которому обращаются браузеры и пакетные менеджеры (без завершающего '/').
   base_url: "https://registry-preprod.example.com"
+  trusted_proxies:
+    - "127.0.0.1/32"
+    - "::1/128"
+  metrics_public: false
   read_header_timeout: "15s"
   idle_timeout: "120s"
   shutdown_timeout: "30s"
@@ -61,12 +65,13 @@ security:
   cookie_secure: true
   csrf_enabled: true
   allow_anonymous_by_default: false
-  password_min_length: 10
+  password_min_length: 8
 
 outbound:
-  timeout: "60s"
+  # Рекомендуется "300s" для крупных слоёв Docker/RPM (встроенный дефолт: "60s").
+  timeout: "300s"
   dial_timeout: "15s"
-  user_agent: "Artifact-Registry/1.1.0"
+  user_agent: "Artifact-Registry/1.1.8-6"
   # Anti-SSRF: 169.254.169.254 заблокирован всегда.
   # Если проксируете или зеркалируете ВНУТРЕННИЕ корпоративные репозитории,
   # добавьте их подсети сюда (например ["10.0.0.0/8", "192.168.0.0/16"]):

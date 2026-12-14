@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Download, ExternalLink, FileCode2, Play, Search } from 'lucide-react';
 import { getCSRFCookie } from '../../api/client';
