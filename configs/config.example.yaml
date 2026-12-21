@@ -1,4 +1,4 @@
-# Конфигурация Artifact Registry v1.1.8-6 (все значения можно переопределить через переменные окружения AR_*)
+# Конфигурация Artifact Registry v1.1.8-7 (все значения можно переопределить через переменные окружения AR_*)
 server:
   host: "0.0.0.0"
   port: 8081
@@ -50,7 +50,7 @@ security:
 outbound:
   timeout: "60s"
   dial_timeout: "15s"
-  user_agent: "Artifact-Registry/1.1.8-6"
+  user_agent: "Artifact-Registry/1.1.8-7"
   # Anti-SSRF: 169.254.169.254 заблокирован всегда; приватные подсети разрешаются только через белый список CIDR
   allow_private_cidrs: []
   allow_loopback: false

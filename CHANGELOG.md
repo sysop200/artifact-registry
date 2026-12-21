@@ -6,10 +6,7 @@
 
 ---
 
-## [Не выпущено] — ближайший план `v1.1.8` и бэклог `v2.0.0` (Фаза 5)
-
-### Запланировано в ближайшем релизе (`v1.1.8`)
-- **Docker-образ для ZimaOS:** создание production `Dockerfile`, `deploy/zimaos/docker-compose.yml` (совместимого с каталогами ZimaOS `/DATA/AppData/artifact-registry/`), конфигурирование через переменные окружения `AR_*` и публикация образа в CI для простого развёртывания на локальном сервере ZimaOS.
+## [Не выпущено] — бэклог `v2.0.0` (Фаза 5) и контейнеризация ZimaOS
 
 ### Запланировано в `v2.0.0` (Фаза 5)
 - **OpenLDAP / LDAPv3 Realm** (`ldap://`, `StartTLS`, `ldaps://`, маппинг групп → роли RBAC).
@@ -18,6 +15,17 @@
 - **Новые форматы репозиториев:** `maven2`, `helm` (classic `index.yaml`), `nuget` v3.
 - **Air-Gap Transfer:** перенос ПО и обновлений зеркалируемых репозиториев в изолированные закрытые контура (`.arbundle.tar`, режимы `FULL` / `DELTA`, контроль GPG и `SHA-256`, `make release-offline`).
 - **Полноценная документация пользователя и администратора:** написание сайта документации (`manuals/`) заново с нуля после Фазы 5 — полное снятие скриншотов всех страниц и всех открывающихся окон/модалок с `https://repo.cisec.local`, детальное описание каждого окна и поля, пошаговые инструкции по каждому типу и формату репозитория, вынесение `BlobStore` на отдельные диски, штатная очистка `BlobStore` после удаления репозитория (`blobstore.cleanup-unused` → `blobstore.compact` → `blobstore.recalculate`) + добавление ссылки на сайт документации в футер Web UI (`AppFooter.tsx`).
+
+### Бэклог (после реализации основного функционала)
+- **Docker-образ для ZimaOS:** создание production `Dockerfile`, `deploy/zimaos/docker-compose.yml` (совместимого с каталогами ZimaOS `/DATA/AppData/artifact-registry/`), конфигурирование через переменные окружения `AR_*` и публикация образа в CI для развёртывания на локальном сервере ZimaOS.
+
+---
+
+## [1.1.8-7] — 2026-12-21
+
+### Исправлено
+- **SSE-поток `/api/v1/events/stream` (`500 streaming unsupported`):** устранена регрессия, внесённая в `v1.1.8-5` при переводе `errorCaptureWriter` ([internal/api/middleware.go](internal/api/middleware.go)) на встраивание интерфейса `chi middleware.WrapResponseWriter`, который скрывает `http.Flusher`. Восстановлен метод `Flush()` (с fallback на `http.NewResponseController(rw.WrapResponseWriter).Flush()` для вложенных обёрток вроде `basicWriter`), добавлен регрессионный тест `TestSSEStreamingThroughMiddleware` (неавторизованный `401`, `httptest.ResponseRecorder` и реальный HTTP/1.1 поток с доставкой живых событий).
+- Синхронизирована версия **`1.1.8-7`** в `internal/api/server.go`, `internal/config/config.go`, `web/package.json`, `web/package-lock.json` и примерах конфигураций.
 
 ---
 

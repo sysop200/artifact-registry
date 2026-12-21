@@ -246,6 +246,14 @@ func (rw *errorCaptureWriter) Write(p []byte) (int, error) {
 	return n, err
 }
 
+func (rw *errorCaptureWriter) Flush() {
+	if f, ok := rw.WrapResponseWriter.(http.Flusher); ok {
+		f.Flush()
+		return
+	}
+	_ = http.NewResponseController(rw.WrapResponseWriter).Flush()
+}
+
 // bodyReadTimeoutMiddleware ограничивает время чтения тела запроса для защиты от slowloris-атак:
 // control-plane API получает apiTimeout (30s), а потоковые загрузки артефактов — uploadTimeout (15m).
 // Потоки скачивания и SSE не ограничиваются WriteTimeout, чтобы не обрывать длительные передачи.

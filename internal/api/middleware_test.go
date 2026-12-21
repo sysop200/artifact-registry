@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"log/slog"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"artifact-registry/internal/config"
+	"artifact-registry/internal/database"
+	"artifact-registry/internal/events"
 	"artifact-registry/internal/security"
 	"artifact-registry/internal/support"
 )
@@ -250,5 +253,111 @@ func TestRequestLoggingAndBodyReadTimeoutMiddleware(t *testing.T) {
 	}
 	if entries[len(entries)-1].Attrs["error"] != "bad request detail" {
 		t.Fatalf("expected error body snippet in log attrs, got %+v", entries[len(entries)-1].Attrs)
+	}
+}
+
+func TestSSEStreamingThroughMiddleware(t *testing.T) {
+	hub := support.NewLogHub(slog.LevelInfo, 20)
+	base := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: hub.LevelVar()})
+	logger := slog.New(support.NewTeeHandler(base, hub))
+
+	bus := events.NewBus()
+	s := &Server{
+		db:  &database.DB{Freeze: &database.FreezeGuard{}},
+		bus: bus,
+	}
+
+	authInject := func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Test-Auth") == "1" {
+				ctx := context.WithValue(r.Context(), ctxPrincipalKey, &security.Principal{Username: "admin"})
+				r = r.WithContext(ctx)
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+
+	chain := bodyReadTimeoutMiddleware(5*time.Second, 30*time.Second)(
+		metricsMiddleware(
+			authInject(
+				requestLoggingMiddleware(logger)(http.HandlerFunc(s.handleSSE)),
+			),
+		),
+	)
+
+	// 1. Неавторизованный запрос -> 401
+	unauthRec := httptest.NewRecorder()
+	chain.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/events/stream", nil))
+	if unauthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated SSE, got %d", unauthRec.Code)
+	}
+
+	// 2. Авторизованный запрос через ResponseRecorder (где chi оборачивает в basicWriter) -> Flusher доступен
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	recReq := httptest.NewRequest(http.MethodGet, "/api/v1/events/stream", nil).WithContext(ctx)
+	recReq.Header.Set("X-Test-Auth", "1")
+	rec := httptest.NewRecorder()
+	chain.ServeHTTP(rec, recReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 on SSE via ResponseRecorder, got %d body=%q", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "event: connected") || !strings.Contains(rec.Body.String(), AppVersion) {
+		t.Fatalf("expected connected SSE event with version %s, got %q", AppVersion, rec.Body.String())
+	}
+
+	// 3. Реальный HTTP/1.1 поток через httptest.NewServer + доставка живого события
+	srv := httptest.NewServer(chain)
+	defer srv.Close()
+
+	streamCtx, streamCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer streamCancel()
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, srv.URL+"/api/v1/events/stream", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	req.Header.Set("X-Test-Auth", "1")
+
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatalf("SSE GET failed: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200 SSE status, got %d body=%q", resp.StatusCode, string(body))
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("expected text/event-stream Content-Type, got %q", ct)
+	}
+
+	reader := bufio.NewReader(resp.Body)
+	line1, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(line1, "event: connected") {
+		t.Fatalf("expected 'event: connected', got %q (err=%v)", line1, err)
+	}
+	line2, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(line2, AppVersion) {
+		t.Fatalf("expected connected payload with %q, got %q (err=%v)", AppVersion, line2, err)
+	}
+	_, _ = reader.ReadString('\n') // blank separator line
+
+	bus.Publish("test.sse.ping", map[string]string{"ok": "true"})
+
+	evLine, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(evLine, "event: system") {
+		t.Fatalf("expected 'event: system', got %q (err=%v)", evLine, err)
+	}
+	dataLine, err := reader.ReadString('\n')
+	if err != nil || !strings.Contains(dataLine, "test.sse.ping") {
+		t.Fatalf("expected live payload with test.sse.ping, got %q (err=%v)", dataLine, err)
+	}
+	streamCancel()
+
+	for _, entry := range hub.Recent(20) {
+		if entry.Level == "ERROR" {
+			t.Fatalf("unexpected ERROR log during SSE streaming: %+v", entry)
+		}
 	}
 }
