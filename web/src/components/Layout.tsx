@@ -70,7 +70,7 @@ export function Layout({ me }: LayoutProps) {
     return counts;
   }, [repos]);
 
-  const browseFormats = ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci', 'maven2', 'helm', 'nuget'] as const;
+  const browseFormats = ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci', 'maven2', 'helm', 'nuget', 'go', 'cargo'] as const;
   const isBrowseArea = location.pathname.startsWith('/browse');
   const activeBrowseFormat = isBrowseArea
     ? (new URLSearchParams(location.search).get('format') || '').toLowerCase()

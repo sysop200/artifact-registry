@@ -388,10 +388,24 @@ func authMiddleware(sec *security.Service, cfg config.SecurityConfig) func(http.
 				authType  string
 			)
 
-			// 1. Authorization header (Bearer PAT или Basic Auth)
+			// 1. Authorization header (Bearer PAT, Basic Auth или прямой PAT токен для Cargo)
 			if authHeader := r.Header.Get("Authorization"); authHeader != "" {
 				reqIP := clientIP(r)
-				if strings.HasPrefix(authHeader, "Bearer ") {
+				if strings.HasPrefix(authHeader, "ar_pat_") {
+					tok := strings.TrimSpace(authHeader)
+					if rlErr := sec.CheckFailureLockout(reqIP, "pat:raw"); rlErr != nil {
+						security.WriteRateLimitedHTTP(w, rlErr.Error())
+						return
+					}
+					if p, err := sec.AuthenticatePAT(ctx, tok); err == nil {
+						sec.RecordAuthResult(reqIP, "pat:raw", true)
+						principal = p
+						authType = "bearer"
+					} else {
+						sec.RecordAuthResult(reqIP, "pat:raw", false)
+						sec.RecordAudit(ctx, "", reqIP, "security", "auth.pat.failed", "raw", "failure", map[string]any{"reason": err.Error()})
+					}
+				} else if strings.HasPrefix(authHeader, "Bearer ") {
 					tok := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
 					if tok != "" {
 						if rlErr := sec.CheckFailureLockout(reqIP, "pat:bearer"); rlErr != nil {

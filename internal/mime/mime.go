@@ -27,6 +27,9 @@ var extMap = map[string]string{
 	".ear":    "application/java-archive",
 	".nupkg":  "application/zip",
 	".snupkg": "application/zip",
+	".crate":  "application/gzip",
+	".mod":    "text/plain; charset=utf-8",
+	".info":   "application/json",
 	".pom":    "application/xml",
 	".nuspec": "application/xml",
 	".xml":    "application/xml",
@@ -95,7 +98,7 @@ func Validate(format, filename string, head []byte, strict bool) (string, error)
 		if len(head) < 4 || !bytes.Equal(head[:4], []byte{0xed, 0xab, 0xee, 0xdb}) {
 			return "", fmt.Errorf("strict MIME check failed: %q is not a valid .rpm package (missing rpm lead magic)", filename)
 		}
-	case ext == ".gz" || ext == ".tgz":
+	case ext == ".gz" || ext == ".tgz" || ext == ".crate":
 		if len(head) < 2 || head[0] != 0x1f || head[1] != 0x8b {
 			return "", fmt.Errorf("strict MIME check failed: %q is not a valid gzip stream", filename)
 		}

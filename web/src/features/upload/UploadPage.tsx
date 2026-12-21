@@ -74,7 +74,7 @@ export function UploadPage({ me }: { me: MeResponse }) {
           <span>Загрузка артефактов (Upload)</span>
         </h1>
         <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-          Загрузите файлы в локальные (`hosted`) репозитории `raw`, `apt` (`.deb`), `rpm` (`.rpm`), `pypi` (`.whl`/`.tar.gz`), `npm` (`.tgz`), `maven2` (`.jar`/`.pom`), `helm` (`.tgz`) или `nuget` (`.nupkg`). Для `docker / oci` используйте `docker push` / `helm push oci://`.
+          Загрузите файлы в локальные (`hosted`) репозитории `raw`, `apt` (`.deb`), `rpm` (`.rpm`), `pypi` (`.whl`/`.tar.gz`), `npm` (`.tgz`), `maven2` (`.jar`/`.pom`), `helm` (`.tgz`), `nuget` (`.nupkg`), `go` (`.zip`) или `cargo` (`.crate`). Для `docker / oci` используйте `docker push` / `helm push oci://`.
         </p>
       </div>
 
@@ -237,6 +237,18 @@ export function UploadPage({ me }: { me: MeResponse }) {
             </div>
           )}
 
+          {currentRepo?.format === 'go' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Для Go загрузите ZIP-архив формата <code>&lt;module&gt;@&lt;version&gt;/...</code> — <code>go.mod</code>, <code>.info</code>, <code>@v/list</code> и <code>@latest</code> обновятся автоматически.
+            </div>
+          )}
+
+          {currentRepo?.format === 'cargo' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Для Cargo загрузите архив <code>.crate</code> (<code>tar.gz</code>) — корневой <code>Cargo.toml</code>, SHA-256 <code>cksum</code> и JSONL Sparse Index обновятся автоматически.
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium mb-1">
               Файл{' '}
@@ -254,7 +266,11 @@ export function UploadPage({ me }: { me: MeResponse }) {
                           ? '(.tgz)'
                           : currentRepo?.format === 'nuget'
                             ? '(.nupkg)'
-                            : ''}{' '}
+                            : currentRepo?.format === 'go'
+                              ? '(.zip)'
+                              : currentRepo?.format === 'cargo'
+                                ? '(.crate)'
+                                : ''}{' '}
               *
             </label>
             <input
@@ -271,9 +287,13 @@ export function UploadPage({ me }: { me: MeResponse }) {
                         ? '.tgz'
                         : currentRepo?.format === 'nuget'
                           ? '.nupkg,.snupkg'
-                          : currentRepo?.format === 'maven2'
-                            ? '.jar,.war,.ear,.pom,.zip,.tar.gz'
-                            : undefined
+                          : currentRepo?.format === 'go'
+                            ? '.zip'
+                            : currentRepo?.format === 'cargo'
+                              ? '.crate,.tar.gz'
+                              : currentRepo?.format === 'maven2'
+                                ? '.jar,.war,.ear,.pom,.zip,.tar.gz'
+                                : undefined
               }
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm file:mr-3 file:px-3 file:py-1 file:rounded file:border-0 file:bg-[var(--ar-primary-soft)] file:text-[var(--ar-primary)] file:font-semibold"

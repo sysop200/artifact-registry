@@ -117,6 +117,8 @@ export function SearchPage() {
               <option value="maven2">maven2</option>
               <option value="helm">helm (classic)</option>
               <option value="nuget">nuget v3</option>
+              <option value="go">go (GOPROXY)</option>
+              <option value="cargo">cargo (rust)</option>
             </select>
           </div>
           <div>

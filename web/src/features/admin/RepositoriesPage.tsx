@@ -41,7 +41,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     me.authenticated &&
     !me.user?.anonymous &&
     (hasPermission(me.user, 'ar:repository-admin:*:*:add') ||
-      ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci', 'maven2', 'helm', 'nuget'].some((f) =>
+      ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci', 'maven2', 'helm', 'nuget', 'go', 'cargo'].some((f) =>
         hasPermission(me.user, `ar:repository-admin:${f}:*:add`)
       ));
   const { data: repos = [], isLoading, error } = useQuery({
@@ -63,7 +63,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   const [showForm, setShowForm] = useState(false);
   const [editingRepo, setEditingRepo] = useState<RepositoryRecord | null>(null);
   const [name, setName] = useState('');
-  const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget'>('raw');
+  const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget' | 'go' | 'cargo'>('raw');
   const [repoType, setRepoType] = useState<'hosted' | 'proxy' | 'mirroring'>('hosted');
   const [blobStore, setBlobStore] = useState('default');
   const defaultBlobStoreName =
@@ -205,7 +205,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   const startEdit = (r: RepositoryRecord) => {
     setEditingRepo(r);
     setName(r.name);
-    setFormat(r.format as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget');
+    setFormat(r.format as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget' | 'go' | 'cargo');
     setRepoType(r.type);
     setBlobStore(r.blob_store_name || 'default');
     setRoutingRuleID(r.routing_rule_id ?? '');
@@ -565,7 +565,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                 disabled={Boolean(editingRepo)}
                 value={format}
                 onChange={(e) => {
-                  const nextFmt = e.target.value as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget';
+                  const nextFmt = e.target.value as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget' | 'go' | 'cargo';
                   setFormat(nextFmt);
                   if (repoType === 'mirroring' && nextFmt !== 'rpm' && nextFmt !== 'apt') {
                     setRepoType('hosted');
@@ -582,6 +582,8 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                 <option value="maven2">Maven 2 (Java / JVM)</option>
                 <option value="helm">Helm Charts (Classic index.yaml)</option>
                 <option value="nuget">NuGet v3 (.NET / C#)</option>
+                <option value="go">Go Modules (GOPROXY)</option>
+                <option value="cargo">Cargo (Rust Sparse Registry)</option>
               </select>
             </div>
             <div>
@@ -916,6 +918,18 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
           {format === 'nuget' && (
             <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
               NuGet Server API v3 (<code>/v3/index.json</code>, FlatContainer, Registration, Search, Push/Delete). Для публикации через <code>dotnet nuget push</code> передавайте персональный токен (PAT) в заголовке <code>X-NuGet-ApiKey</code>.
+            </div>
+          )}
+
+          {format === 'go' && (
+            <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Протокол <code>GOPROXY</code> (<code>@v/list</code>, <code>@v/&lt;ver&gt;.info/.mod/.zip</code>, <code>@latest</code>) с поддержкой case-encoding (<code>!a</code>). Для приватных модулей используйте <code>GONOSUMDB</code> и <code>~/.netrc</code>.
+            </div>
+          )}
+
+          {format === 'cargo' && (
+            <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Rust <strong>Sparse HTTP Registry</strong> (RFC 2789, <code>sparse+https://.../</code>): <code>config.json</code> (с <code>auth-required</code>), JSONL-индекс, скачивание <code>.crate</code>, публикация (<code>PUT /api/v1/crates/new</code>) и <code>yank</code>/<code>unyank</code>. Для <code>cargo login</code> используйте PAT (<code>ar_pat_...</code>).
             </div>
           )}
 

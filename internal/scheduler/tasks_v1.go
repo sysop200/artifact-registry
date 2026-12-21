@@ -217,6 +217,20 @@ func RegisterBuiltinTasksV1(
 		"Перегенерирует классический index.yaml для hosted Helm-репозиториев.",
 		"Helm index.yaml", "Helm-репозиториев",
 	)
+	registerRebuildMetadataTask(
+		s, repoRT,
+		"go.rebuild-index", "go",
+		"Пересборка индекса Go Modules (@v/list, @latest)",
+		"Перегенерирует @v/list и @latest для hosted Go-репозиториев (GOPROXY).",
+		"Go GOPROXY индекс", "Go-репозиториев",
+	)
+	registerRebuildMetadataTask(
+		s, repoRT,
+		"cargo.rebuild-index", "cargo",
+		"Пересборка Cargo Sparse Index (JSONL)",
+		"Перегенерирует индексные JSONL-файлы Sparse HTTP Registry для hosted Cargo-репозиториев.",
+		"Cargo Sparse Index", "Cargo-репозиториев",
+	)
 
 	// maven.remove-snapshots
 	s.RegisterTaskType(TaskTypeInfo{

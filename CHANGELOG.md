@@ -20,6 +20,23 @@
 
 ---
 
+## [1.1.10] — 2026-12-21
+
+### Добавлено (форматы `go` и `cargo`)
+- **Формат `go` (`internal/formats/gomod/`):**
+  - Поддержка `hosted` и `proxy` по протоколу `GOPROXY`: `@v/list`, `@v/<ver>.info`, `@v/<ver>.mod`, `@v/<ver>.zip`, `@latest`.
+  - Case-encoding/decoding путей модулей (`!a` ↔ `A`), разбор `go.mod` и валидация `<module>@<ver>/...` внутри `.zip` с лимитами записей и размера, semver-сортировка и задача **`go.rebuild-index`**.
+- **Формат `cargo` (`internal/formats/cargo/`):**
+  - Поддержка `hosted` и `proxy` по стандарту **Sparse HTTP Registry (RFC 2789)**: `config.json` (с `auth-required` и кэшированием upstream `dl`), JSONL-индекс (`/1/`, `/2/`, `/3/<c>/`, `/<ab>/<cd>/`), скачивание `.crate`, бинарная публикация `PUT /api/v1/crates/new`, `DELETE .../yank`, `PUT .../unyank`, поиск `GET /api/v1/crates?q=`.
+  - В `internal/api/middleware.go` добавлена поддержка прямого токена `Authorization: ar_pat_...` (без префикса `Bearer `) для `cargo login` / `cargo publish`.
+  - Парсер корневого `Cargo.toml` из `.crate` для загрузки через Web UI и задача **`cargo.rebuild-index`**.
+- **Ядро и Web UI:**
+  - Расширен `internal/mime` (`.crate`, `.mod`, `.info` + magic bytes gzip для `.crate`).
+  - Обновлены `Layout`, `WelcomePage`, `RepositoriesPage`, `UploadPage`, `SearchPage` и `PoliciesPages` (итого **11 форматов**).
+  - Синхронизирована версия **`1.1.10`** в коде, `web/package.json` и примерах конфигураций.
+
+---
+
 ## [1.1.9] — 2026-12-21
 
 ### Добавлено (Этап 5.4 — форматы `maven2`, `helm` classic и `nuget` v3)

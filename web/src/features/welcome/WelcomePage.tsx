@@ -32,6 +32,8 @@ export function WelcomePage({ me }: { me: MeResponse }) {
     { key: 'maven2', label: 'Maven 2 (Java / JVM)', phase: 'Активен', ready: true },
     { key: 'helm', label: 'Helm Charts (Classic index.yaml)', phase: 'Активен', ready: true },
     { key: 'nuget', label: 'NuGet v3 (.NET / C#)', phase: 'Активен', ready: true },
+    { key: 'go', label: 'Go Modules (GOPROXY)', phase: 'Активен', ready: true },
+    { key: 'cargo', label: 'Cargo (Rust Sparse Registry)', phase: 'Активен', ready: true },
   ];
 
   return (

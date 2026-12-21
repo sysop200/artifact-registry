@@ -2,6 +2,8 @@ package formats
 
 import (
 	"artifact-registry/internal/formats/apt"
+	"artifact-registry/internal/formats/cargo"
+	"artifact-registry/internal/formats/gomod"
 	"artifact-registry/internal/formats/helm"
 	"artifact-registry/internal/formats/maven2"
 	"artifact-registry/internal/formats/npm"
@@ -13,7 +15,7 @@ import (
 	"artifact-registry/internal/repository"
 )
 
-// NewDefaultRegistry регистрирует все 9 форматов: v1 (raw, apt, rpm, pypi, npm, oci) и v2 (maven2, helm, nuget).
+// NewDefaultRegistry регистрирует все 11 форматов: v1 (raw, apt, rpm, pypi, npm, oci), v2 (maven2, helm, nuget, go, cargo).
 func NewDefaultRegistry() *repository.PluginRegistry {
 	reg := repository.NewPluginRegistry()
 	reg.Register(raw.New())
@@ -25,5 +27,7 @@ func NewDefaultRegistry() *repository.PluginRegistry {
 	reg.Register(maven2.New())
 	reg.Register(helm.New())
 	reg.Register(nuget.New())
+	reg.Register(gomod.New())
+	reg.Register(cargo.New())
 	return reg
 }

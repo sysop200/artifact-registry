@@ -5,13 +5,13 @@
 > **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git` (**формат объектов Git: `objectformat = sha256`**)  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя). Тег `v1.1.8-6` (`f380788`) уже опубликован на `origin`.  
 > **Обязательный Security Gate перед каждым релизом (публичные сети):** перед фиксацией тега релиза обязательно прогонять тесты и проверки безопасности: `govulncheck ./...`, `gosec ./...`, `cd web && npm audit --audit-level=high`, security unit/regression тесты (`go test -race` на Anti-SSRF, Rate Limiting, `.deb` OOM-лимиты, Trusted Proxies/CSP/CORS/Metrics, Path Traversal, RBAC/Anonymous, маскирование секретов, SQLi/ReDoS) и live-проверку заголовков безопасности / авторизации на стенде.  
-> **Текущая точка:** **Релиз `v1.1.9` — реализованы все 3 формата Этапа 5.4 (`maven2`, `helm` classic, `nuget` v3):**
-> - **`maven2` (`internal/formats/maven2/`):** `hosted`/`proxy`, GAV и timestamped `SNAPSHOT`, политики `RELEASE`/`SNAPSHOT`/`MIXED` и `STRICT`/`PERMISSIVE`, `pom.xml` наследование, `maven-metadata.xml` + `archetype-catalog.xml` + `.md5`/`.sha1`/`.sha256`/`.sha512`, задачи `maven.rebuild-metadata` и `maven.remove-snapshots`.
-> - **`helm` classic (`internal/formats/helm/`):** `hosted`/`proxy`, `Chart.yaml` из `.tgz`, SHA-256 `digest`, `index.yaml`, `PUT` / ChartMuseum `POST /api/charts` / `GET /api/charts` / `DELETE /api/charts/{name}/{version}`, перезапись URL при проксировании, задача `helm.rebuild-index`.
-> - **`nuget` v3 (`internal/formats/nuget/`):** `hosted`/`proxy`, Service Index (`/v3/index.json`), FlatContainer, Registration, Search, Push/Delete (`/api/v2/package`), парсер `.nuspec` из `.nupkg`, аутентификация **`X-NuGet-ApiKey`** (PAT) в `authMiddleware`.
-> - В `internal/mime` добавлены расширения Maven/NuGet; в `handleComponentUpload` проброшены multipart `Fields`; обновлены экраны SPA (`Layout`, `WelcomePage`, `RepositoriesPage`, `UploadPage`, `SearchPage`, `PoliciesPages`).
+> **Текущая точка:** **Релиз `v1.1.10` — реализованы все 11 форматов (добавлены `go` и `cargo` поверх `v1.1.9`):**
+> - **`go` (`internal/formats/gomod/`):** `hosted`/`proxy`, протокол `GOPROXY` (`@v/list`, `@v/<ver>.info/.mod/.zip`, `@latest`), case-encoding (`!a`), парсер `go.mod`/ZIP, задача `go.rebuild-index`.
+> - **`cargo` (`internal/formats/cargo/`):** `hosted`/`proxy`, Sparse HTTP Registry RFC 2789 (`config.json` с `auth-required`, JSONL-индекс, download `.crate`, `PUT /api/v1/crates/new`, `yank`/`unyank`, search), прямой `Authorization: ar_pat_...` в `middleware.go`, парсер `Cargo.toml`, задача `cargo.rebuild-index`.
+> - В `v1.1.9` (`e4421a4`) реализованы `maven2`, `helm` classic и `nuget` v3 (+ `X-NuGet-ApiKey` и задачи `maven.*`/`helm.*`).
+> - Обновлены `internal/mime` и экраны SPA (все 11 форматов).
 > - **Ролевая фильтрация событий SSE** на общей шине `EventBus` перенесена в **Этап 5.2 (OpenLDAP / LDAPv3 Realm)**.
-> - Собраны пакеты `dist/artifact-registry-1.1.9.x86_64.rpm`, `dist/artifact-registry_1.1.9_amd64.deb` и `dist/SHA256SUMS-1.1.9`.
+> - Собраны пакеты `dist/artifact-registry-1.1.10-1.x86_64.rpm`, `dist/artifact-registry_1.1.10_amd64.deb` и `dist/SHA256SUMS-1.1.10`.
 > - **Docker-образ / ZimaOS** перенесён в бэклог до реализации основного функционала.
 > **Продуктивная среда пользователя (`v45gl0repo01rpm.csd.internal`, `10.227.5.52`):** работает за Nginx TLS и корпоративным прокси `v45mc5srwpprx.csd.internal:1010` (`NN-Sub-CS-Ext.crt`), два физических диска под BlobStore (`/opt/mirror` и `/opt/mirror/RedOS` через `systemd` drop-in `ReadWritePaths=` / `RequiresMountsFor=`). **Текущий шаг пользователя:** проверка работоспособности **`v1.1.8-6`** на продуктивном сервере (`artifact-registry-1.1.8-6.x86_64.rpm`), затем при готовности `git push origin main v1.1.8-6`.
 > **Лабораторный стенд (VMware, 3 ВМ):**
@@ -21,7 +21,7 @@
 > - **SSH-доступ и разрешение на команды:** `ssh -i /home/nmv/.ssh/id_ed25519 localadmin@<IP>` (`NOPASSWD: ALL`); в [docs/setup_laboratory_stend.md](setup_laboratory_stend.md#L25) зафиксировано разрешение выполнять любые команды на клиентских ВМ `172.31.6.9` и `172.31.6.10` без дополнительных запросов подтверждения.
 > - **Важное правило документации:** в `docs/setup_laboratory_stend.md` пишем только структуру стенда (сервер + клиенты) и шаги настройки **сервера Artifact Registry** (действия по инвентаризации/очистке пакетов и пошаговой настройке ОС клиента туда не включаем).
 > **Следующая задача:**
-> 1. **Приёмочное тестирование оставшихся сценариев на стенде** (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`) и проверка **`v1.1.9`** на продуктивном сервере.
+> 1. **Приёмочное тестирование оставшихся сценариев на стенде** (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`) и проверка **`v1.1.10`** на продуктивном сервере.
 > 2. **Фаза 5 (`v2.0`):** OpenLDAP / LDAPv3 Realm (+ ролевая фильтрация SSE), `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, **Этап 5.6 Air-Gap Transfer**, **Этап 5.7 Полноценная документация `manuals/`**.
 > 3. **Бэклог (после реализации основного функционала):** Docker-образ (`Dockerfile`) и `deploy/zimaos/docker-compose.yml` для локального сервера **ZimaOS**.
 
@@ -70,7 +70,8 @@
 | `3b69a21`…`f380788` | **Аудит и рефакторинг (`v1.1.8-1` … `v1.1.8-6`)** | Проведён полный аудит кодовой базы ([AUDIT_REPORT.md](audit/AUDIT_REPORT.md)) и выполнены все 6 этапов исправлений ([REFACTORING_PLAN.md](audit/REFACTORING_PLAN.md), [audittask.md](audit/audittask.md)): Этап 0 (`v1.1.8-1` — синхронный `net.Listen`, `recover()` в планировщике, GC, bounds-check RPM, GPG fail-closed, SHA-256 OCI blob, `AbortSignal`), Этап 1 (`v1.1.8-2` — сверка SHA-256 индексов зеркал, `XFF`/`/metrics`, PAT scopes + PAT-via-Basic + `HS256`, санитизация proxy/email/JWT/GPG), Этап 2 (`v1.1.8-3` — атомарность `AllowOnce`, таймеры `once`, `npm publish` `dist`, OCI upload locks, лимиты `4 GiB` и квот, `ValidateFilters`), Этап 3 (`v1.1.8-4` — сегментный traversal-guard, `url.PathEscape`, `LIKE` escape, `SupportZIP` буфер, `Freeze` в rebuild, `ConfirmDialog`, `Toast`, debounce), Этап 4 (`v1.1.8-5` — `shared/pkghelpers.go`, TTL-кэш `VerifySessionJWT`, `audit-spool.jsonl`, `bodyReadTimeoutMiddleware`, декомпозиция SPA, удаление мёртвого кода) и Этап 5 (`v1.1.8-6` — `go mod tidy`, Go `1.27.5` с `govulncheck` 0 CVE, `Makefile lint`, PR CI [ci.yml](../.gitea/workflows/ci.yml), `noUnusedLocals`/`noUnusedParameters`, синхронизация конфигов/`systemd`, таймаут rollback и 2-й сигнал, `00005` down-миграция, `ar:settings:read` на `GET /api/v1/system/read-only`, актуализация всей документации). Проверено на стенде `172.31.6.8` + `172.31.6.9`. |
 | `09622ca` | **Хотфикс SSE `v1.1.8-7` (`/api/v1/events/stream`)** | В `internal/api/middleware.go` восстановлен метод `Flush()` на `errorCaptureWriter` (регрессия из `v1.1.8-5`: интерфейс `chi middleware.WrapResponseWriter` скрывал `http.Flusher`, вызывая `500 streaming unsupported` на SSE), добавлен fallback на `http.NewResponseController(rw.WrapResponseWriter).Flush()` и тест `TestSSEStreamingThroughMiddleware`. Синхронизирована версия `1.1.8-7`, **Docker-образ / ZimaOS** перенесён в бэклог до реализации основного функционала. Проверено на стенде `172.31.6.8` + `172.31.6.9`. |
 | `fd57531` | **Хотфикс безопасности SSE `v1.1.8-8` (`p.Anonymous`)** | В `internal/api/server.go` (`handleSSE`) закрыт доступ анонимным принципалам (`p == nil || p.Anonymous` → `401 Unauthorized`), в `web/src/App.tsx` подписка `EventSource` ограничена `isAuth`, расширен `TestSSEStreamingThroughMiddleware`. Проверено на стенде `172.31.6.8`. |
-| `v1.1.9` | **Этап 5.4 — Форматы `maven2`, `helm` classic, `nuget` v3** | Реализованы 3 формата v2 (`internal/formats/{maven2,helm,nuget}/`), аутентификация `X-NuGet-ApiKey` (PAT), задачи `maven.rebuild-metadata`, `maven.remove-snapshots`, `helm.rebuild-index`, расширения MIME, multipart `Fields` и полный UI (`Repositories`, `Upload`, `Browse`, `Search`, `Policies`, `Welcome`). Проверено на стенде `172.31.6.8`. |
+| `e4421a4` | **Этап 5.4 (`v1.1.9`) — Форматы `maven2`, `helm` classic, `nuget` v3** | Реализованы 3 формата v2 (`internal/formats/{maven2,helm,nuget}/`), аутентификация `X-NuGet-ApiKey` (PAT), задачи `maven.rebuild-metadata`, `maven.remove-snapshots`, `helm.rebuild-index`, расширения MIME, multipart `Fields` и полный UI. Проверено на стенде `172.31.6.8`. |
+| `v1.1.10` | **Форматы `go` (`GOPROXY`) и `cargo` (Sparse Registry)** | Реализованы форматы `go` (`internal/formats/gomod/`) и `cargo` (`internal/formats/cargo/`), прямой `Authorization: ar_pat_...` для Cargo, задачи `go.rebuild-index` и `cargo.rebuild-index`, расширения MIME и UI (всего 11 форматов). Проверено на стенде `172.31.6.8` + клиент RED OS `172.31.6.9`. |
 
 ---
 
@@ -98,7 +99,7 @@ readme.md                              — Главная страница Git-�
 CHANGELOG.md                           — История изменений по версиям (начиная с v1.0.0)
 manuals/                               — Шаблон автономной HTML+CSS инструкции администратора (index.html, styles.css, images/) — к доработке в Этапе 5.7
 internal/
-  api/                                 — server.go (AppVersion="1.1.9"), apidocs.go, middleware.go, repositories.go, operations.go
+  api/                                 — server.go (AppVersion="1.1.10"), apidocs.go, middleware.go, repositories.go, operations.go
   app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)
   blobstore/                           — blobstore.go (интерфейс BlobStore), manager.go, file/ (FileBlobStore)
   cleanup/                             — Cleanup Policies, Preview, CSV Dry-Run
@@ -154,10 +155,10 @@ web/src/                               — React 19 SPA (api/client.ts, componen
 
 ---
 
-## 4. Статус выпуска `v1.1.9` и бэклог Docker / ZimaOS
+## 4. Статус выпуска `v1.1.10` и бэклог Docker / ZimaOS
 
-### Проверка `v1.1.9` на проде и публикация в Git
-1. Перенести релиз `v1.1.9` (`dist/artifact-registry-1.1.9-1.x86_64.rpm`) на продуктивный сервер `v45gl0repo01rpm.csd.internal` и проверить работоспособность (включая `maven2`, `helm`, `nuget` и SSE `/api/v1/events/stream`).
+### Проверка `v1.1.10` на проде и публикация в Git
+1. Перенести релиз `v1.1.10` (`dist/artifact-registry-1.1.10-1.x86_64.rpm`) на продуктивный сервер `v45gl0repo01rpm.csd.internal` и проверить работоспособность (включая `go`, `cargo`, `maven2`, `helm`, `nuget` и SSE `/api/v1/events/stream`).
 2. При готовности отправить локальные коммиты в Gitea (`git push`).
 
 ### Бэклог (после реализации основного функционала) — Docker-образ для развёртывания на ZimaOS
