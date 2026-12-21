@@ -21,6 +21,15 @@
 
 ---
 
+## [1.1.8-8] — 2026-12-21
+
+### Исправлено (безопасность)
+- **Запрет анонимного доступа к SSE `/api/v1/events/stream`:** в `handleSSE` ([internal/api/server.go](internal/api/server.go)) добавлена проверка `p.Anonymous` (возврат `401 Unauthorized`), чтобы при включённом анонимном доступе неавторизованные клиенты не получали внутренние события `log.entry`, `task.*`, `repository.*`, `asset.*` и `mirror.sync`.
+- В [web/src/App.tsx](web/src/App.tsx) подписка `EventSource('/api/v1/events/stream')` ограничена условием `isAuth` (вместо `canEnterApp`), чтобы анонимные пользователи не запускали цикл повторных `401`-запросов в браузере.
+- Расширен тест `TestSSEStreamingThroughMiddleware` проверкой `401` для `Anonymous: true` принципала; синхронизирована версия **`1.1.8-8`** в коде и примерах конфигов.
+
+---
+
 ## [1.1.8-7] — 2026-12-21
 
 ### Исправлено

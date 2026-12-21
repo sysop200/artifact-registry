@@ -31,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.8-7"
+var AppVersion = "1.1.8-8"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -186,7 +186,8 @@ func (s *Server) buildRouter() {
 }
 
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
-	if PrincipalFromContext(r.Context()) == nil {
+	p := PrincipalFromContext(r.Context())
+	if p == nil || p.Anonymous {
 		http.Error(w, "требуется аутентификация", http.StatusUnauthorized)
 		return
 	}

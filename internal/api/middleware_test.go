@@ -269,8 +269,12 @@ func TestSSEStreamingThroughMiddleware(t *testing.T) {
 
 	authInject := func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.Header.Get("X-Test-Auth") == "1" {
+			switch r.Header.Get("X-Test-Auth") {
+			case "1":
 				ctx := context.WithValue(r.Context(), ctxPrincipalKey, &security.Principal{Username: "admin"})
+				r = r.WithContext(ctx)
+			case "anon":
+				ctx := context.WithValue(r.Context(), ctxPrincipalKey, &security.Principal{Username: "anonymous", Anonymous: true})
 				r = r.WithContext(ctx)
 			}
 			next.ServeHTTP(w, r)
@@ -290,6 +294,15 @@ func TestSSEStreamingThroughMiddleware(t *testing.T) {
 	chain.ServeHTTP(unauthRec, httptest.NewRequest(http.MethodGet, "/api/v1/events/stream", nil))
 	if unauthRec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for unauthenticated SSE, got %d", unauthRec.Code)
+	}
+
+	// 1b. Анонимный принципал (при включённом anonymous) -> 401
+	anonReq := httptest.NewRequest(http.MethodGet, "/api/v1/events/stream", nil)
+	anonReq.Header.Set("X-Test-Auth", "anon")
+	anonRec := httptest.NewRecorder()
+	chain.ServeHTTP(anonRec, anonReq)
+	if anonRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for anonymous principal on SSE, got %d", anonRec.Code)
 	}
 
 	// 2. Авторизованный запрос через ResponseRecorder (где chi оборачивает в basicWriter) -> Flusher доступен

@@ -135,7 +135,7 @@ func Default() *Config {
 		Outbound: OutboundConfig{
 			Timeout:     60 * time.Second,
 			DialTimeout: 15 * time.Second,
-			UserAgent:   "Artifact-Registry/1.1.8-7",
+			UserAgent:   "Artifact-Registry/1.1.8-8",
 		},
 		Logging: LoggingConfig{
 			Level:  "info",

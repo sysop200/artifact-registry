@@ -39,10 +39,11 @@ export function App() {
   });
 
   const canEnterApp = Boolean(me && (me.authenticated || me.anonymous.enabled));
+  const isAuth = Boolean(me && me.authenticated && me.user && !me.user.anonymous);
 
-  // Подписка на SSE для мгновенного обновления статуса Read-Only, BlobStore и Repositories
+  // Подписка на SSE только для аутентифицированных пользователей (иначе анонимный браузер получит 401)
   useEffect(() => {
-    if (!canEnterApp) return;
+    if (!isAuth) return;
     const es = new EventSource('/api/v1/events/stream');
     es.addEventListener('system', () => {
       qc.invalidateQueries({ queryKey: ['me'] });
@@ -53,7 +54,7 @@ export function App() {
       qc.invalidateQueries({ queryKey: ['mirror-runs'] });
     });
     return () => es.close();
-  }, [qc, canEnterApp]);
+  }, [qc, isAuth]);
 
   if (isLoading || !me) {
     return (
@@ -66,7 +67,6 @@ export function App() {
   const guard = (allowed: boolean, element: React.ReactElement) =>
     allowed ? element : <Navigate to={canEnterApp ? '/welcome' : '/login'} replace />;
 
-  const isAuth = me.authenticated && Boolean(me.user) && !me.user?.anonymous;
   const canAdmin = canAccessAdmin(me);
 
   return (
