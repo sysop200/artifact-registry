@@ -31,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.10"
+var AppVersion = "1.1.10-1"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -304,6 +304,7 @@ func mapDomainErr(err error) error {
 	case errors.Is(err, security.ErrUserExists),
 		errors.Is(err, security.ErrRoleExists),
 		errors.Is(err, security.ErrPrivilegeExists),
+		errors.Is(err, security.ErrTokenExists),
 		errors.Is(err, blobstore.ErrStoreExists),
 		errors.Is(err, blobstore.ErrStoreInUse),
 		errors.Is(err, repository.ErrRepositoryExists),

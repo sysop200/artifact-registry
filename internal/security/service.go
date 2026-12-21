@@ -33,6 +33,7 @@ var (
 	ErrRoleExists         = errors.New("роль уже существует")
 	ErrPrivilegeNotFound  = errors.New("привилегия не найдена")
 	ErrPrivilegeExists    = errors.New("привилегия уже существует")
+	ErrTokenExists        = errors.New("токен с таким именем уже существует")
 	ErrReadOnlyEntity     = errors.New("системную запись нельзя изменить или удалить")
 	ErrTokenNotFound      = errors.New("токен не найден")
 	ErrTokenRevoked       = errors.New("сессия отозвана или истекла")
@@ -1373,6 +1374,10 @@ func (s *Service) CreateToken(ctx context.Context, userID, name string, scopes [
 		RETURNING id, name, token_prefix, expires_at, created_at
 	`, userID, name, prefix, hash, scopesJSON, expiresAt).Scan(&tok.ID, &tok.Name, &tok.TokenPrefix, &tok.ExpiresAt, &tok.CreatedAt)
 	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return nil, "", ErrTokenExists
+		}
 		return nil, "", err
 	}
 	tok.Scopes = scopes

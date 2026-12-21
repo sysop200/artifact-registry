@@ -374,3 +374,48 @@ func TestSSEStreamingThroughMiddleware(t *testing.T) {
 		}
 	}
 }
+
+func TestRepository404LoggedAtDebugAndTokenExists409(t *testing.T) {
+	hub := support.NewLogHub(slog.LevelDebug, 50)
+	base := slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: hub.LevelVar()})
+	logger := slog.New(support.NewTeeHandler(base, hub))
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/repository/go-proxy/github.com/@v/v1.0.0.info", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "артефакт не найден", http.StatusNotFound)
+	})
+	mux.HandleFunc("/api/v1/repositories/missing", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "не найден", http.StatusNotFound)
+	})
+
+	h := requestLoggingMiddleware(logger)(mux)
+
+	rec1 := httptest.NewRecorder()
+	h.ServeHTTP(rec1, httptest.NewRequest(http.MethodGet, "/repository/go-proxy/github.com/@v/v1.0.0.info", nil))
+	rec2 := httptest.NewRecorder()
+	h.ServeHTTP(rec2, httptest.NewRequest(http.MethodDelete, "/repository/go-proxy/github.com/@v/v1.0.0.info", nil))
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, httptest.NewRequest(http.MethodGet, "/api/v1/repositories/missing", nil))
+
+	entries := hub.Recent(10)
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 log entries, got %d: %+v", len(entries), entries)
+	}
+	if entries[0].Level != "DEBUG" {
+		t.Errorf("expected GET /repository/* 404 at DEBUG, got %s", entries[0].Level)
+	}
+	if entries[1].Level != "WARN" {
+		t.Errorf("expected DELETE /repository/* 404 at WARN, got %s", entries[1].Level)
+	}
+	if entries[2].Level != "WARN" {
+		t.Errorf("expected GET /api/v1/* 404 at WARN, got %s", entries[2].Level)
+	}
+
+	// Verify mapDomainErr(ErrTokenExists) -> 409 Conflict
+	mapped := mapDomainErr(security.ErrTokenExists)
+	type statusErr interface{ GetStatus() int }
+	se, ok := mapped.(statusErr)
+	if !ok || se.GetStatus() != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for ErrTokenExists, got %v", mapped)
+	}
+}

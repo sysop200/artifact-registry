@@ -370,6 +370,11 @@ func requestLoggingMiddleware(logger *slog.Logger) func(http.Handler) http.Handl
 			switch {
 			case status >= 500:
 				logger.Error("http request failed", attrs...)
+			case status == http.StatusNotFound &&
+				(r.Method == http.MethodGet || r.Method == http.MethodHead) &&
+				strings.HasPrefix(r.URL.Path, "/repository/"):
+				// Штатные 404 от протокольных клиентов (поиск родительских модулей go get, preflight cargo publish и т.п.)
+				logger.Debug("http request not found", attrs...)
 			case status >= 400:
 				logger.Warn("http request error", attrs...)
 			default:

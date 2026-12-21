@@ -20,6 +20,15 @@
 
 ---
 
+## [1.1.10-1] — 2026-12-21
+
+### Исправлено и улучшено
+- **`POST /api/v1/security/tokens` (`409 Conflict` вместо `500`):** добавлена ошибка `security.ErrTokenExists` при нарушении уникальности имени PAT (`pgconn.PgError` `23505`) и маппинг на `HTTP 409 Conflict` в `mapDomainErr`.
+- **Снижение шума `404` в `registry.log`:** в `requestLoggingMiddleware` ([internal/api/middleware.go](internal/api/middleware.go)) ответы `404 Not Found` на `GET`/`HEAD` для `/repository/*` понижены с `WARN` до `DEBUG` (штатные проверки родительских модулей `go get` и preflight `cargo publish`).
+- Добавлен unit-тест `TestRepository404LoggedAtDebugAndTokenExists409`; версия синхронизирована до **`1.1.10-1`**.
+
+---
+
 ## [1.1.10] — 2026-12-21
 
 ### Добавлено (форматы `go` и `cargo`)
