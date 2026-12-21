@@ -1,10 +1,10 @@
 # Artifact Registry
 
-**Artifact Registry** — универсальный корпоративный менеджер артефактов и пакетных репозиториев, написанный на **Go** со встроенным веб-интерфейсом на **React 19**.
+**Artifact Registry** — универсальный корпоративный менеджер артефактов и пакетных репозиториев.
 
-Поставляется в виде **единого статического бинарного файла** (`CGO_ENABLED=0`, ~21 МБ) без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
+Поставляется в виде **единого статического бинарного файла** без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.10-1` (11 форматов: `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`; Фазы 0–4.5 + Этап 5.4 + аудит `1.1.8-1`–`1.1.8-6`)  
+> **Текущая версия:** `v1.1.10-1` (11 форматов)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
 > **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (общая)](docs/INSTALLATION.md) · [Установка (RHEL + удалённая БД)](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md) · [Лабораторный стенд](docs/setup_laboratory_stend.md)
 
@@ -15,7 +15,7 @@
 1. [Описание программного продукта](#1-описание-программного-продукта)
 2. [Скриншоты интерфейса](#2-скриншоты-интерфейса)
 3. [Архитектура системы](#3-архитектура-системы)
-4. [Автоматизированная установка (Linux / systemd)](#4-автоматизированная-установка-linux--systemd)
+4. [Установка из пакетов (Linux / systemd)](#4-установка-из-пакетов-linux--systemd)
 5. [Ручная установка и запуск для разработчиков (локальный ПК)](#5-ручная-установка-и-запуск-для-разработчиков-локальный-пк)
 6. [Локальная проверка возможностей после запуска](#6-локальная-проверка-возможностей-после-запуска)
 7. [CLI-команды, конфигурация и тестирование](#7-cli-команды-конфигурация-и-тестирование)
@@ -29,11 +29,18 @@
 
 ### Ключевые особенности
 
-- **Единый бинарник со встроенным UI:** фронтенд (React 19 + TypeScript + Vite 6 + Tailwind v4) компилируется и встраивается прямо в Go-исполняемый файл через `//go:embed`. Для запуска на сервере требуется только сам бинарник и доступ к PostgreSQL 16+.
+- **Единый бинарник со встроенным UI:** фронтенд (React 19 + TypeScript + Vite 6 + Tailwind v4) компилируется и встраивается прямо в Go-исполняемый файл. Для запуска на сервере требуется только сам бинарник и доступ к PostgreSQL 16+.
 - **Поддерживаемые типы репозиториев:**
   - `hosted` — собственные приватные/корпоративные репозитории для публикации артефактов;
-  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream, отдачей stale-кэша и **staggered Happy Eyeballs** (`250 мс`) при недоступности части CDN IP;
-  - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron): поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора), переключатель очистки устаревших пакетов (**`prune`**), предварительная оценка объёма (**Dry-Run**), пул воркеров (`1..16`), ограничение скорости (МБ/с), проверка `SHA-256` и квот диска, live-прогресс по SSE.
+  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с автоблокировкой недоступного upstream;
+  - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron):
+    - поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора);
+    - переключатель очистки устаревших пакетов (**`prune`**);
+    - предварительная оценка объёма (**Dry-Run**);
+    - пул воркеров (`1..16`);
+    - ограничение скорости (МБ/с);
+    - проверка `SHA-256` и квот диска;
+    - live-прогресс по SSE.
 - **Поддерживаемые форматы артефактов (`v1.1.10-1`, 11 форматов):**
 
 | Формат | Возможности (`hosted`, `proxy`, `mirroring`) |
@@ -75,73 +82,7 @@
 
 ## 2. Скриншоты интерфейса
 
-### Главная страница и работа с репозиториями
-
-**Главная страница (сводка по репозиториям, BlobStore и активным форматам):**
-
-![Главная страница Artifact Registry](docs/images/basic.png)
-
-**Обзор репозиториев — автоматическая генерация конфигурации подключения в ОС (YUM/DNF, APT, pip, npm, Docker/OCI):**
-
-![Обзор репозитория и сниппеты подключения в ОС](docs/images/browse_repo.png)
-
-**Обзор дерева файлов — метаданные, контрольные суммы (SHA-256/SHA-1/MD5/SHA-512) и команды скачивания:**
-
-![Карточка файла в дереве Browse](docs/images/browse_file.png)
-
-**Администрирование репозиториев (`hosted` / `proxy`, редактирование, пересборка индексов, GPG):**
-
-![Управление репозиториями](docs/images/admin_pages.png)
-
-<details>
-<summary><strong>Безопасность, RBAC, анонимный доступ и журнал аудита (4 скриншота)</strong></summary>
-
-<br>
-
-**Роли RBAC (выбор привилегий и наследуемых ролей с описанием назначения):**
-
-![Роли RBAC](docs/images/RBAC-page.png)
-
-**Привилегии RBAC (маски прав и назначение):**
-
-![Привилегии RBAC](docs/images/Privelege-page.png)
-
-**Анонимный доступ (явная выдача прав просмотра только на выбранные репозитории):**
-
-![Настройка анонимного доступа](docs/images/anonymous_page.png)
-
-**Журнал аудита (Audit Log с датой/временем, пользователем, IP, действием, объектом и статусом):**
-
-![Журнал аудита](docs/images/audit_journal.png)
-
-</details>
-
-<details>
-<summary><strong>Планировщик задач, корпоративные интеграции и диагностика (5 скриншотов)</strong></summary>
-
-<br>
-
-**Планировщик задач (Cron Scheduler и встроенные задачи обслуживания):**
-
-![Планировщик задач Cron](docs/images/cron_page.png)
-
-**Custom SSL TrustStore (доверенные сертификаты для upstream-серверов):**
-
-![SSL TrustStore](docs/images/trustssl_page.png)
-
-**Исходящий корпоративный HTTP/HTTPS Proxy:**
-
-![Настройка HTTP Proxy](docs/images/proxy_page.png)
-
-**Настройка почтовых уведомлений (SMTP):**
-
-![Настройка SMTP](docs/images/postoffice_page.png)
-
-**Системные логи в реальном времени, динамический уровень `slog` и Support ZIP:**
-
-![Системные логи и Support ZIP](docs/images/diagnostic_log.png)
-
-</details>
+В настоящее время, пока система находится в активной разработке, скриншоты не добавлены.
 
 ---
 
@@ -153,7 +94,7 @@
 flowchart TB
     subgraph Clients["Клиенты и пакетные менеджеры"]
         UI["Браузер (Web UI)"]
-        CLI["curl / apt / dnf / pip / twine / npm / docker / helm"]
+        CLI["curl / apt / dnf / pip / twine / npm / docker / helm / mvn / dotnet / go / cargo"]
         OPS["CI/CD, Prometheus, Webhooks"]
     end
 
@@ -169,12 +110,12 @@ flowchart TB
 
         subgraph Domain["Доменное ядро"]
             REPO["Repository Manager & ContentService"]
-            FORMATS["Format Plugins: raw · apt · rpm · pypi · npm · oci"]
+            FORMATS["Format Plugins: raw · apt · rpm · pypi · npm · oci · maven2 · helm · nuget · go · cargo"]
             PROXY["ProxyEngine (singleflight · TTL/ETag · otter Negative Cache · Auto-Block)"]
             RULES["Routing Rules (RE2) · Content Selectors (CSEL->SQL) · Cleanup Policies"]
             SEARCH["Search Service (PG TSVECTOR + pg_trgm + RBAC) & BrowseNode"]
             SEC["Security Service (RBAC · Argon2id · SecretBox AES-256-GCM · Audit)"]
-            SCHED["Cron Scheduler (robfig/cron + pg_try_advisory_lock + 11 задач)"]
+            SCHED["Cron Scheduler (robfig/cron + pg_try_advisory_lock + 16 задач)"]
             MIRROR["Mirror Engine (RPM/APT · Dry-Run · Worker Pool · Rate Limit · SHA-256 · Prune)"]
             SUPP["Integrations: SSL TrustStore · Outbound HTTP Client (Anti-SSRF) · SMTP · Webhooks · LogHub · Support ZIP"]
         end
@@ -188,7 +129,7 @@ flowchart TB
     subgraph External["Внешняя инфраструктура"]
         PG[("PostgreSQL 16+\nМетаданные, FTS, RBAC, задачи, аудит")]
         FS[("Дисковое хранилище\nFileBlobStore + master.key")]
-        UP["Upstream-репозитории\n(PyPI, npmjs, Docker Hub, APT/RPM зеркала)"]
+        UP["Upstream-репозитории\n(PyPI, npmjs, Docker Hub, Maven Central, NuGet, Go, crates.io, APT/RPM зеркала)"]
     end
 
     UI --> MW
@@ -227,8 +168,8 @@ flowchart TB
 4. **`PhaseBlobStores`** — инициализация `BlobStore Manager` и `FileBlobStore` (проверка/создание `default`, восстановление метрик).
 5. **`PhaseEventBus`** — запуск шины событий (`EventBus`) для внутренних подписчиков, SSE и вебхуков.
 6. **`PhaseSecurity`** — инициализация `Security Service` (RBAC, локальные пользователи, создание `admin` + `admin.password` при первом запуске, SSL TrustStore).
-7. **`PhaseRepositories`** — регистрация формат-плагинов (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`), загрузка репозиториев, `ProxyEngine`, Routing Rules, Search Service, запуск выделенных OCI-портов (`OCIListenerManager`).
-8. **`PhaseScheduler`** — запуск движка `MirrorService` (восстановление прерванных синхронизаций) и Cron-планировщика с регистрацией 11 встроенных задач обслуживания.
+7. **`PhaseRepositories`** — регистрация формат-плагинов (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm`, `nuget`, `go`, `cargo`), загрузка репозиториев, `ProxyEngine`, Routing Rules, Search Service, запуск выделенных OCI-портов (`OCIListenerManager`).
+8. **`PhaseScheduler`** — запуск движка `MirrorService` (восстановление прерванных синхронизаций) и Cron-планировщика с регистрацией 16 встроенных задач обслуживания.
 9. **`PhaseHTTP`** — запуск основного HTTP/HTTPS-сервера (`chi` + `huma/v2` + встроенный SPA), перевод `/readyz` в состояние `ready`.
 
 ### 3.4. Внутреннее устройство ключевых подсистем
@@ -259,7 +200,7 @@ artifact-registry/
 │   ├── INSTALLATION.md            # Подробное руководство по установке, Nginx TLS и бэкапам
 │   ├── standalone_install/        # Конфиги и инструкция для RHEL/РЕД ОС + удалённый PostgreSQL
 │   ├── setup_laboratory_stend.md  # Документация лабораторного стенда и результатов приёмки
-│   ├── PREPROD_TESTING_PLAN.md    # Приёмочный план тестирования всех 6 форматов
+│   ├── PREPROD_TESTING_PLAN.md    # Приёмочный план тестирования всех 11 форматов
 │   ├── SESSION_HANDOFF.md         # Срез состояния разработки
 │   └── install-artifact-registry.sh # Скрипт автоматической установки, обновления и очистки
 ├── manuals/                       # Шаблон автономной HTML-инструкции администратора (к доработке в v2.0)
@@ -273,13 +214,13 @@ artifact-registry/
 │   ├── database/                  # Подключение pgx/v5 и встроенные SQL-миграции goose
 │   ├── email/                     # SMTP-сервис
 │   ├── events/                    # Шина событий и SSE
-│   ├── formats/                   # Плагины форматов: raw, apt (+mirror), rpm (+mirror), pypi, npm, oci
+│   ├── formats/                   # Плагины форматов: raw, apt (+mirror), rpm (+mirror), pypi, npm, oci, maven2, helm, nuget, go, cargo
 │   ├── gpg/                       # Работа с OpenPGP-ключами и подписями (gopenpgp/v3)
 │   ├── httpclient/                # Outbound HTTP-клиент (Anti-SSRF, TrustStore, Proxy)
 │   ├── mime/                      # Определение MIME-типов
 │   ├── mirror/                    # Движок Mirroring (Dry-Run, worker pool, rate limit, SHA-256, SSE)
 │   ├── repository/                # Движок репозиториев, ProxyEngine, BrowseNode, Routing Rules
-│   ├── scheduler/                 # Cron-планировщик (PG advisory locks) и 11 встроенных задач
+│   ├── scheduler/                 # Cron-планировщик (PG advisory locks) и 16 встроенных задач
 │   ├── search/                    # Полнотекстовый поиск PostgreSQL + RBAC
 │   ├── security/                  # Argon2id, SecretBox AES-256-GCM, RBAC, JWT, PAT, Audit
 │   ├── selector/                  # CSEL-парсер и компилятор в параметризованный SQL
@@ -293,79 +234,19 @@ artifact-registry/
 
 ---
 
-## 4. Автоматизированная установка (Linux / systemd)
+## 4. Установка из пакетов (Linux / systemd)
 
-Для быстрого развёртывания, обновления и полной очистки (переустановки с нуля) на Linux-серверах (Debian 12+, Ubuntu 22.04+, RHEL/Rocky 9+) с `systemd` в каталоге `./docs` предусмотрен готовый скрипт [`docs/install-artifact-registry.sh`](docs/install-artifact-registry.sh).
-
-### Поддерживаемые команды скрипта
-
-| Команда | Назначение |
-|---|---|
-| `install` | Полная установка: системный пользователь `artifact-registry`, каталоги, конфиг, (опционально) БД PostgreSQL, миграции, systemd-сервис и проверка `/healthz` + `/readyz`. |
-| `upgrade` | Обновление бинарника с резервной копией предыдущей версии, применением миграций и перезапуском сервиса. |
-| `clean` | Полная очистка установки (остановка и удаление systemd-юнита, бинарника, конфигов, данных, логов и пользователя; с флагом `--drop-db` также удаляются локальная БД и роль PostgreSQL). |
-| `reinstall` | Полная очистка (`clean`) с последующей чистой установкой (`install`). |
-| `status` | Проверка состояния systemd-сервиса, установленной версии и проб `/healthz`, `/readyz`. |
-
-### Типовые сценарии запуска
+Система развёртывается из готовых системных пакетов `.deb` и `.rpm`, собранных для Linux-серверов (**Astra Linux / Debian / Ubuntu** и **RED OS / RHEL / Rocky Linux**), с автоматической настройкой PostgreSQL 16+ и `systemd`-сервиса:
 
 ```bash
-# Показать полную справку по всем флагам скрипта
-./docs/install-artifact-registry.sh --help
+# Astra Linux / Debian / Ubuntu
+sudo apt install ./artifact-registry_1.1.10-1_amd64.deb
 
-# 1. Чистая установка на сервере с локальным PostgreSQL 16+ и автосозданием роли/БД
-#    (скрипт сам найдёт ./bin/artifact-registry или можно добавить --build для сборки из исходников)
-sudo ./docs/install-artifact-registry.sh install \
-  --build \
-  --setup-pg \
-  --base-url https://registry.example.com
-
-# 2. Установка с внешней БД PostgreSQL
-sudo ./docs/install-artifact-registry.sh install \
-  --build \
-  --db-dsn "postgres://registry:STRONG_PASSWORD@pg.internal:5432/artifact_registry?sslmode=require" \
-  --base-url https://registry.example.com
-
-# 3. Проверка статуса установленного сервиса
-./docs/install-artifact-registry.sh status
-
-# 4. Обновление бинарника существующей инсталляции
-sudo ./docs/install-artifact-registry.sh upgrade --build
-
-# 5. Полная очистка системы (включая удаление БД и роли PostgreSQL)
-sudo ./docs/install-artifact-registry.sh clean --drop-db
-
-# 6. Полная переустановка «с нуля» без интерактивных вопросов
-sudo ./docs/install-artifact-registry.sh reinstall --drop-db --setup-pg --yes
+# RED OS / RHEL / Rocky Linux
+sudo dnf install ./artifact-registry-1.1.10-1.x86_64.rpm
 ```
 
-### Основные опции скрипта
-
-- `--build` — выполнить `make build` (сборка SPA + Go-бинарника) перед установкой;
-- `--binary <PATH>` — указать путь к заранее собранному бинарнику;
-- `--setup-pg` — автоматически создать роль и БД в локальном PostgreSQL (если `--db-pass` не задан, пароль генерируется автоматически);
-- `--db-dsn <DSN>` — готовая строка подключения к PostgreSQL (имеет приоритет над `--db-host/--db-port/--db-name/--db-user/--db-pass/--db-sslmode`);
-- `--host <ADDR>` / `--port <PORT>` — адрес и порт HTTP-сервера (по умолчанию `0.0.0.0:8081`);
-- `--base-url <URL>` — внешний URL (например `https://registry.example.com`);
-- `--cookie-secure <auto|true|false>` — режим Secure-cookie (`auto` включает `true` для `https://`);
-- `--fsync <true|false>` — гарантированная синхронизация записи блобов на диск (по умолчанию `true`);
-- `--force-config` — перезаписать `/etc/artifact-registry/config.yaml` (с сохранением резервной копии).
-
-### Размещение файлов после установки
-
-| Путь | Описание |
-|---|---|
-| `/usr/local/bin/artifact-registry` | Установленный статический бинарник |
-| `/etc/artifact-registry/config.yaml` | Конфигурация сервиса (права `0640`, `root:artifact-registry`) |
-| `/var/lib/artifact-registry/` | Каталог данных (`blobs/default`, `master.key`, одноразовый `admin.password`) |
-| `/var/log/artifact-registry/registry.log` | Журнал работы приложения |
-| `/etc/systemd/system/artifact-registry.service` | Юнит-файл `systemd` |
-
-После завершения установки получите одноразовый пароль администратора и смените его при первом входе в Web UI:
-
-```bash
-sudo cat /var/lib/artifact-registry/admin.password
-```
+При установке из пакета файлы размещаются в `/opt/artifact-registry/` (`bin/`, `config.yaml`, `data/`, `logs/`), а юнит-файл — в `/lib/systemd/system/artifact-registry.service` (или `/usr/lib/systemd/system/artifact-registry.service`).
 
 > Подробные инструкции по ручному развёртыванию на сервере, настройке **Nginx Reverse Proxy с TLS 1.3 / Docker OCI / SSE** и резервному копированию приведены в [docs/INSTALLATION.md](docs/INSTALLATION.md).
 
@@ -541,7 +422,7 @@ curl -fsS http://localhost:8081/metrics | head -n 10
    - *Безопасность → Аудит:* убедитесь, что все действия зафиксированы в журнале аудита.
    - *Система → Логи и Support ZIP:* переключите уровень логирования на лету и скачайте диагностический архив `Support ZIP` (пароли и ключи в нём автоматически замаскированы).
 
-> Расширенные сценарии проверки **всех 6 форматов** (`raw`, `apt` + GPG, `rpm` + GPG, `pypi` + `twine`, `npm`, `docker/oci` + Helm OCI + выделенные порты) описаны в [docs/PREPROD_TESTING_PLAN.md](docs/PREPROD_TESTING_PLAN.md).
+> Расширенные сценарии проверки **всех 11 форматов** (`raw`, `apt` + GPG, `rpm` + GPG, `pypi` + `twine`, `npm`, `docker/oci` + Helm OCI + выделенные порты, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`) описаны в [docs/PREPROD_TESTING_PLAN.md](docs/PREPROD_TESTING_PLAN.md).
 
 ---
 
