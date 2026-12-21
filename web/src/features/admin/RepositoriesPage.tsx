@@ -41,7 +41,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     me.authenticated &&
     !me.user?.anonymous &&
     (hasPermission(me.user, 'ar:repository-admin:*:*:add') ||
-      ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci'].some((f) =>
+      ['raw', 'apt', 'rpm', 'pypi', 'npm', 'oci', 'maven2', 'helm', 'nuget'].some((f) =>
         hasPermission(me.user, `ar:repository-admin:${f}:*:add`)
       ));
   const { data: repos = [], isLoading, error } = useQuery({
@@ -63,7 +63,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   const [showForm, setShowForm] = useState(false);
   const [editingRepo, setEditingRepo] = useState<RepositoryRecord | null>(null);
   const [name, setName] = useState('');
-  const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci'>('raw');
+  const [format, setFormat] = useState<'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget'>('raw');
   const [repoType, setRepoType] = useState<'hosted' | 'proxy' | 'mirroring'>('hosted');
   const [blobStore, setBlobStore] = useState('default');
   const defaultBlobStoreName =
@@ -118,6 +118,8 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   const [rpmDepth, setRpmDepth] = useState('0');
   const [rpmSubpaths, setRpmSubpaths] = useState('');
   const [rpmGpgSign, setRpmGpgSign] = useState(true);
+  const [mavenVersionPolicy, setMavenVersionPolicy] = useState<'RELEASE' | 'SNAPSHOT' | 'MIXED'>('MIXED');
+  const [mavenLayoutPolicy, setMavenLayoutPolicy] = useState<'STRICT' | 'PERMISSIVE'>('STRICT');
   const [gpgPrivateKey, setGpgPrivateKey] = useState('');
   const [gpgPassphrase, setGpgPassphrase] = useState('');
 
@@ -195,13 +197,15 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     setOciHTTPPort('');
     setOciForceBasic(false);
     setOciIndexType('REGISTRY');
+    setMavenVersionPolicy('MIXED');
+    setMavenLayoutPolicy('STRICT');
     setFormErr('');
   };
 
   const startEdit = (r: RepositoryRecord) => {
     setEditingRepo(r);
     setName(r.name);
-    setFormat(r.format as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci');
+    setFormat(r.format as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget');
     setRepoType(r.type);
     setBlobStore(r.blob_store_name || 'default');
     setRoutingRuleID(r.routing_rule_id ?? '');
@@ -247,6 +251,8 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     setRpmDepth(String(r.config.rpm?.repodata_depth ?? 0));
     setRpmSubpaths((r.config.rpm?.subpaths || []).join(', '));
     setRpmGpgSign(r.config.rpm?.gpg_sign ?? true);
+    setMavenVersionPolicy(r.config.maven2?.version_policy || 'MIXED');
+    setMavenLayoutPolicy(r.config.maven2?.layout_policy || 'STRICT');
     setGpgPrivateKey('');
     setGpgPassphrase('');
     setOciHTTPPort(r.config.oci?.http_port ? String(r.config.oci.http_port) : '');
@@ -325,6 +331,11 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
           http_port: ociHTTPPort ? Number(ociHTTPPort) : 0,
           force_basic_auth: ociForceBasic,
           index_type: repoType === 'proxy' ? ociIndexType : undefined,
+        };
+      } else if (format === 'maven2') {
+        cfg.maven2 = {
+          version_policy: mavenVersionPolicy,
+          layout_policy: mavenLayoutPolicy,
         };
       }
 
@@ -554,7 +565,7 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                 disabled={Boolean(editingRepo)}
                 value={format}
                 onChange={(e) => {
-                  const nextFmt = e.target.value as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci';
+                  const nextFmt = e.target.value as 'raw' | 'apt' | 'rpm' | 'pypi' | 'npm' | 'oci' | 'maven2' | 'helm' | 'nuget';
                   setFormat(nextFmt);
                   if (repoType === 'mirroring' && nextFmt !== 'rpm' && nextFmt !== 'apt') {
                     setRepoType('hosted');
@@ -568,6 +579,9 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                 <option value="pypi">PyPI (pip / twine)</option>
                 <option value="npm">npm (JavaScript / TS)</option>
                 <option value="oci">Docker / OCI (образы и Helm OCI)</option>
+                <option value="maven2">Maven 2 (Java / JVM)</option>
+                <option value="helm">Helm Charts (Classic index.yaml)</option>
+                <option value="nuget">NuGet v3 (.NET / C#)</option>
               </select>
             </div>
             <div>
@@ -857,6 +871,51 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                   </label>
                 </div>
               </div>
+            </div>
+          )}
+
+          {format === 'maven2' && (
+            <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] space-y-3">
+              <div className="text-xs text-[var(--ar-text-muted)]">
+                Поддерживаются координаты GAV/SNAPSHOT, автоматическая генерация <code>maven-metadata.xml</code>, <code>archetype-catalog.xml</code> и checksum sidecars (<code>.md5</code>/<code>.sha1</code>/<code>.sha256</code>/<code>.sha512</code>).
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium mb-1">Политика версий (Version Policy)</label>
+                  <select
+                    value={mavenVersionPolicy}
+                    onChange={(e) => setMavenVersionPolicy(e.target.value as 'RELEASE' | 'SNAPSHOT' | 'MIXED')}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+                  >
+                    <option value="MIXED">MIXED (RELEASE и SNAPSHOT)</option>
+                    <option value="RELEASE">RELEASE (только релизы)</option>
+                    <option value="SNAPSHOT">SNAPSHOT (только snapshot-сборки)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs font-medium mb-1">Политика структуры (Layout Policy)</label>
+                  <select
+                    value={mavenLayoutPolicy}
+                    onChange={(e) => setMavenLayoutPolicy(e.target.value as 'STRICT' | 'PERMISSIVE')}
+                    className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface)] text-sm"
+                  >
+                    <option value="STRICT">STRICT (строгая проверка GAV-путей)</option>
+                    <option value="PERMISSIVE">PERMISSIVE (допускать нестандартные пути)</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {format === 'helm' && (
+            <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Классический репозиторий Helm (<code>index.yaml</code> + архивы <code>.tgz</code>). Поддерживаются <code>PUT</code>, ChartMuseum-совместимый <code>POST /api/charts</code> и <code>DELETE /api/charts/&lt;name&gt;/&lt;version&gt;</code>. Для Helm OCI используйте формат <strong>oci</strong>.
+            </div>
+          )}
+
+          {format === 'nuget' && (
+            <div className="p-4 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              NuGet Server API v3 (<code>/v3/index.json</code>, FlatContainer, Registration, Search, Push/Delete). Для публикации через <code>dotnet nuget push</code> передавайте персональный токен (PAT) в заголовке <code>X-NuGet-ApiKey</code>.
             </div>
           )}
 

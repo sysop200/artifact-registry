@@ -9,15 +9,37 @@
 ## [Не выпущено] — бэклог `v2.0.0` (Фаза 5) и контейнеризация ZimaOS
 
 ### Запланировано в `v2.0.0` (Фаза 5)
-- **OpenLDAP / LDAPv3 Realm** (`ldap://`, `StartTLS`, `ldaps://`, маппинг групп → роли RBAC).
+- **OpenLDAP / LDAPv3 Realm** (`ldap://`, `StartTLS`, `ldaps://`, маппинг групп → роли RBAC) + ролевая фильтрация событий SSE (`/api/v1/events/stream`) на общей шине `EventBus`.
 - **S3BlobStore** (AWS S3, MinIO, Ceph RGW, Yandex Object Storage, Multipart Upload, SSE-S3/KMS).
 - **Кластерный HA** (`PostgreSQL LISTEN/NOTIFY` для синхронизации кэшей между несколькими нодами).
-- **Новые форматы репозиториев:** `maven2`, `helm` (classic `index.yaml`), `nuget` v3.
 - **Air-Gap Transfer:** перенос ПО и обновлений зеркалируемых репозиториев в изолированные закрытые контура (`.arbundle.tar`, режимы `FULL` / `DELTA`, контроль GPG и `SHA-256`, `make release-offline`).
 - **Полноценная документация пользователя и администратора:** написание сайта документации (`manuals/`) заново с нуля после Фазы 5 — полное снятие скриншотов всех страниц и всех открывающихся окон/модалок с `https://repo.cisec.local`, детальное описание каждого окна и поля, пошаговые инструкции по каждому типу и формату репозитория, вынесение `BlobStore` на отдельные диски, штатная очистка `BlobStore` после удаления репозитория (`blobstore.cleanup-unused` → `blobstore.compact` → `blobstore.recalculate`) + добавление ссылки на сайт документации в футер Web UI (`AppFooter.tsx`).
 
 ### Бэклог (после реализации основного функционала)
 - **Docker-образ для ZimaOS:** создание production `Dockerfile`, `deploy/zimaos/docker-compose.yml` (совместимого с каталогами ZimaOS `/DATA/AppData/artifact-registry/`), конфигурирование через переменные окружения `AR_*` и публикация образа в CI для развёртывания на локальном сервере ZimaOS.
+
+---
+
+## [1.1.9] — 2026-12-21
+
+### Добавлено (Этап 5.4 — форматы `maven2`, `helm` classic и `nuget` v3)
+- **Формат `maven2` (`internal/formats/maven2/`):**
+  - Поддержка `hosted` и `proxy`, парсинг координат GAV и timestamped `SNAPSHOT`, политики версий (`RELEASE` / `SNAPSHOT` / `MIXED`) и структуры (`STRICT` / `PERMISSIVE`), разбор `pom.xml` с наследованием `<parent>`.
+  - Автоматическая генерация `maven-metadata.xml` (уровня артефакта и `SNAPSHOT`-версии), `archetype-catalog.xml` и контрольных сумм `.md5`/`.sha1`/`.sha256`/`.sha512`.
+  - Новые фоновые задачи планировщика: **`maven.rebuild-metadata`** и **`maven.remove-snapshots`** (`retention_days`, `min_retained`, `remove_if_released`).
+- **Формат `helm` classic (`internal/formats/helm/`):**
+  - Поддержка `hosted` и `proxy`, извлечение и валидация корневого `Chart.yaml` из `.tgz` (с защитой от path traversal и лимитами чтения), расчёт `SHA-256` `digest` и генерация классического `index.yaml`.
+  - `PUT` загрузка, ChartMuseum-совместимый `POST /api/charts` (multipart/raw), `GET /api/charts`, `DELETE /api/charts/{name}/{version}` и перезапись upstream URL при проксировании `index.yaml`.
+  - Новая фоновая задача планировщика: **`helm.rebuild-index`**.
+- **Формат `nuget` v3 (`internal/formats/nuget/`):**
+  - Поддержка `hosted` и `proxy`, Service Index (`/v3/index.json`), `PackageBaseAddress/3.0.0` (`v3/flatcontainer`), `RegistrationsBaseUrl` (`v3/registration`), `SearchQueryService` (`v3/search`), `PackagePublish/2.0.0` (`PUT/DELETE /api/v2/package`).
+  - Потоковый парсер `.nuspec` внутри `.nupkg` (ZIP) с лимитами записей и размера XML.
+  - Аутентификация по заголовку **`X-NuGet-ApiKey`** в `internal/api/middleware.go` (маппинг на PAT / User Token с rate limiting и аудитом).
+- **Ядро и Web UI:**
+  - Расширен `internal/mime` (`.jar`, `.war`, `.ear`, `.pom`, `.nupkg`, `.snupkg`, `.nuspec`, `.sha512`), в `handleComponentUpload` добавлена передача multipart-полей `Fields` для Maven GAV.
+  - Обновлены `Layout`, `WelcomePage`, `RepositoriesPage` (включая `version_policy`/`layout_policy`), `UploadPage` (формы GAV/Helm/NuGet), `SearchPage` и `PoliciesPages` (`Content Selectors`).
+  - Ролевая фильтрация событий SSE на общей шине `EventBus` перенесена в этап **OpenLDAP / LDAPv3 Realm**.
+  - Синхронизирована версия **`1.1.9`** в коде, `web/package.json` и примерах конфигураций.
 
 ---
 

@@ -29,6 +29,9 @@ export function WelcomePage({ me }: { me: MeResponse }) {
     { key: 'pypi', label: 'PyPI (pip / twine)', phase: 'Активен', ready: true },
     { key: 'npm', label: 'npm (JavaScript / TS)', phase: 'Активен', ready: true },
     { key: 'oci', label: 'Docker / OCI (образы и Helm OCI)', phase: 'Активен', ready: true },
+    { key: 'maven2', label: 'Maven 2 (Java / JVM)', phase: 'Активен', ready: true },
+    { key: 'helm', label: 'Helm Charts (Classic index.yaml)', phase: 'Активен', ready: true },
+    { key: 'nuget', label: 'NuGet v3 (.NET / C#)', phase: 'Активен', ready: true },
   ];
 
   return (

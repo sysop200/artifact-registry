@@ -776,10 +776,20 @@ func (s *Server) handleComponentUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	fields := make(map[string]string)
+	if r.MultipartForm != nil {
+		for k, vals := range r.MultipartForm.Value {
+			if len(vals) > 0 {
+				fields[k] = vals[0]
+			}
+		}
+	}
+
 	asset, err := plug.HandleUpload(r.Context(), repo, repository.UploadInput{
 		Filename:   fh.Filename,
 		Directory:  r.FormValue("directory"),
 		Path:       r.FormValue("path"),
+		Fields:     fields,
 		Body:       f,
 		UploadedBy: p.Username,
 		ClientIP:   clientIP(r),

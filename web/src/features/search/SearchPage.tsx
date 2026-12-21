@@ -114,6 +114,9 @@ export function SearchPage() {
               <option value="pypi">pypi</option>
               <option value="npm">npm</option>
               <option value="oci">oci (docker)</option>
+              <option value="maven2">maven2</option>
+              <option value="helm">helm (classic)</option>
+              <option value="nuget">nuget v3</option>
             </select>
           </div>
           <div>

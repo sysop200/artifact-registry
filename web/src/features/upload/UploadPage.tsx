@@ -21,6 +21,11 @@ export function UploadPage({ me }: { me: MeResponse }) {
   const [selectedRepo, setSelectedRepo] = useState('');
   const [directory, setDirectory] = useState('');
   const [customPath, setCustomPath] = useState('');
+  const [mvnGroup, setMvnGroup] = useState('');
+  const [mvnArtifact, setMvnArtifact] = useState('');
+  const [mvnVersion, setMvnVersion] = useState('');
+  const [mvnClassifier, setMvnClassifier] = useState('');
+  const [mvnExt, setMvnExt] = useState('');
   const [file, setFile] = useState<File | null>(null);
   const [errMsg, setErrMsg] = useState('');
   const [uploaded, setUploaded] = useState<AssetRecord | null>(null);
@@ -41,6 +46,16 @@ export function UploadPage({ me }: { me: MeResponse }) {
       return api.uploadComponent(selectedRepo, file, {
         directory: directory.trim() || undefined,
         path: customPath.trim() || undefined,
+        fields:
+          currentRepo?.format === 'maven2'
+            ? {
+                group_id: mvnGroup.trim(),
+                artifact_id: mvnArtifact.trim(),
+                version: mvnVersion.trim(),
+                classifier: mvnClassifier.trim(),
+                extension: mvnExt.trim(),
+              }
+            : undefined,
       });
     },
     onSuccess: (asset) => {
@@ -59,7 +74,7 @@ export function UploadPage({ me }: { me: MeResponse }) {
           <span>Загрузка артефактов (Upload)</span>
         </h1>
         <p className="text-sm text-[var(--ar-text-muted)] mt-1">
-          Загрузите файлы в локальные (`hosted`) репозитории `raw`, `apt` (`.deb`), `rpm` (`.rpm`), `pypi` (`.whl`/`.tar.gz`) или `npm` (`.tgz`). Для `docker / oci` используйте `docker push` / `helm push oci://`.
+          Загрузите файлы в локальные (`hosted`) репозитории `raw`, `apt` (`.deb`), `rpm` (`.rpm`), `pypi` (`.whl`/`.tar.gz`), `npm` (`.tgz`), `maven2` (`.jar`/`.pom`), `helm` (`.tgz`) или `nuget` (`.nupkg`). Для `docker / oci` используйте `docker push` / `helm push oci://`.
         </p>
       </div>
 
@@ -168,6 +183,60 @@ export function UploadPage({ me }: { me: MeResponse }) {
             </div>
           )}
 
+          {currentRepo?.format === 'maven2' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] space-y-3">
+              <div className="text-xs text-[var(--ar-text-muted)]">
+                Для Maven 2 укажите координаты GAV (для <code>.pom</code>-файлов они определяются автоматически). <code>maven-metadata.xml</code> и checksum-файлы (<code>.md5</code>/<code>.sha1</code>/<code>.sha256</code>/<code>.sha512</code>) обновятся автоматически.
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                <input
+                  value={mvnGroup}
+                  onChange={(e) => setMvnGroup(e.target.value)}
+                  placeholder="Group ID (com.example)"
+                  className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                />
+                <input
+                  value={mvnArtifact}
+                  onChange={(e) => setMvnArtifact(e.target.value)}
+                  placeholder="Artifact ID (my-lib)"
+                  className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                />
+                <input
+                  value={mvnVersion}
+                  onChange={(e) => setMvnVersion(e.target.value)}
+                  placeholder="Version (1.0.0)"
+                  className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                />
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <input
+                  value={mvnClassifier}
+                  onChange={(e) => setMvnClassifier(e.target.value)}
+                  placeholder="Classifier (опционально, напр. sources)"
+                  className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                />
+                <input
+                  value={mvnExt}
+                  onChange={(e) => setMvnExt(e.target.value)}
+                  placeholder="Extension (опционально, по умолч. из файла)"
+                  className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm"
+                />
+              </div>
+            </div>
+          )}
+
+          {currentRepo?.format === 'helm' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Для Helm (classic) загрузите архив чарта <code>.tgz</code> — корневой <code>Chart.yaml</code> и SHA-256 <code>digest</code> автоматически обновят <code>index.yaml</code>.
+            </div>
+          )}
+
+          {currentRepo?.format === 'nuget' && (
+            <div className="p-3 rounded-lg bg-[var(--ar-surface-alt)] border border-[var(--ar-border)] text-xs text-[var(--ar-text-muted)]">
+              Для NuGet v3 загрузите пакет <code>.nupkg</code> — <code>.nuspec</code>, FlatContainer, Registration и индекс поиска обновятся автоматически.
+            </div>
+          )}
+
           <div>
             <label className="block text-xs font-medium mb-1">
               Файл{' '}
@@ -179,7 +248,13 @@ export function UploadPage({ me }: { me: MeResponse }) {
                     ? '(.whl, .tar.gz, .zip)'
                     : currentRepo?.format === 'npm'
                       ? '(.tgz)'
-                      : ''}{' '}
+                      : currentRepo?.format === 'maven2'
+                        ? '(.jar, .war, .pom, ...)'
+                        : currentRepo?.format === 'helm'
+                          ? '(.tgz)'
+                          : currentRepo?.format === 'nuget'
+                            ? '(.nupkg)'
+                            : ''}{' '}
               *
             </label>
             <input
@@ -192,9 +267,13 @@ export function UploadPage({ me }: { me: MeResponse }) {
                     ? '.rpm'
                     : currentRepo?.format === 'pypi'
                       ? '.whl,.tar.gz,.tgz,.zip'
-                      : currentRepo?.format === 'npm'
+                      : currentRepo?.format === 'npm' || currentRepo?.format === 'helm'
                         ? '.tgz'
-                        : undefined
+                        : currentRepo?.format === 'nuget'
+                          ? '.nupkg,.snupkg'
+                          : currentRepo?.format === 'maven2'
+                            ? '.jar,.war,.ear,.pom,.zip,.tar.gz'
+                            : undefined
               }
               onChange={(e) => setFile(e.target.files?.[0] ?? null)}
               className="w-full px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm file:mr-3 file:px-3 file:py-1 file:rounded file:border-0 file:bg-[var(--ar-primary-soft)] file:text-[var(--ar-primary)] file:font-semibold"

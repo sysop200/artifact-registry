@@ -99,6 +99,12 @@ type OCIConfig struct {
 	IndexType      string `json:"index_type,omitempty"` // "" | "REGISTRY" | "HUB"
 }
 
+// Maven2Config задаёт настройки формата Maven 2 (GAV / SNAPSHOT).
+type Maven2Config struct {
+	VersionPolicy string `json:"version_policy,omitempty"` // RELEASE | SNAPSHOT | MIXED
+	LayoutPolicy  string `json:"layout_policy,omitempty"`  // STRICT | PERMISSIVE
+}
+
 // MirroringConfig задаёт настройки полного зеркалирования удалённого репозитория (RPM / APT).
 type MirroringConfig struct {
 	RemoteURL         string   `json:"remote_url"`
@@ -132,6 +138,7 @@ type RepositoryConfig struct {
 	APT                         *APTConfig       `json:"apt,omitempty"`
 	RPM                         *RPMConfig       `json:"rpm,omitempty"`
 	OCI                         *OCIConfig       `json:"oci,omitempty"`
+	Maven2                      *Maven2Config    `json:"maven2,omitempty"`
 }
 
 // ProxyStatus отражает текущее runtime-состояние Auto-Block для proxy-репозитория.

@@ -342,6 +342,9 @@ export function CleanupPoliciesPage() {
             <option value="pypi">pypi</option>
             <option value="npm">npm</option>
             <option value="oci">oci</option>
+            <option value="maven2">maven2</option>
+            <option value="helm">helm</option>
+            <option value="nuget">nuget</option>
           </select>
           <select value={selectedRepo} onChange={(e) => setSelectedRepo(e.target.value)} className="px-3 py-2 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-bg)] text-sm">
             <option value="">Репозиторий (привязка / Preview)</option>

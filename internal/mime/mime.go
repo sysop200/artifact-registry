@@ -19,10 +19,17 @@ var extMap = map[string]string{
 	".xz":    "application/x-xz",
 	".zst":   "application/zstd",
 	".tar":   "application/x-tar",
-	".zip":   "application/zip",
-	".whl":   "application/zip",
-	".egg":   "application/zip",
-	".xml":   "application/xml",
+	".zip":    "application/zip",
+	".whl":    "application/zip",
+	".egg":    "application/zip",
+	".jar":    "application/java-archive",
+	".war":    "application/java-archive",
+	".ear":    "application/java-archive",
+	".nupkg":  "application/zip",
+	".snupkg": "application/zip",
+	".pom":    "application/xml",
+	".nuspec": "application/xml",
+	".xml":    "application/xml",
 	".json":  "application/json",
 	".yaml":  "application/yaml",
 	".yml":   "application/yaml",
@@ -40,6 +47,7 @@ var extMap = map[string]string{
 	".jpg":   "image/jpeg",
 	".jpeg":  "image/jpeg",
 	".pdf":   "application/pdf",
+	".sha512": "text/plain; charset=utf-8",
 	".sha256": "text/plain; charset=utf-8",
 	".sha1":   "text/plain; charset=utf-8",
 	".md5":    "text/plain; charset=utf-8",
@@ -91,7 +99,7 @@ func Validate(format, filename string, head []byte, strict bool) (string, error)
 		if len(head) < 2 || head[0] != 0x1f || head[1] != 0x8b {
 			return "", fmt.Errorf("strict MIME check failed: %q is not a valid gzip stream", filename)
 		}
-	case ext == ".zip" || ext == ".whl":
+	case ext == ".zip" || ext == ".whl" || ext == ".jar" || ext == ".war" || ext == ".ear" || ext == ".nupkg" || ext == ".snupkg":
 		if len(head) < 2 || head[0] != 'P' || head[1] != 'K' {
 			return "", fmt.Errorf("strict MIME check failed: %q is not a valid zip archive", filename)
 		}

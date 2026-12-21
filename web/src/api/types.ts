@@ -157,6 +157,11 @@ export interface OCIConfig {
   index_type?: string;
 }
 
+export interface Maven2Config {
+  version_policy?: 'RELEASE' | 'SNAPSHOT' | 'MIXED';
+  layout_policy?: 'STRICT' | 'PERMISSIVE';
+}
+
 export interface MirroringConfig {
   remote_url: string;
   auth_type?: string;
@@ -232,6 +237,7 @@ export interface RepositoryConfig {
   apt?: APTConfig;
   rpm?: RPMConfig;
   oci?: OCIConfig;
+  maven2?: Maven2Config;
 }
 
 export interface ProxyStatus {

@@ -443,6 +443,25 @@ func authMiddleware(sec *security.Service, cfg config.SecurityConfig) func(http.
 				}
 			}
 
+			// 1.5. NuGet API Key (X-NuGet-ApiKey -> PAT/User Token)
+			if principal == nil {
+				if apiKey := strings.TrimSpace(r.Header.Get("X-NuGet-ApiKey")); apiKey != "" {
+					reqIP := clientIP(r)
+					if rlErr := sec.CheckFailureLockout(reqIP, "pat:nuget"); rlErr != nil {
+						security.WriteRateLimitedHTTP(w, rlErr.Error())
+						return
+					}
+					if p, err := sec.AuthenticatePAT(ctx, apiKey); err == nil {
+						sec.RecordAuthResult(reqIP, "pat:nuget", true)
+						principal = p
+						authType = "nuget_apikey"
+					} else {
+						sec.RecordAuthResult(reqIP, "pat:nuget", false)
+						sec.RecordAudit(ctx, "", reqIP, "security", "auth.pat.failed", "nuget_apikey", "failure", map[string]any{"reason": err.Error()})
+					}
+				}
+			}
+
 			// 2. JWT Session Cookie
 			if principal == nil {
 				if cookie, err := r.Cookie(cfg.CookieName); err == nil && cookie.Value != "" {

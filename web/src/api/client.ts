@@ -341,12 +341,17 @@ export const api = {
   uploadComponent: (
     repository: string,
     file: File,
-    opts?: { directory?: string; path?: string }
+    opts?: { directory?: string; path?: string; fields?: Record<string, string> }
   ) => {
     const fd = new FormData();
     fd.append('file', file);
     if (opts?.directory) fd.append('directory', opts.directory);
     if (opts?.path) fd.append('path', opts.path);
+    if (opts?.fields) {
+      for (const [k, v] of Object.entries(opts.fields)) {
+        if (v) fd.append(k, v);
+      }
+    }
     return request<AssetRecord>(`/api/v1/components?repository=${encodeURIComponent(repository)}`, {
       method: 'POST',
       body: fd,

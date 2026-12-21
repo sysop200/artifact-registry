@@ -13,6 +13,7 @@ import (
 	"artifact-registry/internal/blobstore"
 	"artifact-registry/internal/cleanup"
 	"artifact-registry/internal/database"
+	"artifact-registry/internal/formats/maven2"
 	"artifact-registry/internal/repository"
 	"artifact-registry/internal/search"
 )
@@ -187,7 +188,7 @@ func RegisterBuiltinTasksV1(
 		return fmt.Sprintf("переиндексировано репозиториев: %d", len(repos)), nil
 	})
 
-	// 7. apt.rebuild-metadata & 8. rpm.rebuild-metadata
+	// 7. apt.rebuild-metadata, 8. rpm.rebuild-metadata, maven.rebuild-metadata, helm.rebuild-index
 	registerRebuildMetadataTask(
 		s, repoRT,
 		"apt.rebuild-metadata", "apt",
@@ -202,6 +203,51 @@ func RegisterBuiltinTasksV1(
 		"Перегенерирует primary/filelists/other.xml.gz, repomd.xml и repomd.xml.asc для hosted RPM-репозиториев.",
 		"RPM repodata", "RPM-репозиториев",
 	)
+	registerRebuildMetadataTask(
+		s, repoRT,
+		"maven.rebuild-metadata", "maven2",
+		"Пересборка метаданных Maven 2 (maven-metadata.xml)",
+		"Перегенерирует maven-metadata.xml, checksum-файлы (.md5/.sha1/.sha256/.sha512) и archetype-catalog.xml для hosted Maven 2 репозиториев.",
+		"Maven метаданные", "Maven 2 репозиториев",
+	)
+	registerRebuildMetadataTask(
+		s, repoRT,
+		"helm.rebuild-index", "helm",
+		"Пересборка индекса Helm (index.yaml)",
+		"Перегенерирует классический index.yaml для hosted Helm-репозиториев.",
+		"Helm index.yaml", "Helm-репозиториев",
+	)
+
+	// maven.remove-snapshots
+	s.RegisterTaskType(TaskTypeInfo{
+		Type:        "maven.remove-snapshots",
+		DisplayName: "Очистка старых SNAPSHOT в Maven 2",
+		Description: "Удаляет устаревшие timestamped SNAPSHOT-артефакты (retention_days, min_retained, remove_if_released) и пересобирает maven-metadata.xml.",
+	}, func(ctx context.Context, props map[string]any, logf func(string, ...any)) (string, error) {
+		repoName, _ := props["repository"].(string)
+		retentionDays := intProp(props, "retention_days", 30)
+		minRetained := intProp(props, "min_retained", 1)
+		removeIfReleased, _ := props["remove_if_released"].(bool)
+		repos := selectRepos(repoRT, repoName, "maven2")
+		total := 0
+		for _, r := range repos {
+			if r.Type != repository.TypeHosted {
+				continue
+			}
+			cp := r
+			del, err := maven2.RemoveSnapshots(ctx, repoRT, &cp, maven2.RemoveSnapshotsOptions{
+				RetentionDays:    retentionDays,
+				MinRetained:      minRetained,
+				RemoveIfReleased: removeIfReleased,
+			})
+			if err != nil {
+				return "", err
+			}
+			total += del
+			logf("maven2 %q: удалено устаревших SNAPSHOT-ассетов: %d", r.Name, del)
+		}
+		return fmt.Sprintf("удалено SNAPSHOT-ассетов: %d", total), nil
+	})
 
 	// 9. oci.gc-unreferenced-blobs
 	s.RegisterTaskType(TaskTypeInfo{
