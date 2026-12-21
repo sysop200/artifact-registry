@@ -1,6 +1,6 @@
-# План тестирования Artifact Registry v1.1.0 в препрод-среде на реальных репозиториях
+# План тестирования Artifact Registry v1.1.10-1 в препрод-среде на реальных репозиториях
 
-Настоящий документ содержит пошаговый план приёмочного тестирования собранного бинарника **Artifact Registry v1.1.0** в препрод-среде (pre-production) с использованием реальных пакетных менеджеров (`curl`, `apt-get`, `dnf`/`yum`, `pip`, `twine`, `npm`, `docker`/`podman`, `helm`) и реальных внешних upstream-репозиториев.
+Настоящий документ содержит пошаговый план приёмочного тестирования собранного бинарника **Artifact Registry v1.1.10-1** в препрод-среде (pre-production) с использованием реальных пакетных менеджеров (`curl`, `apt-get`, `dnf`/`yum`, `pip`, `twine`, `npm`, `docker`/`podman`, `helm`, `mvn`, `dotnet`, `go`, `cargo`) и реальных внешних upstream-репозиториев.
 
 ---
 
@@ -25,6 +25,7 @@ export AR_DEV_PASS="CiDeployerPass123!"
 - `python3`, `pip`, `build`, `twine`
 - `node`, `npm`
 - `docker` (или `podman`), `helm` v3.10+
+- `mvn` (Maven 3+), `dotnet` SDK (опционально для NuGet v3), `go` 1.24+, `cargo` 1.68+ (Sparse Registry)
 
 ---
 
@@ -33,7 +34,7 @@ export AR_DEV_PASS="CiDeployerPass123!"
 | ID | Тест-кейс | Команда / Действие | Ожидаемый результат |
 |---|---|---|---|
 | **S-01** | Liveness / Readiness / Metrics | `curl -fsS $AR_URL/healthz && curl -fsS $AR_URL/readyz && curl -fsS $AR_URL/metrics \| head -n 5` | `200 OK`, `{"status":"ok"}`, `{"status":"ready"}`, метрики Prometheus |
-| **S-02** | OpenAPI 3.1 спецификация и Web UI | Открыть `$AR_URL/` и `$AR_URL/api/docs` в браузере | Открывается SPA (сине-бежевая тема, RU), `/api/docs` отображает схему `1.1.0` |
+| **S-02** | OpenAPI 3.1 спецификация и Web UI | Открыть `$AR_URL/` и `$AR_URL/api/docs` в браузере | Открывается SPA (сине-бежевая тема, RU), `/api/docs` отображает схему `1.1.10-1` |
 | **S-03** | Принудительная смена пароля `admin` | Войти с паролем из `admin.password`, сменить пароль | После смены `admin.password` удалён с диска, вход работает только с новым паролем |
 | **S-04** | RBAC: роли, описания привилегий, User Token | В Web UI → *Безопасность*: проверить таблицы «Привилегия / Назначение» и «Роль / Назначение» со скроллингом; создать роль `ci-role`, пользователя `ci-deployer`, выпустить **User Token** (`nameCode:passCode`) | Токен работает для Basic/Bearer аутентификации в CLI, пользователь без прав получает `403 Forbidden` |
 | **S-05** | Строгий анонимный доступ (RBAC) | 1) По умолчанию: `curl -i $AR_URL/api/v1/repositories` без заголовков → `401`. 2) Включить анонимный доступ, выдать роли `anonymous` только `read/browse` на 1 выбранный репозиторий | Гость видит **только** явно разрешённый репозиторий (без `wildcard`), не имеет доступа к админ-разделам, SSE и GPG-ключам чужих репо (`403`) |
@@ -42,7 +43,7 @@ export AR_DEV_PASS="CiDeployerPass123!"
 
 ---
 
-## 3. Этап 2 — Тестирование всех 6 форматов на реальных репозиториях
+## 3. Этап 2 — Тестирование всех 11 форматов на реальных репозиториях
 
 ### 3.1. Формат `raw` (Hosted + Proxy)
 
@@ -349,6 +350,14 @@ export AR_DEV_PASS="CiDeployerPass123!"
    - Проверьте прерывание долгой синхронизации кнопкой **Остановить** (`POST .../mirror/stop` → статус `cancelled`).
    - В *Задачи (Cron)* убедитесь, что доступна и выполняется задача `repository.mirror-sync`.
 
+### 3.8. Дополнительные форматы v2 (`maven2`, `helm` classic, `nuget` v3, `go`, `cargo`) — новое в `v1.1.9`–`v1.1.10-1`
+
+- **`maven2` (`hosted` / `proxy` → `https://repo1.maven.org/maven2`):** проверить `PUT` `.jar`/`.pom`/timestamped `SNAPSHOT`, генерацию `maven-metadata.xml`, `archetype-catalog.xml` и checksum sidecars (`.md5`/`.sha1`/`.sha256`/`.sha512`), `STRICT` layout (`400` на некорректный путь), задачи `maven.rebuild-metadata` и `maven.remove-snapshots`.
+- **`helm` classic (`hosted` / `proxy` → `https://prometheus-community.github.io/helm-charts`):** проверить `helm package` + `POST /api/charts`, `index.yaml` с `SHA-256` `digest`, `helm repo add` / `helm repo update` / `helm search repo` / `helm pull`, задачу `helm.rebuild-index`.
+- **`nuget` v3 (`hosted` / `proxy` → `https://api.nuget.org/v3/index.json`):** проверить `PUT /api/v2/package` с заголовком `X-NuGet-ApiKey: ar_pat_...`, `/v3/index.json`, `v3/flatcontainer`, `v3/registration`, `v3/search` и `DELETE`. *(Windows не требуется.)*
+- **`go` (`hosted` / `proxy` → `https://proxy.golang.org`):** проверить `go get` / `go run` с `GOPROXY`, `GONOSUMDB`, `~/.netrc` и case-encoding (`!a` ↔ `A`), `@v/list`, `@latest`, задачу `go.rebuild-index`.
+- **`cargo` (`hosted` / `proxy` → `https://index.crates.io`):** проверить `config.json` (`auth-required` и перезапись `dl`), `cargo publish` (с `Authorization: ar_pat_...`), `cargo run` (зависимости из `hosted` и `proxy`), `yank`/`unyank`, задачу `cargo.rebuild-index`.
+
 ---
 
 ## 4. Этап 3 — Поиск, политики, планировщик и эксплуатационные функции
@@ -359,7 +368,7 @@ export AR_DEV_PASS="CiDeployerPass123!"
 | **O-02** | **Routing Rules** | Создать правило `BLOCK` с regex `^/forbidden/.*` и привязать к `raw-hosted`. Выполнить `GET/PUT` в `/repository/raw-hosted/forbidden/test.txt` | HTTP `403 Forbidden`, остальные пути доступны |
 | **O-03** | **Content Selectors (CSEL)** | Создать селектор `format == "raw" and path =^ "/releases/"`, нажать **Предпросмотр (Preview)** | Возвращаются только ассеты из `/releases/` в `raw`-репозиториях |
 | **O-04** | **Cleanup Policies + CSV Dry-Run** | Создать политику для `raw-hosted` (например, `asset_regex: .*sample\.txt`, `retain_last_n: 0`), выполнить **Preview**, скачать **CSV Dry-Run**, затем привязать к репозиторию и запустить задачу `repository.cleanup` | Preview и CSV показывают точный список кандидатов; после `repository.cleanup` ассеты удалены |
-| **O-05** | **Cron Scheduler (11 задач)** | Поочерёдно вручную запустить ключевые задачи: `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `repository.mirror-sync`, `oci.gc-unreferenced-blobs`, `blobstore.recalculate`, `blobstore.compact` | Все задачи завершаются со статусом `SUCCESS`, в истории отображаются логи, в реальном времени приходят SSE-уведомления |
+| **O-05** | **Cron Scheduler (16 задач)** | Поочерёдно вручную запустить ключевые задачи: `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `maven.rebuild-metadata`, `maven.remove-snapshots`, `helm.rebuild-index`, `go.rebuild-index`, `cargo.rebuild-index`, `repository.mirror-sync`, `oci.gc-unreferenced-blobs`, `blobstore.recalculate`, `blobstore.compact` | Все задачи завершаются со статусом `SUCCESS`, в истории отображаются логи, в реальном времени приходят SSE-уведомления |
 | **O-06** | **SSL TrustStore** | Импортировать корпоративный CA (PEM или через *Импорт с хоста `host:443`*), затем протестировать проксирование на HTTPS-репозиторий с этим CA | Hot-reload без рестарта сервера, SSL-верификация проходит успешно |
 | **O-07** | **Outbound HTTP Proxy** | Настроить корпоративный HTTP-прокси и `NonProxyHosts` в Web UI → *HTTP-прокси* | Запросы к внешним upstream идут через прокси, локальные хосты — напрямую |
 | **O-08** | **Email (SMTP)** | Задать параметры SMTP в Web UI → *Email (SMTP)* и нажать «Отправить тестовое письмо» | Письмо доставлено, пароль в БД зашифрован (AES-256-GCM) |
@@ -392,7 +401,7 @@ export AR_DEV_PASS="CiDeployerPass123!"
 
 Выход в production разрешён (**GO**), если выполнены все условия:
 - [ ] Пройдены 100% Smoke и Security тестов (**S-01 – S-07**), включая строгий гранулярный анонимный доступ и редактирование репозиториев.
-- [ ] Подтверждена работа всех 6 форматов (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`) в режимах `hosted` и `proxy` с реальными клиентами и реальными upstream-репозиториями.
+- [ ] Подтверждена работа всех 11 форматов (`raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`) в режимах `hosted` и `proxy` с реальными клиентами и реальными upstream-репозиториями.
 - [ ] Подтверждена работа Mirroring (`rpm` и `apt`) в режимах `re_sign` и `upstream_verbatim`, `Dry-Run`, переключателя `prune`, строгого `PUT 403` и Cron-задачи `repository.mirror-sync`.
 - [ ] Подписи GPG для `apt` и `rpm` проходят проверку стандартными утилитами `apt-get` и `dnf`.
 - [ ] Docker/Podman `push/pull` и Helm OCI работают без буферизационных ошибок и таймаутов через Reverse Proxy.

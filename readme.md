@@ -4,7 +4,7 @@
 
 Поставляется в виде **единого статического бинарного файла** (`CGO_ENABLED=0`, ~21 МБ) без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.8-6` (Фазы 0–4.5 дорожной карты + патчи и аудит `v1.1.1`–`v1.1.8-6`)  
+> **Текущая версия:** `v1.1.10-1` (11 форматов: `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`; Фазы 0–4.5 + Этап 5.4 + аудит `1.1.8-1`–`1.1.8-6`)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
 > **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (общая)](docs/INSTALLATION.md) · [Установка (RHEL + удалённая БД)](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md) · [Лабораторный стенд](docs/setup_laboratory_stend.md)
 
@@ -34,7 +34,7 @@
   - `hosted` — собственные приватные/корпоративные репозитории для публикации артефактов;
   - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с защитой от «громового стада» (`singleflight`), ETag/304 ревалидацией, отрицательным кэшем (`otter`), автоблокировкой недоступного upstream, отдачей stale-кэша и **staggered Happy Eyeballs** (`250 мс`) при недоступности части CDN IP;
   - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron): поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора), переключатель очистки устаревших пакетов (**`prune`**), предварительная оценка объёма (**Dry-Run**), пул воркеров (`1..16`), ограничение скорости (МБ/с), проверка `SHA-256` и квот диска, live-прогресс по SSE.
-- **Поддерживаемые форматы артефактов (`v1.1.8-6`):**
+- **Поддерживаемые форматы артефактов (`v1.1.10-1`, 11 форматов):**
 
 | Формат | Возможности (`hosted`, `proxy`, `mirroring`) |
 |---|---|
@@ -43,7 +43,12 @@
 | **`rpm`** | `hosted` / `proxy` / **`mirroring`**: пакеты `.rpm`, генерация `repodata` (`repomd.xml`, `primary.xml.gz`, `filelists.xml.gz`, `other.xml.gz`), подпись **GPG** (`repomd.xml.asc`), проксирование (включая `subpaths` и автообнаружение `*/repodata/repomd.xml`) и полное локальное зеркалирование RHEL/Rocky/AlmaLinux/RED OS. |
 | **`pypi`** | `hosted` / `proxy`: совместимость с **PEP 503** (Simple HTML), **PEP 691** (Simple JSON) и **PEP 658** (`.whl.metadata`), публикация через `twine upload`, разбор метаданных `.whl` и `.tar.gz`, проксирование PyPI с перезаписью ссылок на локальный реестр. |
 | **`npm`** | `hosted` / `proxy`: обычные и `@scope/package` пакеты, packument JSON, `dist-tags`, `npm login` / `npm publish` / `npm unpublish`, поиск, кэширующее проксирование `registry.npmjs.org`. |
-| **`docker` / `oci`** | `hosted` / `proxy`: единый реестр **Docker Registry v2 + OCI Distribution v1.1**: path-routing на основном порту и динамические выделенные порты (`OCIListenerManager`), встроенный Bearer JWT-эндпоинт `/v2/token`, chunked uploads, cross-repo mount, OCI Artifacts / **Helm OCI** / `referrers`, проксирование Docker Hub / GHCR. |
+| **`docker` / `oci`** | `hosted` / `proxy`: единый реестр **Docker Registry v2 + OCI Distribution v1.1**: path-routing на основном порту и динамические выделенные порты (`OCIListenerManager`), встроенный Bearer JWT-эндпоинт `/v2/token`, chunked uploads, cross-repo mount, OCI Artifacts / **Helm OCI** / `referrers`, проксирование Docker Hub / GHCR / Quay. |
+| **`maven2`** | `hosted` / `proxy`: координаты GAV и timestamped `SNAPSHOT`, политики версий (`RELEASE` / `SNAPSHOT` / `MIXED`) и структуры (`STRICT` / `PERMISSIVE`), разбор `pom.xml` с наследованием `<parent>`, генерация `maven-metadata.xml`, `archetype-catalog.xml` и контрольных сумм `.md5`/`.sha1`/`.sha256`/`.sha512`, задачи `maven.rebuild-metadata` и `maven.remove-snapshots`. |
+| **`helm`** *(classic)* | `hosted` / `proxy`: классический `index.yaml` + архивы `.tgz`, парсер корневого `Chart.yaml`, `SHA-256` `digest`, `PUT`, ChartMuseum-совместимый `POST /api/charts`, `GET /api/charts`, `DELETE /api/charts/{name}/{version}`, перезапись upstream URL при проксировании, задача `helm.rebuild-index`. *(Helm OCI работает в формате `oci`.)* |
+| **`nuget`** *(v3)* | `hosted` / `proxy`: NuGet Server API v3 (`/v3/index.json`, `PackageBaseAddress/3.0.0`, `RegistrationsBaseUrl`, `SearchQueryService`, `PackagePublish/2.0.0`), парсер `.nuspec` внутри `.nupkg`, аутентификация **`X-NuGet-ApiKey`** (PAT), проксирование `api.nuget.org`. |
+| **`go`** | `hosted` / `proxy`: протокол **`GOPROXY`** (`@v/list`, `@v/<ver>.info/.mod/.zip`, `@latest`), case-encoding (`!a` ↔ `A`), валидация `go.mod` и ZIP-архива `<module>@<ver>/...`, задача `go.rebuild-index`. |
+| **`cargo`** | `hosted` / `proxy`: **Sparse HTTP Registry (RFC 2789)** (`config.json` с `auth-required` и перезаписью `dl`, JSONL-индекс, `.crate` download, бинарная публикация `PUT /api/v1/crates/new`, `yank`/`unyank`, поиск), прямой токен `Authorization: ar_pat_...`, задача `cargo.rebuild-index`. |
 
 - **Безопасность и разграничение доступа:**
   - Пароли хэшируются алгоритмом **Argon2id**;
@@ -57,14 +62,14 @@
   - **Content Selectors (CSEL):** язык фильтрации (`format`, `path`, `coordinate.*`, операторы `==`, `!=`, `=^`, `=~`, `&&`, `||`) с безопасной компиляцией в параметризованный SQL и предпросмотром;
   - **Routing Rules:** правила `ALLOW` / `BLOCK` на базе RE2-выражений для фильтрации запросов к proxy-репозиториям (`403 Forbidden`);
   - **Cleanup Policies:** автоматическая очистка по возрасту публикации, давности скачивания, regex пути и удержанию последних `N` версий (`retain_last_n`), с предпросмотром и CSV Dry-Run;
-  - **Cron-планировщик задач:** `robfig/cron/v3` + распределённая блокировка `pg_try_advisory_lock`, расписания `manual`/`once`/`interval`/`cron`, отмена выполняемых задач, live-логи по SSE и **11 встроенных задач обслуживания** (`blobstore.compact`, `blobstore.recalculate`, `blobstore.cleanup-unused`, `repository.cleanup`, `repository.mirror-sync`, `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `oci.gc-unreferenced-blobs`, `logs.cleanup`).
+  - **Cron-планировщик задач:** `robfig/cron/v3` + распределённая блокировка `pg_try_advisory_lock`, расписания `manual`/`once`/`interval`/`cron`, отмена выполняемых задач, live-логи по SSE и **16 встроенных задач обслуживания** (`blobstore.compact`, `blobstore.recalculate`, `blobstore.cleanup-unused`, `repository.cleanup`, `repository.mirror-sync`, `repository.browse-rebuild`, `repository.search-rebuild`, `apt.rebuild-metadata`, `rpm.rebuild-metadata`, `oci.gc-unreferenced-blobs`, `maven.rebuild-metadata`, `maven.remove-snapshots`, `helm.rebuild-index`, `go.rebuild-index`, `cargo.rebuild-index`, `logs.cleanup`).
 - **Корпоративные интеграции и наблюдаемость:**
   - **Custom SSL TrustStore** (загрузка PEM и импорт сертификатов с `host:port`, горячее обновление `RootCAs`);
   - **Outbound HTTP/HTTPS Proxy** с `nonProxyHosts` и горячим применением без рестарта;
   - **SMTP-уведомления** (`none`/`starttls`/`tls`) и **Webhooks** (асинхронная очередь с ретраями и подписью `X-ArtifactRegistry-Signature-256` HMAC-SHA256);
   - **REST API OpenAPI 3.1** (автономный `/api/docs`, `/api/openapi.json` / `/api/openapi.yaml`, `/api/schemas`, ошибки RFC 7807), **Prometheus** (`/metrics`), пробы `/healthz` и `/readyz`, события реального времени **SSE** (`/api/v1/events/stream`);
   - **Log Viewer** со сквозным структурированным логированием HTTP-запросов/ошибок (`5xx`→`ERROR`, `4xx`→`WARN`), динамическим переключением уровня `slog` на лету и генератором санитизированного **Support ZIP** (с автоматическим маскированием секретов `***REDACTED***`);
-  - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, навигация по форматам (`RAW`, `APT`, `RPM`, `PyPI`, `npm`, `OCI`) в подменю «Обзор», древовидный просмотр (`BrowseNode`) с **мгновенной генерацией и автоопределением конфигурации подключения репозитория в ОС** (включая подсказки аутентификации), полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов, редактирование репозиториев и полное администрирование.
+  - **Веб-интерфейс (SPA):** локализация на русском языке, светлая сине-бежевая и тёмная темы, навигация по всем 11 форматам (`RAW`, `APT`, `RPM`, `PyPI`, `npm`, `OCI`, `Maven 2`, `Helm`, `NuGet`, `Go`, `Cargo`) в подменю «Обзор», древовидный просмотр (`BrowseNode`) с **мгновенной генерацией и автоопределением конфигурации подключения репозитория в ОС** (включая подсказки аутентификации), полнотекстовый поиск (`PostgreSQL FTS + pg_trgm`) с фильтрацией по RBAC на уровне SQL, загрузка артефактов, редактирование репозиториев и полное администрирование.
 
 ---
 
@@ -432,7 +437,7 @@ make build
 
 # 3. Проверить собранный бинарник
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.1.8-6
+# Ожидаемый вывод: artifact-registry 1.1.10-1
 ```
 
 > **Примечание для разработчиков:** `vite build` очищает каталог `web/dist/` (включая `web/dist/.gitkeep`). Перед `git commit` убедитесь, что `web/dist/.gitkeep` присутствует (`touch web/dist/.gitkeep`).
@@ -586,10 +591,11 @@ make clean           # Очистка ./bin и ./web/dist (с сохранени
 
 ## 8. Дорожная карта (`v2.0`)
 
-Текущий релиз **`v1.1.8-6`** (Фазы 0–4.5, включая Mirroring для `rpm` и `apt`, серию эксплуатационных патчей `v1.1.1`–`v1.1.7-2` и полный цикл исправлений по аудиту `v1.1.8-1`–`v1.1.8-6`) полностью завершён и проверен на лабораторном стенде (`RPM`, `APT`, `PyPI`, `npm`, `Docker/OCI`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
+Текущий релиз **`v1.1.10-1`** (Фазы 0–4.5, Этап 5.4 — все **11 форматов** `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`, аудит `v1.1.8-1`–`v1.1.8-6`, хотфиксы SSE `v1.1.8-7`/`v1.1.8-8` и патч `v1.1.10-1`) полностью завершён и проверен на лабораторном стенде (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
 
-- **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI.
+- **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI, а также ролевая фильтрация событий SSE на общей шине `EventBus`.
 - **`S3BlobStore`:** объектное хранилище (AWS S3, MinIO, Ceph RGW, Yandex Object Storage) с Multipart Upload, SSE-S3/KMS и пакетным удалением.
 - **Кластерный HA-режим:** синхронизация кэшей и настроек между несколькими узлами Artifact Registry через PostgreSQL `LISTEN/NOTIFY`.
-- **Новые форматы артефактов:** `maven2` (GAV/SNAPSHOT, `maven-metadata.xml`, задача `maven.remove-snapshots`), классический `helm` (`index.yaml`), `nuget` (NuGet v3 Service Index + `X-NuGet-ApiKey`).
 - **Air-Gap Transfer (перенос в закрытые контура):** глобальный режим `outbound.air_gapped: true`, автономные `mirroring`-репозитории без выхода в интернет, потоковый транспортный пакет `.arbundle.tar` (FULL / DELTA по дате или `inventory.json`, `--split-size`, GPG-подпись и проверка `SHA-256`), CLI `export`/`import`/`inventory`, Web UI и офлайн-поставка `make release-offline`.
+- **Полноценная документация `manuals/` с нуля** по свежим скриншотам всех экранов и модалок `https://repo.cisec.local`.
+- **Бэклог (после основного функционала):** Docker-образ и `deploy/zimaos/docker-compose.yml` для развёртывания на ZimaOS; **Фаза 6 (`v3.0`)** — Supply Chain Security & Dependency Firewall ([ADR-001](docs/adr/ADR-001-dependency-firewall.md)).

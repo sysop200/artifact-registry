@@ -1,6 +1,6 @@
-# Инструкция по инсталляции Artifact Registry v1.1.0
+# Инструкция по инсталляции Artifact Registry v1.1.10-1
 
-Настоящее руководство описывает полную процедуру сборки, развёртывания, настройки и ввода в эксплуатацию **Artifact Registry v1.1.0** на Linux-серверах (production / pre-production).
+Настоящее руководство описывает полную процедуру сборки, развёртывания, настройки и ввода в эксплуатацию **Artifact Registry v1.1.10-1** на Linux-серверах (production / pre-production).
 
 > **Быстрая автоматическая установка и полная очистка:**
 > Рядом с этой инструкцией находится готовый скрипт автоматизации [`docs/install-artifact-registry.sh`](./install-artifact-registry.sh), поддерживающий команды `install`, `upgrade`, `clean` (включая `--drop-db` для полной очистки БД), `reinstall` и `status`:
@@ -28,7 +28,7 @@
 | **Сеть** | TCP `8081` (основной HTTP/HTTPS), опционально порты OCI (`5000+`) | Reverse Proxy (Nginx/HAProxy/Traefik) на `443/TCP` + TLS 1.3 |
 
 ### 1.2. Требования для сборки из исходников (если бинарник не поставляется готовым)
-- **Go:** `1.24+` (тестировалось на Go `1.27.4`)
+- **Go:** `1.27.5+` (тестировалось на Go `1.27.5`)
 - **Node.js:** `20+` (тестировалось на Node.js `v22.23.5`) и `npm`
 - **GNU Make** и **Git**
 
@@ -79,7 +79,7 @@ make build-backend
 
 # 3. Проверка версии бинарника
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.1.0
+# Ожидаемый вывод: artifact-registry 1.1.10-1
 ```
 
 > Также можно выполнить оба шага одной командой `make build`. Готовый бинарник располагается в `./bin/artifact-registry` (~21 МБ, не требует внешних библиотек и runtime-зависимостей на целевом сервере).
@@ -167,7 +167,7 @@ security:
 outbound:
   timeout: "60s"
   dial_timeout: "15s"
-  user_agent: "Artifact-Registry/1.1.0"
+  user_agent: "Artifact-Registry/1.1.10-1"
   # Anti-SSRF: 169.254.169.254 заблокирован всегда.
   # Укажите корпоративные подсети, если проксируете внутренние upstream-репозитории:
   allow_private_cidrs: []
