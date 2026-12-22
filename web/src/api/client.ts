@@ -32,6 +32,7 @@ import type {
   TLSCheckResult,
   TaskExecutionRecord,
   TaskTypeInfo,
+  UpstreamCheckResult,
   UserRecord,
   WebhookRecord,
 } from './types';
@@ -310,6 +311,10 @@ export const api = {
     request<void>(`/api/v1/repositories/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   invalidateCache: (name: string) =>
     request<RepositoryRecord>(`/api/v1/repositories/${encodeURIComponent(name)}/invalidate-cache`, {
+      method: 'POST',
+    }),
+  checkUpstream: (name: string) =>
+    request<UpstreamCheckResult>(`/api/v1/repositories/${encodeURIComponent(name)}/check-upstream`, {
       method: 'POST',
     }),
   rebuildIndex: (name: string) =>

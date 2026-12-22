@@ -4,7 +4,7 @@
 
 Поставляется в виде **единого статического бинарного файла** без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.10-1` (11 форматов)  
+> **Текущая версия:** `v1.1.10-2` (11 форматов)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
 > **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (общая)](docs/INSTALLATION.md) · [Установка (RHEL + удалённая БД)](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md) · [Лабораторный стенд](docs/setup_laboratory_stend.md)
 
@@ -32,7 +32,7 @@
 - **Единый бинарник со встроенным UI:** фронтенд (React 19 + TypeScript + Vite 6 + Tailwind v4) компилируется и встраивается прямо в Go-исполняемый файл. Для запуска на сервере требуется только сам бинарник и доступ к PostgreSQL 16+.
 - **Поддерживаемые типы репозиториев:**
   - `hosted` — собственные приватные/корпоративные репозитории для публикации артефактов;
-  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с автоблокировкой недоступного upstream;
+  - `proxy` — кэширующие прокси-репозитории к внешним upstream-источникам (PyPI, npmjs, Docker Hub, GHCR, Debian/Ubuntu/Astra/RHEL/RED OS-зеркала и др.) с автоблокировкой недоступного upstream, логированием конечного URL после редиректов (`final_url`), возвратом `502 Bad Gateway` при ошибках upstream и **реальной проверкой доступности контента upstream** из Web UI (`POST /api/v1/repositories/{name}/check-upstream`, включая трассировку редиректов CDN);
   - `mirroring` *(для `rpm` и `apt`)* — полноценные локальные зеркала удалённых ОС-репозиториев (только чтение для клиентов, наполнение по кнопке или по расписанию Cron):
     - поддержка двух режимов подписи (**`re_sign`** с фильтрами и переподписью локальным GPG-ключом и **`upstream_verbatim`** 1-в-1 с оригинальными подписями вендора);
     - переключатель очистки устаревших пакетов (**`prune`**);
@@ -41,7 +41,7 @@
     - ограничение скорости (МБ/с);
     - проверка `SHA-256` и квот диска;
     - live-прогресс по SSE.
-- **Поддерживаемые форматы артефактов (`v1.1.10-1`, 11 форматов):**
+- **Поддерживаемые форматы артефактов (`v1.1.10-2`, 11 форматов):**
 
 | Формат | Возможности (`hosted`, `proxy`, `mirroring`) |
 |---|---|
@@ -240,10 +240,10 @@ artifact-registry/
 
 ```bash
 # Astra Linux / Debian / Ubuntu
-sudo apt install ./artifact-registry_1.1.10-1_amd64.deb
+sudo apt install ./artifact-registry_1.1.10-2_amd64.deb
 
 # RED OS / RHEL / Rocky Linux
-sudo dnf install ./artifact-registry-1.1.10-1.x86_64.rpm
+sudo dnf install ./artifact-registry-1.1.10-2.x86_64.rpm
 ```
 
 При установке из пакета файлы размещаются в `/opt/artifact-registry/` (`bin/`, `config.yaml`, `data/`, `logs/`), а юнит-файл — в `/lib/systemd/system/artifact-registry.service` (или `/usr/lib/systemd/system/artifact-registry.service`).
@@ -318,7 +318,7 @@ make build
 
 # 3. Проверить собранный бинарник
 ./bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.1.10-1
+# Ожидаемый вывод: artifact-registry 1.1.10-2
 ```
 
 > **Примечание для разработчиков:** `vite build` очищает каталог `web/dist/` (включая `web/dist/.gitkeep`). Перед `git commit` убедитесь, что `web/dist/.gitkeep` присутствует (`touch web/dist/.gitkeep`).
@@ -472,7 +472,7 @@ make clean           # Очистка ./bin и ./web/dist (с сохранени
 
 ## 8. Дорожная карта (`v2.0`)
 
-Текущий релиз **`v1.1.10-1`** (Фазы 0–4.5, Этап 5.4 — все **11 форматов** `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`, аудит `v1.1.8-1`–`v1.1.8-6`, хотфиксы SSE `v1.1.8-7`/`v1.1.8-8` и патч `v1.1.10-1`) полностью завершён и проверен на лабораторном стенде (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
+Текущий релиз **`v1.1.10-2`** (Фазы 0–4.5, Этап 5.4 — все **11 форматов** `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`, аудит `v1.1.8-1`–`v1.1.8-6`, хотфиксы SSE `v1.1.8-7`/`v1.1.8-8`, патчи `v1.1.10-1` и `v1.1.10-2` с `final_url`/`502`, проверкой доступности контента upstream, `favicon` и заголовком «Портал корпоративного репозитория») полностью завершён и проверен на лабораторном стенде (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
 
 - **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI, а также ролевая фильтрация событий SSE на общей шине `EventBus`.
 - **`S3BlobStore`:** объектное хранилище (AWS S3, MinIO, Ceph RGW, Yandex Object Storage) с Multipart Upload, SSE-S3/KMS и пакетным удалением.

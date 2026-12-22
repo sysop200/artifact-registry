@@ -20,6 +20,31 @@
 
 ---
 
+## [1.1.10-2] — 2026-12-22
+
+### Исправлено (ошибка `HTTP 500` при редиректах `mirror.yandex.ru` → `*.cdn.yandex.net`)
+- **Выявленная причина:** при `dnf update` через `redos-proxy` (`https://mirror.yandex.ru/redos`) небольшие файлы (`repomd.xml`, `primary.xml.zst`, `other.xml.zst`) отдавались напрямую (`200 OK`), а крупные `filelists.xml.zst` (`47,6 МБ` и `108,7 МБ`) уходили двойным `302`-редиректом на `*.cdn.yandex.net` (`cdnr7loqnowhi4ce7djb.svc.cdn.yandex.net` → `cloudcdn-*.cdn.yandex.net`), где запрос блокировался с `HTTP 403`. В [internal/repository/proxy.go](internal/repository/proxy.go) неожиданные не-`2xx`/`404`/`5xx` ответы upstream не оборачивались в `ErrUpstreamUnavailable` (поэтому `WriteDomainHTTPError` отдавал **`500 Internal Server Error`** вместо `502 Bad Gateway`), а в лог писался исходный `url` вместо фактического `final_url` после редиректов.
+- **Исправление в [internal/repository/proxy.go](internal/repository/proxy.go):**
+  - во всех логах ошибок (`5xx`, неожиданные статусы, ошибки трансформации и сохранения тела) добавлено поле **`final_url`** (`resp.Request.URL.String()`);
+  - неожиданные HTTP-статусы upstream (`403`, `407`, `429` и т.д.) и `context.DeadlineExceeded` при потоковой записи тела оборачиваются в `ErrUpstreamUnavailable` (с указанием конечного хоста без query-параметров) → честный **`HTTP 502 Bad Gateway`** вместо `500`.
+  - *(Практическая рекомендация для `redos-proxy`: использовать официальный `https://repo2.red-soft.ru/redos`, отдающий `filelists.xml.zst` напрямую `200 OK` без редиректа на CDN, либо разрешить `*.cdn.yandex.net` на корпоративном прокси.)*
+- **Дополнительные исправления по итогам живой проверки на стенде (`172.31.6.8`):**
+  - в `doProbe` ([internal/repository/upstream_check.go](internal/repository/upstream_check.go)) исправлена запись `DurationMs` (именованный возврат `(out probeOutcome)`, чтобы `defer` не писал в локальную копию структуры);
+  - для коротких официальных образов Docker Hub добавлена нормализация префикса `library/` при проверке манифеста (`alpine:3.21` → `library/alpine:3.21`).
+
+### Добавлено
+- **Реальная проверка доступности upstream по получению контента (`POST /api/v1/repositories/{name}/check-upstream`):**
+  - В [internal/httpclient/client.go](internal/httpclient/client.go) добавлен `DoWithRedirectTrace` (с сохранением Anti-SSRF, SSL TrustStore, корпоративного прокси и сбросом `Authorization` на чужих хостах).
+  - В [internal/repository/upstream_check.go](internal/repository/upstream_check.go) реализована проверка для **`proxy`** и **`mirroring`** по всем **11 форматам** (`rpm`, `apt`, `pypi`, `npm`, `oci`, `maven2`, `helm`, `nuget`, `go`, `cargo`, `raw`) без изменения кэша и `BlobStore`: чтение реальных метаданных (до `512 КБ`) и пробные `Range: bytes=0-63` запросы к крупным/CDN-файлам (ловят `302 → 403` на `filelists.xml.zst`, `files.pythonhosted.org`, `static.crates.io`, S3/CloudFront слоях Docker/OCI и чартах Helm). Для `hosted` возвращается `400 Bad Request`.
+  - В Web UI ([RepositoriesPage.tsx](web/src/features/admin/RepositoriesPage.tsx), [UpstreamCheckModal.tsx](web/src/features/admin/repositories/UpstreamCheckModal.tsx)) добавлены кнопка-иконка (`Activity`) в строке каждого `proxy`/`mirroring`-репозитория и кнопка «Проверить upstream» в карточке деталей с модалкой (общий статус, HTTP-коды, байты, задержка, цепочка редиректов `→`, `Content-Type`, ошибки и кнопка повтора).
+  - Добавлены unit-тесты в [internal/repository/proxy_test.go](internal/repository/proxy_test.go) (`302 → 403` → `502` + `final_url`, отказ для `hosted`, детекция `302 → 403` на `filelists.xml.zst`, `Range 206` и все 10 остальных форматов).
+- **Косметическое оформление портала:**
+  - Добавлены брендовые иконки [web/public/favicon.ico](web/public/favicon.ico) (мультиразмерный `16×16`/`32×32`/`48×48`) и [web/public/favicon.svg](web/public/favicon.svg) в сине-бежевой палитре логотипа.
+  - В [web/index.html](web/index.html) заголовок вкладки изменён на **«Портал корпоративного репозитория»**.
+- Версия синхронизирована до **`1.1.10-2`**; собран RPM-пакет `dist/artifact-registry-1.1.10-2.x86_64.rpm` (`SHA256SUMS-1.1.10-2`) и проверен на лабораторном стенде `172.31.6.8`.
+
+---
+
 ## [1.1.10-1] — 2026-12-21
 
 ### Исправлено и улучшено

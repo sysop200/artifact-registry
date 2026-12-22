@@ -179,6 +179,45 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	return hc.Do(req)
 }
 
+// DoWithRedirectTrace выполняет исходящий HTTP-запрос и возвращает список промежуточных URL редиректов.
+func (c *Client) DoWithRedirectTrace(req *http.Request, timeout time.Duration) (*http.Response, []string, error) {
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	var redirects []string
+	var mu sync.Mutex
+
+	c.mu.RLock()
+	tr := c.transport
+	effTimeout := c.httpClient.Timeout
+	c.mu.RUnlock()
+	if timeout > 0 && (effTimeout <= 0 || timeout < effTimeout) {
+		effTimeout = timeout
+	}
+
+	hc := &http.Client{
+		Timeout:   effTimeout,
+		Transport: tr,
+		CheckRedirect: func(nextReq *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return errors.New("stopped after 10 redirects")
+			}
+			mu.Lock()
+			redirects = append(redirects, nextReq.URL.String())
+			mu.Unlock()
+			if len(via) > 0 && !strings.EqualFold(nextReq.URL.Host, via[0].URL.Host) {
+				nextReq.Header.Del("Authorization")
+			}
+			return nil
+		},
+	}
+	resp, err := hc.Do(req)
+	mu.Lock()
+	trace := append([]string(nil), redirects...)
+	mu.Unlock()
+	return resp, trace, err
+}
+
 // DialContext устанавливает исходящее TCP-соединение с проверкой Anti-SSRF (в т.ч. для SMTP).
 func (c *Client) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
 	return c.dialAddress(ctx, &net.Dialer{Timeout: 10 * time.Second}, network, address, false)

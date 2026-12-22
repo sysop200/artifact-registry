@@ -504,3 +504,31 @@ export interface SystemLogEntry {
   message: string;
   attrs?: Record<string, unknown>;
 }
+
+export interface UpstreamProbeStep {
+  label: string;
+  url: string;
+  final_url?: string;
+  redirects?: string[];
+  status_code?: number;
+  content_type?: string;
+  bytes_read: number;
+  duration_ms: number;
+  ok: boolean;
+  warning?: boolean;
+  error?: string;
+  detail?: string;
+}
+
+export interface UpstreamCheckResult {
+  repository: string;
+  format: string;
+  type: string;
+  remote_url: string;
+  ok: boolean;
+  has_warnings: boolean;
+  duration_ms: number;
+  checked_at: string;
+  summary: string;
+  steps: UpstreamProbeStep[];
+}

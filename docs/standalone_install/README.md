@@ -1,6 +1,6 @@
-# Инструкция по развёртыванию Artifact Registry v1.1.10-1 на распределённых серверах (RHEL-совместимые ОС)
+# Инструкция по развёртыванию Artifact Registry v1.1.10-2 на распределённых серверах (RHEL-совместимые ОС)
 
-Настоящее руководство описывает полную пошаговую установку **Artifact Registry v1.1.10-1** на двух раздельных серверах:
+Настоящее руководство описывает полную пошаговую установку **Artifact Registry v1.1.10-2** на двух раздельных серверах:
 - **Сервер БД (`<DB_IP>`)** — выделенный сервер **PostgreSQL 16+**;
 - **Сервер приложений (`<APP_IP>`)** — **RHEL / Rocky Linux / AlmaLinux / Oracle Linux / РЕД ОС** (x86_64) со статическим бинарником `artifact-registry` (`CGO_ENABLED=0`, без зависимости от системной `glibc`), `systemd`, `firewalld`, `SELinux` и опциональным Nginx TLS Reverse Proxy.
 
@@ -24,7 +24,7 @@
 
 ```mermaid
 flowchart LR
-    Clients["Клиенты и CI/CD<br/>(Browser, dnf/apt, pip, npm, docker/helm, mvn, dotnet, go, cargo)"] -->|HTTPS 443 или HTTP 8081| App["Сервер приложений (&lt;APP_IP&gt;)<br/>RHEL / Rocky / РЕД ОС<br/>artifact-registry v1.1.10-1 + FileBlobStore"]
+    Clients["Клиенты и CI/CD<br/>(Browser, dnf/apt, pip, npm, docker/helm, mvn, dotnet, go, cargo)"] -->|HTTPS 443 или HTTP 8081| App["Сервер приложений (&lt;APP_IP&gt;)<br/>RHEL / Rocky / РЕД ОС<br/>artifact-registry v1.1.10-2 + FileBlobStore"]
     App -->|TCP 5432 TLS<br/>pgx/v5| DB[("Сервер БД (&lt;DB_IP&gt;)<br/>PostgreSQL 16+<br/>pgcrypto + pg_trgm")]
     App -.->|HTTPS 443 outbound<br/>Proxy / Mirroring| Upstream["Внешние / внутренние<br/>upstream-репозитории"]
 ```
@@ -121,14 +121,14 @@ psql "postgres://registry:<DB_PASSWORD>@<DB_IP>:5432/artifact_registry?sslmode=r
 
 ---
 
-## 4. Шаг 3 — Установка Artifact Registry v1.1.10-1 на Сервере приложений (`<APP_IP>`)
+## 4. Шаг 3 — Установка Artifact Registry v1.1.10-2 на Сервере приложений (`<APP_IP>`)
 
 ### 4.1. Скачивание бинарника и проверка контрольной суммы SHA-256
 ```bash
 curl -fSL -o artifact-registry-linux-amd64 \
-  "https://git.cisec.ru/admin/artifact-registry/releases/download/v1.1.10-1/artifact-registry-linux-amd64"
+  "https://git.cisec.ru/admin/artifact-registry/releases/download/v1.1.10-2/artifact-registry-linux-amd64"
 curl -fSL -o artifact-registry-linux-amd64.sha256 \
-  "https://git.cisec.ru/admin/artifact-registry/releases/download/v1.1.10-1/artifact-registry-linux-amd64.sha256"
+  "https://git.cisec.ru/admin/artifact-registry/releases/download/v1.1.10-2/artifact-registry-linux-amd64.sha256"
 
 sha256sum -c artifact-registry-linux-amd64.sha256
 ```
@@ -167,7 +167,7 @@ sudo restorecon -Rv /usr/local/bin/artifact-registry \
                     /var/log/artifact-registry
 
 /usr/local/bin/artifact-registry version
-# Ожидаемый вывод: artifact-registry 1.1.10-1
+# Ожидаемый вывод: artifact-registry 1.1.10-2
 ```
 
 ### 4.4. Установка и редактирование `config.yaml`
@@ -188,7 +188,7 @@ sudo nano /etc/artifact-registry/config.yaml
 5. `outbound.allow_private_cidrs`: укажите корпоративные подсети (например `["10.0.0.0/8", "192.168.0.0/16"]`), если будете проксировать/зеркалировать внутренние репозитории.
 
 ### 4.5. Применение миграций на удалённой БД
-Запустите миграции явно от имени системного пользователя `artifact-registry` (создадутся таблицы версий `00001`–`00005`):
+Запустите миграции явно от имени системного пользователя `artifact-registry` (создадутся таблицы версий `00001`–`00006`):
 
 ```bash
 sudo -u artifact-registry /usr/local/bin/artifact-registry migrate -c /etc/artifact-registry/config.yaml

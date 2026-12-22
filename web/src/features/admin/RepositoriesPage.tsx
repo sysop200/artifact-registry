@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router-dom';
 import {
+  Activity,
   AlertTriangle,
   Check,
   CloudDownload,
@@ -28,11 +29,13 @@ import {
   type MirrorDryRunResult,
   type RepositoryConfig,
   type RepositoryRecord,
+  type UpstreamCheckResult,
 } from '../../api/client';
 import { useConfirm } from '../../components/ConfirmDialog';
 import { formatBytes, splitCSV } from '../../utils/format';
 import { UpstreamTLSChecker } from './repositories/UpstreamTLSChecker';
 import { MirrorSyncPanel } from './repositories/MirrorSyncPanel';
+import { UpstreamCheckModal } from './repositories/UpstreamCheckModal';
 
 export function RepositoriesPage({ me }: { me: MeResponse }) {
   const qc = useQueryClient();
@@ -132,6 +135,9 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
   const [notice, setNotice] = useState('');
   const [selectedRepoName, setSelectedRepoName] = useState<string | null>(null);
   const [dryRunResult, setDryRunResult] = useState<MirrorDryRunResult | null>(null);
+  const [checkRepoName, setCheckRepoName] = useState<string | null>(null);
+  const [checkResult, setCheckResult] = useState<UpstreamCheckResult | null>(null);
+  const [checkError, setCheckError] = useState('');
   const [copiedKey, setCopiedKey] = useState('');
 
   const { data: detailData } = useQuery({
@@ -457,6 +463,25 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
     },
     onError: (e) => setFormErr(e instanceof ApiError ? e.message : 'Ошибка пересборки индексов'),
   });
+
+  const checkUpstreamMut = useMutation({
+    mutationFn: (repoName: string) => api.checkUpstream(repoName),
+    onSuccess: (res) => {
+      setCheckResult(res);
+      setCheckError('');
+    },
+    onError: (e) => {
+      setCheckResult(null);
+      setCheckError(e instanceof ApiError ? e.message : 'Ошибка проверки upstream');
+    },
+  });
+
+  const openUpstreamCheck = (repoName: string) => {
+    setCheckRepoName(repoName);
+    setCheckResult(null);
+    setCheckError('');
+    checkUpstreamMut.mutate(repoName);
+  };
 
   const deleteMut = useMutation({
     mutationFn: (repoName: string) => api.deleteRepository(repoName),
@@ -1427,6 +1452,18 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
                             <KeyRound className="w-4 h-4" />
                           </a>
                         )}
+                        {(r.type === 'proxy' || r.type === 'mirroring') &&
+                          hasPermission(me.user, `ar:repository-admin:${r.format}:${r.name}:read`) && (
+                            <button
+                              type="button"
+                              disabled={checkUpstreamMut.isPending && checkRepoName === r.name}
+                              onClick={() => openUpstreamCheck(r.name)}
+                              title="Проверить доступность upstream (реальное чтение контента)"
+                              className="p-1.5 rounded hover:bg-[var(--ar-hover)] text-[var(--ar-primary)] cursor-pointer disabled:opacity-50"
+                            >
+                              <Activity className="w-4 h-4" />
+                            </button>
+                          )}
                         {r.type === 'proxy' &&
                           hasPermission(me.user, `ar:repository-admin:${r.format}:${r.name}:edit`) && (
                             <button
@@ -1558,6 +1595,24 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
               </p>
             </div>
             <div className="flex items-center gap-2">
+              {(detailData.repository.type === 'proxy' ||
+                detailData.repository.type === 'mirroring') &&
+                hasPermission(
+                  me.user,
+                  `ar:repository-admin:${detailData.repository.format}:${detailData.repository.name}:read`
+                ) && (
+                  <button
+                    type="button"
+                    disabled={
+                      checkUpstreamMut.isPending && checkRepoName === detailData.repository.name
+                    }
+                    onClick={() => openUpstreamCheck(detailData.repository.name)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--ar-border)] bg-[var(--ar-surface-alt)] hover:bg-[var(--ar-hover)] text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Activity className="w-3.5 h-3.5 text-[var(--ar-primary)]" />
+                    <span>Проверить upstream</span>
+                  </button>
+                )}
               {hasPermission(
                 me.user,
                 `ar:repository-admin:${detailData.repository.format}:${detailData.repository.name}:edit`
@@ -1656,6 +1711,17 @@ export function RepositoriesPage({ me }: { me: MeResponse }) {
             </div>
           )}
         </div>
+      )}
+
+      {checkRepoName && (
+        <UpstreamCheckModal
+          repoName={checkRepoName}
+          loading={checkUpstreamMut.isPending}
+          result={checkResult}
+          error={checkError}
+          onRetry={() => openUpstreamCheck(checkRepoName)}
+          onClose={() => setCheckRepoName(null)}
+        />
       )}
     </div>
   );

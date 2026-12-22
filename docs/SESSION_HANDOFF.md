@@ -1,26 +1,28 @@
 # Срез состояния разработки (Session Handoff) — Artifact Registry
 
-> **Дата среза:** 2026-12-21  
+> **Дата среза:** 2026-12-22  
 > **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия `EPL-2.0`)  
 > **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git` (**формат объектов Git: `objectformat = sha256`**)  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя). Тег `v1.1.8-6` (`f380788`) уже опубликован на `origin`.  
 > **Обязательный Security Gate перед каждым релизом (публичные сети):** перед фиксацией тега релиза обязательно прогонять тесты и проверки безопасности: `govulncheck ./...`, `gosec ./...`, `cd web && npm audit --audit-level=high`, security unit/regression тесты (`go test -race` на Anti-SSRF, Rate Limiting, `.deb` OOM-лимиты, Trusted Proxies/CSP/CORS/Metrics, Path Traversal, RBAC/Anonymous, маскирование секретов, SQLi/ReDoS) и live-проверку заголовков безопасности / авторизации на стенде.  
-> **Текущая точка:** **Релиз `v1.1.10-1` — мелкие улучшения поверх `v1.1.10` (`22d6977`, 11 форматов):**
-> - `POST /api/v1/security/tokens`: добавлена `security.ErrTokenExists` (`pgconn.PgError 23505`) → `HTTP 409 Conflict` вместо `500`.
-> - `requestLoggingMiddleware`: `404` на `GET`/`HEAD /repository/*` понижен с `WARN` до `DEBUG`.
+> **Текущая точка:** **Релиз `v1.1.10-2` — исправление `500` → `502` / `final_url` на редиректах upstream, проверка доступности контента upstream для всех 11 форматов и косметика портала:**
+> - **Выявлена причина `HTTP 500` на проде (`redos-proxy` → `https://mirror.yandex.ru/redos`):** крупные `filelists.xml.zst` (`47,6 МБ` / `108,7 МБ`) уходили двойным `302`-редиректом на `*.cdn.yandex.net`, где запрос получал `HTTP 403`; код возвращал `500` вместо `502` и логировал исходный URL вместо конечного `final_url`.
+> - **`proxy.go`:** добавлен `final_url` в логи, неожиданные HTTP-статусы upstream и `DeadlineExceeded` оборачиваются в `ErrUpstreamUnavailable` (`502 Bad Gateway`).
+> - **Реальная проверка upstream (`POST /api/v1/repositories/{name}/check-upstream` + `UpstreamCheckModal`):** `DoWithRedirectTrace` + пробы реальных метаданных/фрагментов (`Range: bytes=0-63`) для `proxy` и `mirroring` по всем 11 форматам; проверено вживую на стенде `172.31.6.8` (вкл. фикс `DurationMs` и префикса `library/` для Docker Hub).
+> - **Портал:** `web/public/favicon.ico` (`16`/`32`/`48`), `web/public/favicon.svg`, `<title>Портал корпоративного репозитория</title>`.
+> - Собран RPM-пакет `dist/artifact-registry-1.1.10-2.x86_64.rpm` и `dist/SHA256SUMS-1.1.10-2` (`.deb` для лабы не требовался); стенд `172.31.6.8` обновлён до **`1.1.10-2`**.
 > - На лабораторном стенде `172.31.6.8` активны все 20 репозиториев (включая наполненные `maven2`, `helm`, `nuget`, `go`, `cargo` в отдельных BlobStore).
 > - **Ролевая фильтрация событий SSE** на общей шине `EventBus` перенесена в **Этап 5.2 (OpenLDAP / LDAPv3 Realm)**.
-> - Собраны пакеты `dist/artifact-registry-1.1.10-1.x86_64.rpm`, `dist/artifact-registry_1.1.10-1_amd64.deb` и `dist/SHA256SUMS-1.1.10-1`.
 > - **Docker-образ / ZimaOS** перенесён в бэклог до реализации основного функционала.
-> **Продуктивная среда пользователя (`v45gl0repo01rpm.csd.internal`, `10.227.5.52`):** работает за Nginx TLS и корпоративным прокси `v45mc5srwpprx.csd.internal:1010` (`NN-Sub-CS-Ext.crt`), два физических диска под BlobStore (`/opt/mirror` и `/opt/mirror/RedOS` через `systemd` drop-in `ReadWritePaths=` / `RequiresMountsFor=`). **Текущий шаг пользователя:** проверка работоспособности **`v1.1.8-6`** на продуктивном сервере (`artifact-registry-1.1.8-6.x86_64.rpm`), затем при готовности `git push origin main v1.1.8-6`.
+> **Продуктивная среда пользователя (`v45gl0repo01rpm.csd.internal`, `10.227.5.52`):** работает за Nginx TLS и корпоративным прокси `v45mc5srwpprx.csd.internal:1010` (`NN-Sub-CS-Ext.crt`), два физических диска под BlobStore (`/opt/mirror` и `/opt/mirror/RedOS` через `systemd` drop-in `ReadWritePaths=` / `RequiresMountsFor=`). **Текущий шаг пользователя:** переключить `redos-proxy` на `https://repo2.red-soft.ru/redos` (или разрешить `*.cdn.yandex.net` на прокси) и обновить продуктивный сервер до **`v1.1.10-2`** (`artifact-registry-1.1.10-2.x86_64.rpm`).
 > **Лабораторный стенд (VMware, 3 ВМ):**
-> - **Сервер (`172.31.6.8` / `repo.cisec.local`):** RED OS `8.0.3`, PostgreSQL `18.6` (`:5432`) + Artifact Registry **`v1.1.8-6`** (`127.0.0.1:8081`, установлен в `/opt/artifact-registry` на диске `/dev/nvme0n2p1` `200 ГБ ext4`, BlobStore `default`, `astralinux`, `pypi`, `npm`, `docker`, `redos-nexus`, `apt-hosted`, `rpm-hosted`) + Nginx `1.30.7` (`80→443` TLS, самоподписной RSA 4096 на 100 лет), Web UI **`https://repo.cisec.local`** (`admin` / `12345678`, включён анонимный доступ на чтение ко всем 10 репозиториям). Проверены `/healthz`, `/readyz`, `/api/openapi.json`/`yaml`, `/metrics` (`127.0.0.1` `200`, `XFF` `401`), `/api/v1/system/read-only` (`401`/`200`). Подробности в [docs/setup_laboratory_stend.md](setup_laboratory_stend.md).
+> - **Сервер (`172.31.6.8` / `repo.cisec.local`):** RED OS `8.0.3`, PostgreSQL `18.6` (`:5432`) + Artifact Registry **`v1.1.10-2`** (`127.0.0.1:8081`, установлен в `/opt/artifact-registry` на диске `/dev/nvme0n2p1` `200 ГБ ext4`, 13 BlobStore и 20 репозиториев) + Nginx `1.30.7` (`80→443` TLS, самоподписной RSA 4096 на 100 лет), Web UI **`https://repo.cisec.local`** (`admin` / `12345678`, включён анонимный доступ на чтение ко всем 20 репозиториям). Проверены `/healthz`, `/readyz`, `/favicon.ico`, `/favicon.svg`, `<title>` и `POST /api/v1/repositories/{name}/check-upstream` по всем форматам. Подробности в [docs/setup_laboratory_stend.md](setup_laboratory_stend.md).
 > - **Клиентская АРМ №1 (`172.31.6.9`):** RED OS `8.0.3` (обновлена с `8.0` через `redos-8.0-proxy`), SELinux `Disabled`, `firewalld` удалён, очищена до `537`→`574`→`585` пакетов, `/etc/hosts`, доверенный CA `repo.cisec.local`, `python3-pip 25.1.1` (`~/.config/pip/pip.conf` + `~/.netrc` → `pypi-proxy`), `nodejs v26.13.0` + `npm 11.20.0` (`~/.npmrc` + PAT → `npm-proxy`), `docker-ce 29.9.3` + `helm 4.3.0` (`docker login` / `helm registry login repo.cisec.local`). На `1.1.8-6` проверены `dnf makecache --refresh`, `npm ping`, `pip download requests==2.32.3`, `docker pull` (`hello-world:latest`).
 > - **Клиентская АРМ №2 (`172.31.6.10` / `astra-funtst`, отключена `poweroff`):** Astra Linux `1.8.7` (`1.8_x86-64`, `se`, обновлена с `1.8.5` через `astralinux-1.8-proxy`, ядро `6.12.95-1-generic`), переведена в `multi-user.target` без GUI (`1998` → `609` пакетов до обновления), `firewalld`/`ufw`/`apparmor` неактивны, `/etc/hosts` + доверенный CA `repo.cisec.local.crt` + `/etc/apt/auth.conf.d/artifact-registry.conf`.
 > - **SSH-доступ и разрешение на команды:** `ssh -i /home/nmv/.ssh/id_ed25519 localadmin@<IP>` (`NOPASSWD: ALL`); в [docs/setup_laboratory_stend.md](setup_laboratory_stend.md#L25) зафиксировано разрешение выполнять любые команды на клиентских ВМ `172.31.6.9` и `172.31.6.10` без дополнительных запросов подтверждения.
 > - **Важное правило документации:** в `docs/setup_laboratory_stend.md` пишем только структуру стенда (сервер + клиенты) и шаги настройки **сервера Artifact Registry** (действия по инвентаризации/очистке пакетов и пошаговой настройке ОС клиента туда не включаем).
 > **Следующая задача:**
-> 1. **Приёмочное тестирование оставшихся сценариев на стенде** (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`) и проверка **`v1.1.10-1`** на продуктивном сервере.
+> 1. **Приёмочное тестирование оставшихся сценариев на стенде** (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`) и проверка **`v1.1.10-2`** на продуктивном сервере.
 > 2. **Фаза 5 (`v2.0`):** OpenLDAP / LDAPv3 Realm (+ ролевая фильтрация SSE), `S3BlobStore`, кластерный HA `LISTEN/NOTIFY`, **Этап 5.6 Air-Gap Transfer**, **Этап 5.7 Полноценная документация `manuals/`**.
 > 3. **Бэклог (после реализации основного функционала):** Docker-образ (`Dockerfile`) и `deploy/zimaos/docker-compose.yml` для локального сервера **ZimaOS**.
 
@@ -71,7 +73,8 @@
 | `fd57531` | **Хотфикс безопасности SSE `v1.1.8-8` (`p.Anonymous`)** | В `internal/api/server.go` (`handleSSE`) закрыт доступ анонимным принципалам (`p == nil || p.Anonymous` → `401 Unauthorized`), в `web/src/App.tsx` подписка `EventSource` ограничена `isAuth`, расширен `TestSSEStreamingThroughMiddleware`. Проверено на стенде `172.31.6.8`. |
 | `e4421a4` | **Этап 5.4 (`v1.1.9`) — Форматы `maven2`, `helm` classic, `nuget` v3** | Реализованы 3 формата v2 (`internal/formats/{maven2,helm,nuget}/`), аутентификация `X-NuGet-ApiKey` (PAT), задачи `maven.rebuild-metadata`, `maven.remove-snapshots`, `helm.rebuild-index`, расширения MIME, multipart `Fields` и полный UI. Проверено на стенде `172.31.6.8`. |
 | `22d6977` | **Форматы `go` (`GOPROXY`) и `cargo` (Sparse Registry) — `v1.1.10`** | Реализованы форматы `go` (`internal/formats/gomod/`) и `cargo` (`internal/formats/cargo/`), прямой `Authorization: ar_pat_...` для Cargo, задачи `go.rebuild-index` и `cargo.rebuild-index`, расширения MIME и UI (всего 11 форматов). Проверено реальными `go 1.27.5` и `cargo 1.99.1` на стенде `172.31.6.8` + `172.31.6.9`. |
-| `v1.1.10-1` | **Патч: PAT `409` и логирование `404`** | `security.ErrTokenExists` (`23505` → `409 Conflict` на `POST /api/v1/security/tokens`), понижение `404` на `GET`/`HEAD /repository/*` до `DEBUG` в `requestLoggingMiddleware`, unit-тест `TestRepository404LoggedAtDebugAndTokenExists409`. Проверено на стенде `172.31.6.8`. |
+| `b331015` | **Патч `v1.1.10-1`: PAT `409` и логирование `404`** | `security.ErrTokenExists` (`23505` → `409 Conflict` на `POST /api/v1/security/tokens`), понижение `404` на `GET`/`HEAD /repository/*` до `DEBUG` в `requestLoggingMiddleware`, unit-тест `TestRepository404LoggedAtDebugAndTokenExists409`. Проверено на стенде `172.31.6.8`. |
+| `v1.1.10-2` | **Патч `v1.1.10-2`: `final_url`/`502`, check-upstream и favicon** | Разбор прода (`mirror.yandex.ru` → `302` → `*.cdn.yandex.net` `403` возвращал `500`): добавлен `final_url` и обёртка `ErrUpstreamUnavailable` (`502`). Добавлен `DoWithRedirectTrace`, `POST /api/v1/repositories/{name}/check-upstream` + `UpstreamCheckModal` для `proxy`/`mirroring` по всем 11 форматам (с фиксом `DurationMs` и Docker Hub `library/`). Добавлены `favicon.ico`/`favicon.svg` и `<title>Портал корпоративного репозитория</title>`. Проверено на стенде `172.31.6.8`. |
 
 ---
 
@@ -99,7 +102,7 @@ readme.md                              — Главная страница Git-�
 CHANGELOG.md                           — История изменений по версиям (начиная с v1.0.0)
 manuals/                               — Шаблон автономной HTML+CSS инструкции администратора (index.html, styles.css, images/) — к доработке в Этапе 5.7
 internal/
-  api/                                 — server.go (AppVersion="1.1.10-1"), apidocs.go, middleware.go, repositories.go, operations.go
+  api/                                 — server.go (AppVersion="1.1.10-2"), apidocs.go, middleware.go, repositories.go, operations.go
   app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)
   blobstore/                           — blobstore.go (интерфейс BlobStore), manager.go, file/ (FileBlobStore)
   cleanup/                             — Cleanup Policies, Preview, CSV Dry-Run
@@ -155,10 +158,10 @@ web/src/                               — React 19 SPA (api/client.ts, componen
 
 ---
 
-## 4. Статус выпуска `v1.1.10-1` и бэклог Docker / ZimaOS
+## 4. Статус выпуска `v1.1.10-2` и бэклог Docker / ZimaOS
 
-### Проверка `v1.1.10-1` на проде и публикация в Git
-1. Перенести релиз `v1.1.10-1` (`dist/artifact-registry-1.1.10-1.x86_64.rpm`) на продуктивный сервер `v45gl0repo01rpm.csd.internal` и проверить работоспособность (включая `go`, `cargo`, `maven2`, `helm`, `nuget` и SSE `/api/v1/events/stream`).
+### Проверка `v1.1.10-2` на проде и публикация в Git
+1. На продуктивном сервере `v45gl0repo01rpm.csd.internal` переключить `redos-proxy` на `https://repo2.red-soft.ru/redos` (либо разрешить `*.cdn.yandex.net` на корп. прокси `v45mc5srwpprx.csd.internal:1010`), установить релиз `v1.1.10-2` (`dist/artifact-registry-1.1.10-2.x86_64.rpm`) и проверить кнопку «Проверить upstream» и `dnf update -y`.
 2. При готовности отправить локальные коммиты в Gitea (`git push`).
 
 ### Бэклог (после реализации основного функционала) — Docker-образ для развёртывания на ZimaOS

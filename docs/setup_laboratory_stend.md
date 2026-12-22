@@ -1,6 +1,6 @@
 # Развёртывание лабораторного стенда Artifact Registry (`repo.cisec.local`)
 
-Настоящий документ фиксирует структуру лабораторного стенда и все шаги по развёртыванию полного стека тестирования **Artifact Registry** (первично `v1.1.1`, обновлён до **`v1.1.10-1`**) на серверной ВМ под управлением **RED OS 8.0.3 (x86_64)**.
+Настоящий документ фиксирует структуру лабораторного стенда и все шаги по развёртыванию полного стека тестирования **Artifact Registry** (первично `v1.1.1`, обновлён до **`v1.1.10-2`**) на серверной ВМ под управлением **RED OS 8.0.3 (x86_64)**.
 
 ---
 
@@ -9,7 +9,7 @@
 ```mermaid
 flowchart LR
     Workstation["Рабочая станция инженера<br/>Web Browser + SSH/SCP<br/>hosts: 172.31.6.8 repo.cisec.local"] -->|HTTPS 443 / SSH 22| Server
-    ClientRpm["Клиентская АРМ №1 (ВМ)<br/>172.31.6.9 · RED OS 8.0.3<br/>dnf / pip / npm / docker / helm / go / cargo<br/>SELinux: Disabled · без firewalld"] -->|HTTPS 443 (TLS truststore)<br/>repo.cisec.local| Server["Сервер Artifact Registry (ВМ)<br/>172.31.6.8 · repo.cisec.local<br/>RED OS 8.0.3 · /opt (200 ГБ ext4)<br/>Nginx 1.30.7 → AR v1.1.10-1 (:8081)<br/>PostgreSQL 18.6 (:5432)"]
+    ClientRpm["Клиентская АРМ №1 (ВМ)<br/>172.31.6.9 · RED OS 8.0.3<br/>dnf / pip / npm / docker / helm / go / cargo<br/>SELinux: Disabled · без firewalld"] -->|HTTPS 443 (TLS truststore)<br/>repo.cisec.local| Server["Сервер Artifact Registry (ВМ)<br/>172.31.6.8 · repo.cisec.local<br/>RED OS 8.0.3 · /opt (200 ГБ ext4)<br/>Nginx 1.30.7 → AR v1.1.10-2 (:8081)<br/>PostgreSQL 18.6 (:5432)"]
     ClientApt["Клиентская АРМ №2 (ВМ)<br/>172.31.6.10 · astra-funtst<br/>Astra Linux 1.8.5 SE (x86_64)<br/>apt / dpkg / curl / python3"] -->|HTTPS 443<br/>repo.cisec.local| Server
     Server -->|HTTPS 443 outbound<br/>Proxy / Mirroring| Upstream["Внешние репозитории<br/>repo2.red-soft.ru, deb.debian.org,<br/>pypi.org, registry.npmjs.org, Docker Hub"]
 ```
@@ -18,7 +18,7 @@ flowchart LR
 
 | Узел | IP / FQDN | ОС и ресурсы | Роль и ключевое состояние |
 |---|---|---|---|
-| **Сервер Artifact Registry** | `172.31.6.8` / `repo.cisec.local` | RED OS 8.0.3 (`x86_64`), `2 vCPU`, `4 ГБ RAM`, `/` (`44 ГБ`) + `/opt` (`200 ГБ ext4`, `/dev/nvme0n2p1`) | **Nginx 1.30.7** (TLS 443 + HTTP→HTTPS 301) → **Artifact Registry `v1.1.10-1`** (`127.0.0.1:8081`, `/opt/artifact-registry`, 13 BlobStore: `default`, `astralinux`, `pypi`, `npm`, `docker`, `redos-nexus`, `apt-hosted`, `rpm-hosted`, `maven2`, `helm`, `nuget`, `go`, `cargo`; 20 репозиториев) + **PostgreSQL 18.6** (`127.0.0.1:5432`). SELinux `Disabled`, `firewalld` неактивен, включён анонимный доступ на чтение. |
+| **Сервер Artifact Registry** | `172.31.6.8` / `repo.cisec.local` | RED OS 8.0.3 (`x86_64`), `2 vCPU`, `4 ГБ RAM`, `/` (`44 ГБ`) + `/opt` (`200 ГБ ext4`, `/dev/nvme0n2p1`) | **Nginx 1.30.7** (TLS 443 + HTTP→HTTPS 301) → **Artifact Registry `v1.1.10-2`** (`127.0.0.1:8081`, `/opt/artifact-registry`, 13 BlobStore: `default`, `astralinux`, `pypi`, `npm`, `docker`, `redos-nexus`, `apt-hosted`, `rpm-hosted`, `maven2`, `helm`, `nuget`, `go`, `cargo`; 20 репозиториев) + **PostgreSQL 18.6** (`127.0.0.1:5432`). SELinux `Disabled`, `firewalld` неактивен, включён анонимный доступ на чтение. |
 | **Клиентская АРМ №1 (RPM)** | `172.31.6.9` | RED OS 8.0.3 (`x86_64`, обновлена с 8.0 через `redos-8.0-proxy`), `2 vCPU`, `2 ГБ RAM`, `/` (`46 ГБ`) | Клиентская ОС для тестирования (`dnf`, `pip`, `npm`, `docker-ce 29.9.3`, `helm 4.3.0`, `curl`). SELinux `Disabled`, `firewalld` удалён, `/etc/hosts` (`172.31.6.8 repo.cisec.local`), CA truststore, `/etc/yum.repos.d/RedOS-{Base,Updates}.repo` → `redos-8.0-proxy` (оригиналы в `/home/localadmin/yum.repos.d.backup/`), `python3-pip 25.1.1` (`~/.config/pip/pip.conf` + `~/.netrc` → `pypi-proxy`), `nodejs v26.13.0` + `npm 11.20.0` (`~/.npmrc` + PAT → `npm-proxy`), `docker` / `helm` (`docker login` / `helm registry login repo.cisec.local`). |
 | **Клиентская АРМ №2 (APT/DEB)** | `172.31.6.10` (`astra-funtst`) | Astra Linux `1.8.7` (`1.8_x86-64`, Variant `se`, обновлена с `1.8.5` через `astralinux-1.8-proxy`, ядро `6.12.95-1-generic`), `2 vCPU`, `1.9 GiB RAM` (+ `4 GiB` swap), диск `50 ГБ` LVM (`/` `15G`, `/home` `11G`, `/boot` `1G`) | Клиентская ОС для тестирования APT/DEB (`apt 2.6.1`, `dpkg 1.21.22`, `dpkg-deb`, `curl`, `wget`, `gpg`, `openssl`, `python3 3.11.2`). Переведена в `multi-user.target` без GUI и лишних пакетов, `firewalld`/`ufw`/`apparmor` неактивны, в `/etc/hosts` добавлено `172.31.6.8 repo.cisec.local`, самоподписной сертификат `repo.cisec.local.crt` добавлен в системный CA truststore, `/etc/apt/sources.list` переключён на `https://repo.cisec.local/repository/astralinux-1.8-proxy/{repository-main,repository-extended}/` (оригинал сохранён в `/home/localadmin/apt.sources.list.backup`). |
 
@@ -34,7 +34,7 @@ flowchart LR
 | **Том для ПО и BlobStore** | `/opt` (`/dev/nvme0n2p1`, `ext4`, `200 ГБ`, `defaults,noatime`) |
 | **СУБД** | **PostgreSQL 18.6** (`postgresql-18.service`, `127.0.0.1:5432`) |
 | **БД / Роль / Пароль** | `artifact_registry` / `registry` / `ArLabPg2026Strong91` |
-| **Приложение** | **Artifact Registry `1.1.10-1`** (`/opt/artifact-registry/bin/artifact-registry`, слушает `127.0.0.1:8081`, миграция БД `6`) |
+| **Приложение** | **Artifact Registry `1.1.10-2`** (`/opt/artifact-registry/bin/artifact-registry`, слушает `127.0.0.1:8081`, миграция БД `6`) |
 | **Каталог данных и BlobStore** | `/opt/artifact-registry/data` (BlobStore `default`: `/opt/artifact-registry/data/blobs/default`) |
 | **Лог приложения** | `/opt/artifact-registry/logs/registry.log` (JSON) |
 | **Reverse Proxy** | **Nginx `1.30.7`** (`80/TCP` → `301 HTTPS`, `443/TCP` TLS 1.2/1.3 + HTTP/2) |
@@ -520,10 +520,11 @@ sudo dnf install -y postgresql18-server.x86_64 postgresql18-contrib.x86_64 nginx
 ### Обновления `v1.1.6` – `v1.1.8-6` (2026-12-07 — 2026-12-14)
 - Применена миграция `00006_ssl_cert_metadata.sql`, установлены исправления TrustStore CA, автономный `/api/docs`, редактирование квот `BlobStore`, security hardening и этапы 0–5 аудита (`1.1.8-1`…`1.1.8-6`, `go1.27.5`).
 
-### Обновления `v1.1.8-7` – `v1.1.10-1` (2026-12-21)
+### Обновления `v1.1.8-7` – `v1.1.10-2` (2026-12-21 — 2026-12-22)
 - **`v1.1.8-7` / `v1.1.8-8`:** восстановлен `Flush()` на `errorCaptureWriter` для SSE `/api/v1/events/stream` и закрыт анонимный доступ к SSE (`401`).
 - **`v1.1.9`:** добавлены форматы `maven2`, `helm` classic и `nuget` v3 (+ `X-NuGet-ApiKey` и задачи `maven.rebuild-metadata`, `maven.remove-snapshots`, `helm.rebuild-index`).
 - **`v1.1.10`:** добавлены форматы `go` (`GOPROXY`) и `cargo` (Sparse HTTP Registry RFC 2789, прямой `Authorization: ar_pat_...`, задачи `go.rebuild-index`, `cargo.rebuild-index`); созданы и наполнены 5 BlobStore и 10 репозиториев (см. раздел 8.8).
 - **`v1.1.10-1`:** `POST /api/v1/security/tokens` возвращает `409 Conflict` на дубль имени PAT; `404` на `GET`/`HEAD /repository/*` логируются на уровне `DEBUG`.
+- **`v1.1.10-2`:** исправлен `proxy.go` (`final_url` в логах и `502 Bad Gateway` вместо `500` на неожиданные ответы upstream вроде `302 → *.cdn.yandex.net → 403`), добавлена реальная проверка доступности контента upstream (`POST /api/v1/repositories/{name}/check-upstream` + кнопка/модалка в UI), `favicon.ico`/`favicon.svg` и заголовок «Портал корпоративного репозитория». Проверено вживую на всех `proxy`/`mirroring`-репозиториях стенда (`redos-8.0-proxy` 4/4, `redos-nexus-mirror` 2/2, `astralinux-1.8-proxy` 4/4, `pypi-proxy` 2/2, `npm-proxy` 2/2, `dockerhub-proxy` 3/3, `maven2-proxy` 1/1, `helm-proxy` 2/2, `nuget-proxy` 2/2, `go-proxy` 1/1, `cargo-proxy` 3/3, `apt-hosted` → `400`).
 
 

@@ -256,6 +256,38 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 		return &struct{ Body *repository.Repository }{Body: updated}, nil
 	})
 
+	// Реальная проверка доступности контента upstream (proxy / mirroring)
+	huma.Register(api, huma.Operation{
+		OperationID: "repositories-check-upstream",
+		Method:      http.MethodPost,
+		Path:        "/api/v1/repositories/{name}/check-upstream",
+		Summary:     "Проверить доступность upstream-репозитория реальным получением контента (proxy / mirroring)",
+		Tags:        []string{"Repositories"},
+	}, func(ctx context.Context, in *struct {
+		Name string `path:"name"`
+	}) (*struct{ Body *repository.UpstreamCheckResult }, error) {
+		repo, err := s.repoRT.Manager.Get(in.Name)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		p, err := requirePerm(ctx, fmt.Sprintf("ar:repository-admin:%s:%s:read", repo.Format, repo.Name))
+		if err != nil {
+			return nil, err
+		}
+		res, err := repository.CheckUpstream(ctx, s.repoRT, repo)
+		if err != nil {
+			return nil, mapDomainErr(err)
+		}
+		status := "success"
+		if !res.OK {
+			status = "failure"
+		}
+		s.sec.RecordAudit(ctx, p.Username, "", "repository", "check-upstream", repo.Name, status, map[string]any{
+			"ok": res.OK, "steps": len(res.Steps), "duration_ms": res.DurationMs,
+		})
+		return &struct{ Body *repository.UpstreamCheckResult }{Body: res}, nil
+	})
+
 	// Пересборка индексов (метаданные формата + BrowseNode + SearchIndex)
 	huma.Register(api, huma.Operation{
 		OperationID: "repositories-rebuild-index",
