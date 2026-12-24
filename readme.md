@@ -4,9 +4,9 @@
 
 Поставляется в виде **единого статического бинарного файла** без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.10-2` (11 форматов)  
+> **Текущая версия:** `v1.1.10-7` (11 форматов)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
-> **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (`.deb`/`.rpm`)](docs/INSTALLATION.md) · [Внешние PostgreSQL и Nginx](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
+> **Документация:** [История изменений](CHANGELOG.md) · [Результаты тестирования](stresstest.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (`.deb`/`.rpm`)](docs/INSTALLATION.md) · [Внешние PostgreSQL и Nginx](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
 
 ---
 
@@ -234,10 +234,10 @@ artifact-registry/
 
 ```bash
 # Astra Linux / Debian / Ubuntu
-sudo apt install ./artifact-registry_1.1.10-2_amd64.deb
+sudo apt install ./artifact-registry_1.1.10-7_amd64.deb
 
 # RED OS / RHEL / Rocky Linux
-sudo dnf install ./artifact-registry-1.1.10-2.x86_64.rpm
+sudo dnf install ./artifact-registry-1.1.10-7.x86_64.rpm
 ```
 
 При установке из пакета файлы размещаются в `/opt/artifact-registry/` (`bin/`, `config.yaml`, `data/`, `logs/`), а юнит-файл — в `/lib/systemd/system/artifact-registry.service` (или `/usr/lib/systemd/system/artifact-registry.service`).
@@ -466,7 +466,9 @@ make clean           # Очистка ./bin и ./web/dist (с сохранени
 
 ## 8. Дорожная карта (`v2.0`)
 
-Текущий релиз **`v1.1.10-2`** (Фазы 0–4.5, Этап 5.4 — все **11 форматов** `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`, аудит `v1.1.8-1`–`v1.1.8-6`, хотфиксы SSE `v1.1.8-7`/`v1.1.8-8`, патчи `v1.1.10-1` и `v1.1.10-2` с `final_url`/`502`, проверкой доступности контента upstream, `favicon` и заголовком «Портал корпоративного репозитория») полностью завершён и проверен на лабораторном стенде (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
+**Проверка работоспособности системы:** все нагрузочные, security- и регрессионные проверки (включая реальных клиентов RED OS `8.0.3` и Astra Linux `1.8.7`) подтверждены отчётом [stresstest.md](stresstest.md).
+
+Текущий релиз **`v1.1.10-7`** (Фазы 0–4.5, Этап 5.4 — все **11 форматов** `raw`, `apt`, `rpm`, `pypi`, `npm`, `oci`, `maven2`, `helm` classic, `nuget` v3, `go`, `cargo`, аудит `v1.1.8-1`–`v1.1.8-6`, хотфиксы SSE `v1.1.8-7`/`v1.1.8-8`, патчи `v1.1.10-1`–`v1.1.10-7`: `final_url`/`502`, проверка доступности upstream, аудит `bottlenecks.md` P0/P1/P2, keyset-индексы `00007`, `logrotate`, `ParseMultipartForm(4<<20)` + `RemoveAll()` и `TMPDIR=/opt/artifact-registry/data/tmp`) полностью завершён и проверен на лабораторном стенде (`172.31.6.8` ↔ `172.31.6.9` / `172.31.6.10`). В следующей мажорной версии (**Фаза 5 / `v2.0`**, см. [docs/ROADMAP.md](docs/ROADMAP.md)) запланированы:
 
 - **OpenLDAP / LDAPv3 Realm:** интеграция с OpenLDAP / FreeIPA / Active Directory (`ldap`, `StartTLS`, `ldaps` через Custom TrustStore), маппинг LDAP-групп на роли RBAC, тест подключения и входа в UI, а также ролевая фильтрация событий SSE на общей шине `EventBus`.
 - **`S3BlobStore`:** объектное хранилище (AWS S3, MinIO, Ceph RGW, Yandex Object Storage) с Multipart Upload, SSE-S3/KMS и пакетным удалением.
