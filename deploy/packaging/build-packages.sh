@@ -51,8 +51,9 @@ mkdir -p \
   "${DEB_ROOT}/opt/artifact-registry/data/blobs/default" \
   "${DEB_ROOT}/opt/artifact-registry/logs" \
   "${DEB_ROOT}/lib/systemd/system" \
+  "${DEB_ROOT}/etc/logrotate.d" \
   "${DEB_ROOT}/usr/bin"
-chmod 0755 "${DEB_ROOT}" "${DEB_ROOT}/DEBIAN" "${DEB_ROOT}/opt" "${DEB_ROOT}/opt/artifact-registry" "${DEB_ROOT}/opt/artifact-registry/bin" "${DEB_ROOT}/lib" "${DEB_ROOT}/lib/systemd" "${DEB_ROOT}/lib/systemd/system" "${DEB_ROOT}/usr" "${DEB_ROOT}/usr/bin"
+chmod 0755 "${DEB_ROOT}" "${DEB_ROOT}/DEBIAN" "${DEB_ROOT}/opt" "${DEB_ROOT}/opt/artifact-registry" "${DEB_ROOT}/opt/artifact-registry/bin" "${DEB_ROOT}/lib" "${DEB_ROOT}/lib/systemd" "${DEB_ROOT}/lib/systemd/system" "${DEB_ROOT}/etc" "${DEB_ROOT}/etc/logrotate.d" "${DEB_ROOT}/usr" "${DEB_ROOT}/usr/bin"
 chmod 0750 "${DEB_ROOT}/opt/artifact-registry/data" "${DEB_ROOT}/opt/artifact-registry/data/blobs" "${DEB_ROOT}/opt/artifact-registry/data/blobs/default" "${DEB_ROOT}/opt/artifact-registry/logs"
 
 install -m 0755 "${BINARY_PATH}" "${DEB_ROOT}/opt/artifact-registry/bin/artifact-registry"
@@ -60,6 +61,7 @@ install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${DEB_ROOT}/opt/artifact-regi
 install -m 0640 "${SCRIPT_DIR}/config.yaml.example" "${DEB_ROOT}/opt/artifact-registry/config.yaml"
 sed -E "s|Artifact-Registry/[0-9][0-9A-Za-z._-]*|Artifact-Registry/${VERSION}|g" -i "${DEB_ROOT}/opt/artifact-registry/config.yaml"
 install -m 0644 "${SCRIPT_DIR}/artifact-registry.service" "${DEB_ROOT}/lib/systemd/system/artifact-registry.service"
+install -m 0644 "${SCRIPT_DIR}/artifact-registry.logrotate" "${DEB_ROOT}/etc/logrotate.d/artifact-registry"
 ln -sf "/opt/artifact-registry/bin/artifact-registry" "${DEB_ROOT}/usr/bin/artifact-registry"
 
 INSTALLED_SIZE_KB="$(du -sk "${DEB_ROOT}/opt" "${DEB_ROOT}/lib" "${DEB_ROOT}/usr" | awk '{s+=$1} END{print s}')"
@@ -84,6 +86,7 @@ EOF
 
 cat > "${DEB_ROOT}/DEBIAN/conffiles" <<'EOF'
 /opt/artifact-registry/config.yaml
+/etc/logrotate.d/artifact-registry
 EOF
 
 cat > "${DEB_ROOT}/DEBIAN/postinst" <<'EOF'
@@ -139,6 +142,7 @@ install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${SRC_DIR}/setup-instance.sh"
 install -m 0640 "${SCRIPT_DIR}/config.yaml.example" "${SRC_DIR}/config.yaml"
 sed -E "s|Artifact-Registry/[0-9][0-9A-Za-z._-]*|Artifact-Registry/${VERSION}|g" -i "${SRC_DIR}/config.yaml"
 install -m 0644 "${SCRIPT_DIR}/artifact-registry.service" "${SRC_DIR}/artifact-registry.service"
+install -m 0644 "${SCRIPT_DIR}/artifact-registry.logrotate" "${SRC_DIR}/artifact-registry.logrotate"
 
 cat > "${RPM_TOP}/SPECS/artifact-registry.spec" <<EOF
 %global debug_package %{nil}
@@ -175,12 +179,14 @@ mkdir -p %{buildroot}/opt/artifact-registry/bin
 mkdir -p %{buildroot}/opt/artifact-registry/data/blobs/default
 mkdir -p %{buildroot}/opt/artifact-registry/logs
 mkdir -p %{buildroot}/usr/lib/systemd/system
+mkdir -p %{buildroot}/etc/logrotate.d
 mkdir -p %{buildroot}/usr/bin
 
 install -m 0755 %{_sourcedir}/pkg/artifact-registry %{buildroot}/opt/artifact-registry/bin/artifact-registry
 install -m 0755 %{_sourcedir}/pkg/setup-instance.sh %{buildroot}/opt/artifact-registry/bin/setup-instance.sh
 install -m 0640 %{_sourcedir}/pkg/config.yaml %{buildroot}/opt/artifact-registry/config.yaml
 install -m 0644 %{_sourcedir}/pkg/artifact-registry.service %{buildroot}/usr/lib/systemd/system/artifact-registry.service
+install -m 0644 %{_sourcedir}/pkg/artifact-registry.logrotate %{buildroot}/etc/logrotate.d/artifact-registry
 ln -sf /opt/artifact-registry/bin/artifact-registry %{buildroot}/usr/bin/artifact-registry
 
 %pre
@@ -216,6 +222,7 @@ fi
 %dir %attr(0750,root,root) /opt/artifact-registry/data/blobs/default
 %dir %attr(0750,root,root) /opt/artifact-registry/logs
 /usr/lib/systemd/system/artifact-registry.service
+%config(noreplace) %attr(0644,root,root) /etc/logrotate.d/artifact-registry
 /usr/bin/artifact-registry
 EOF
 

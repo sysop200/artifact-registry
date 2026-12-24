@@ -1,17 +1,18 @@
 # Срез состояния разработки (Session Handoff) — Artifact Registry
 
-> **Дата среза:** 2026-12-22  
+> **Дата среза:** 2026-12-24  
 > **Проект:** `/home/nmv/Project/artifact-registry` (Go-модуль `artifact-registry`, лицензия `EPL-2.0`)  
 > **Git:** ветка `main`, remote `origin → https://git.cisec.ru/admin/artifact-registry.git` (**формат объектов Git: `objectformat = sha256`**)  
 > **Правило Git:** коммиты делаем **только локально** (`git push` не выполнять без явного указания пользователя). Тег `v1.1.8-6` (`f380788`) уже опубликован на `origin`.  
 > **Обязательный Security Gate перед каждым релизом (публичные сети):** перед фиксацией тега релиза обязательно прогонять тесты и проверки безопасности: `govulncheck ./...`, `gosec ./...`, `cd web && npm audit --audit-level=high`, security unit/regression тесты (`go test -race` на Anti-SSRF, Rate Limiting, `.deb` OOM-лимиты, Trusted Proxies/CSP/CORS/Metrics, Path Traversal, RBAC/Anonymous, маскирование секретов, SQLi/ReDoS) и live-проверку заголовков безопасности / авторизации на стенде.  
-> **Текущая точка:** **Релиз `v1.1.10-2` — исправление `500` → `502` / `final_url` на редиректах upstream, проверка доступности контента upstream для всех 11 форматов и косметика портала:**
+> **Текущая точка:** **Патч `v1.1.10-6` — закрыты все пункты аудита `bottlenecks.md` (P0/P1/P2), добавлены keyset-индексы `00007_search_keyset_indexes.sql` и `logrotate` в `.deb`/`.rpm` (после `v1.1.10-2`):**
 > - **Выявлена причина `HTTP 500` на проде (`redos-proxy` → `https://mirror.yandex.ru/redos`):** крупные `filelists.xml.zst` (`47,6 МБ` / `108,7 МБ`) уходили двойным `302`-редиректом на `*.cdn.yandex.net`, где запрос получал `HTTP 403`; код возвращал `500` вместо `502` и логировал исходный URL вместо конечного `final_url`.
 > - **`proxy.go`:** добавлен `final_url` в логи, неожиданные HTTP-статусы upstream и `DeadlineExceeded` оборачиваются в `ErrUpstreamUnavailable` (`502 Bad Gateway`).
 > - **Реальная проверка upstream (`POST /api/v1/repositories/{name}/check-upstream` + `UpstreamCheckModal`):** `DoWithRedirectTrace` + пробы реальных метаданных/фрагментов (`Range: bytes=0-63`) для `proxy` и `mirroring` по всем 11 форматам; проверено вживую на стенде `172.31.6.8` (вкл. фикс `DurationMs` и префикса `library/` для Docker Hub).
 > - **Портал:** `web/public/favicon.ico` (`16`/`32`/`48`), `web/public/favicon.svg`, `<title>Портал корпоративного репозитория</title>`.
 > - Собран RPM-пакет `dist/artifact-registry-1.1.10-2.x86_64.rpm` и `dist/SHA256SUMS-1.1.10-2` (`.deb` для лабы не требовался); стенд `172.31.6.8` обновлён до **`1.1.10-2`**.
-> - На лабораторном стенде `172.31.6.8` активны все 20 репозиториев (включая наполненные `maven2`, `helm`, `nuget`, `go`, `cargo` в отдельных BlobStore).
+> - На лабораторном стенде `172.31.6.8` активны все 20 репозиториев (включая наполненные `maven2`, `helm`, `nuget`, `go`, `cargo` в отдельных BlobStore), бинарник обновлён до **`1.1.10-6`** (`max_conns: 40`, `/etc/logrotate.d/artifact-registry`).
+- **Аудит `2026-12-24`:** локальные коммиты `211b5fe` (`v1.1.10-3`, P0), `fffed0e` (`v1.1.10-4`, P1), `0e9f5bf` (`v1.1.10-5`, P2) и `v1.1.10-6` (`00007_search_keyset_indexes.sql`, `logrotate` в `build-packages.sh`). Каталог `docs/audit/` из коммитов исключён.
 > - **Ролевая фильтрация событий SSE** на общей шине `EventBus` перенесена в **Этап 5.2 (OpenLDAP / LDAPv3 Realm)**.
 > - **Docker-образ / ZimaOS** перенесён в бэклог до реализации основного функционала.
 > **Продуктивная среда пользователя (`v45gl0repo01rpm.csd.internal`, `10.227.5.52`):** работает за Nginx TLS и корпоративным прокси `v45mc5srwpprx.csd.internal:1010` (`NN-Sub-CS-Ext.crt`), два физических диска под BlobStore (`/opt/mirror` и `/opt/mirror/RedOS` через `systemd` drop-in `ReadWritePaths=` / `RequiresMountsFor=`). **Текущий шаг пользователя:** переключить `redos-proxy` на `https://repo2.red-soft.ru/redos` (или разрешить `*.cdn.yandex.net` на прокси) и обновить продуктивный сервер до **`v1.1.10-2`** (`artifact-registry-1.1.10-2.x86_64.rpm`).
@@ -102,7 +103,7 @@ readme.md                              — Главная страница Git-�
 CHANGELOG.md                           — История изменений по версиям (начиная с v1.0.0)
 manuals/                               — Шаблон автономной HTML+CSS инструкции администратора (index.html, styles.css, images/) — к доработке в Этапе 5.7
 internal/
-  api/                                 — server.go (AppVersion="1.1.10-2"), apidocs.go, middleware.go, repositories.go, operations.go
+  api/                                 — server.go (AppVersion="1.1.10-6"), apidocs.go, middleware.go, repositories.go, operations.go
   app/                                 — app.go (сборка зависимостей), lifecycle.go (9 фаз)
   blobstore/                           — blobstore.go (интерфейс BlobStore), manager.go, file/ (FileBlobStore)
   cleanup/                             — Cleanup Policies, Preview, CSV Dry-Run
@@ -178,8 +179,10 @@ web/src/                               — React 19 SPA (api/client.ts, componen
 
 Рекомендуемый порядок реализации Фазы 5 (сверяться с [docs/TECHNICAL_SPEC_GO.md](TECHNICAL_SPEC_GO.md)):
 
-### Этап 5.1 — Миграция БД `00007_v2_extensions.sql` и базовые структуры
+### Этап 5.1 — Миграция БД `00008_v2_extensions.sql` и базовые структуры
+*(Примечание: `00007_search_keyset_indexes.sql` уже использована в `v1.1.10-6` для составных B-tree индексов keyset-пагинации поиска.)*
 - Добавить таблицы/колонки для `ldap_connections` (хост, порт, протокол `ldap`/`ldaps`/`starttls`, bind DN, зашифрованный bind password через `SecretBox`, `base_dn`, фильтры пользователей/групп, маппинг групп → роли, приоритет, включённость) и при необходимости настройки S3/HA.
+- **ToDo — Декомпозиция крупных файлов (>950 строк):** разбить по ответственностям `internal/security/service.go`, `internal/api/server.go`, `internal/api/operations.go`, `internal/repository/upstream_check.go`, `internal/repository/content.go`, `internal/repository/manager.go`, `internal/mirror/service.go`.
 - Обновить `AppVersion` на `"2.0.0"` на финальном шаге сборки Фазы 5.
 
 ### Этап 5.2 — OpenLDAP / LDAPv3 Realm (`internal/security/ldap/`)

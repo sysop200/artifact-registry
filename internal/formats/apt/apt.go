@@ -157,7 +157,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 		filename := ""
 		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
 			r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
-			if err := r.ParseMultipartForm(128 << 20); err != nil {
+			if err := r.ParseMultipartForm(32 << 20); err != nil {
 				http.Error(w, "invalid multipart form: "+err.Error(), http.StatusBadRequest)
 				return
 			}

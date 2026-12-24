@@ -20,6 +20,34 @@
 
 ---
 
+## [1.1.10-6] — 2026-12-24
+
+### Добавлено и улучшено (по итогам аудита `bottlenecks.md`)
+- **P0 (`211b5fe`, `v1.1.10-3`):**
+  - потоковый `npm.HandleUpload` во временный файл (хэши `SHA-1`/`SHA-512` и чтение `package/package.json` без `io.ReadAll` на `256 MiB`);
+  - `ParseMultipartForm(32<<20)` с выгрузкой остатка на диск и семафором одновременных загрузок (`uploadSem = 8`, `429` + `Retry-After: 5`);
+  - Argon2id `m=32 MiB, t=3, p=1` для новых хэшей (обратная совместимость со старыми PHC `m=64 MiB, p=4`), глобальный семафор `4..16`, per-IP лимит одновременных расчётов `2` (`ErrArgonBusy` → `429`) и таймаут ожидания `5 с`;
+  - семафоры тяжёлых задач (`heavySem = 2`, `mirrorSem = 1`), `maxConcurrentSyncs = 2` (`429`), rate limit `tasks-run` (`6/мин`), выделенное соединение `pgx.ConnectConfig` для advisory lock **без фолбэка «без блокировки»**.
+- **P1 (`fffed0e`, `v1.1.10-4`):**
+  - `otter`-кэш горячих метаданных прокси (`metaCache`, 10 000 записей, TTL до `60 с`, инвалидация по `CacheToken`, `InvalidateRepository` и событиям `asset.stored`/`asset.deleted`, Prometheus hit/miss);
+  - keyset-пагинация поиска (`k:...`) для `SearchComponents` и `SearchAssets` с обратной совместимостью по offset-токенам (`internal/search/cursor_test.go`);
+  - outbound `MaxConnsPerHost: 64`, `ResponseHeaderTimeout: 30s`, отдельный `downloadClient` (`DoStream`, `Timeout: 0`) для скачивания тел в `ProxyEngine` и `mirror.Fetcher`;
+  - бенчмарк хэшей (`hash_bench_test.go`: 4 хэша `112.87 MB/s` vs SHA-256 `291.63 MB/s`; все 4 оставлены для совместимости `apt`/`maven2`/`mirror`/`search`);
+  - дефолт `database.max_conns` поднят с `25` до `40` + Prometheus-метрики пула `artifact_registry_db_pool_*`.
+- **P2 (`0e9f5bf`, `v1.1.10-5`):**
+  - кэширование SPA `index.html` в памяти с `ETag`/`If-None-Match` (`304`) и `Cache-Control: no-cache`;
+  - таймаут `5 с` и логирование числа восстановленных строк в `RecoverInterruptedRuns`;
+  - `http.Server.MaxHeaderBytes = 32 KiB` и лимиты API (`search` `60/мин`, `mirror-sync` `6/мин`, `auth-logout` `30/мин`);
+  - лимит одновременных SSE-подписчиков `maxSSESubscribers = 200` (`503` при превышении) и `internal/events/bus_test.go`;
+  - шаблон ротации логов `deploy/packaging/artifact-registry.logrotate` (установлен в `/etc/logrotate.d/artifact-registry` на стенде `172.31.6.8`).
+- **Индексы и упаковка (`v1.1.10-6`):**
+  - SQL-миграция **`00007_search_keyset_indexes.sql`** (составные B-tree индексы `idx_search_keyset_modified` и `idx_assets_keyset_updated` под keyset-сортировку поиска; миграция Фазы 5 перенесена на `00008_v2_extensions.sql`);
+  - шаблон `/etc/logrotate.d/artifact-registry` включён в `.deb` и `.rpm` пакеты (`deploy/packaging/build-packages.sh`);
+  - по результатам `gosec` (Security Gate) дополнительно снижен буфер `ParseMultipartForm` до `32 << 20` в `internal/formats/pypi/pypi.go` и `internal/formats/apt/apt.go`;
+  - в `docs/ROADMAP.md` и `docs/SESSION_HANDOFF.md` добавлен ToDo Фазы 5 по декомпозиции крупных файлов (>950 строк).
+
+---
+
 ## [1.1.10-2] — 2026-12-22
 
 ### Исправлено (ошибка `HTTP 500` при редиректах `mirror.yandex.ru` → `*.cdn.yandex.net`)
