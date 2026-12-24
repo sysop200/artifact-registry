@@ -6,7 +6,7 @@
 
 > **Текущая версия:** `v1.1.10-2` (11 форматов)  
 > **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
-> **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (общая)](docs/INSTALLATION.md) · [Установка (RHEL + удалённая БД)](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md) · [Лабораторный стенд](docs/setup_laboratory_stend.md)
+> **Документация:** [История изменений](CHANGELOG.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (`.deb`/`.rpm`)](docs/INSTALLATION.md) · [Внешние PostgreSQL и Nginx](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
 
 ---
 
@@ -189,20 +189,14 @@ artifact-registry/
 │   └── config.example.yaml        # Пример конфигурации сервера
 ├── deploy/
 │   ├── dev/docker-compose.yml     # PostgreSQL 16 + MinIO для локальной разработки
-│   ├── packaging/                 # Сборка пакетов .deb/.rpm, config.yaml.example, setup-instance.sh
-│   └── systemd/                   # Юнит-файл systemd (artifact-registry.service)
+│   ├── packaging/                 # Сборка пакетов .deb/.rpm, config.yaml.example, setup-instance.sh, logrotate
 ├── docs/
 │   ├── adr/                       # Архитектурные решения (ADR-001: Dependency Firewall)
-│   ├── audit/                     # Отчёт аудита кода, план рефакторинга и трекер этапов
-│   ├── images/                    # Скриншоты веб-интерфейса
 │   ├── TECHNICAL_SPEC_GO.md       # Полное техническое задание (редакция v2.0)
 │   ├── ROADMAP.md                 # Дорожная карта разработки
-│   ├── INSTALLATION.md            # Подробное руководство по установке, Nginx TLS и бэкапам
-│   ├── standalone_install/        # Конфиги и инструкция для RHEL/РЕД ОС + удалённый PostgreSQL
-│   ├── setup_laboratory_stend.md  # Документация лабораторного стенда и результатов приёмки
-│   ├── PREPROD_TESTING_PLAN.md    # Приёмочный план тестирования всех 11 форматов
-│   ├── SESSION_HANDOFF.md         # Срез состояния разработки
-│   └── install-artifact-registry.sh # Скрипт автоматической установки, обновления и очистки
+│   ├── INSTALLATION.md            # Руководство по пакетной установке, Nginx TLS и бэкапам
+│   ├── standalone_install/        # Конфиги подключения внешних PostgreSQL и Nginx (init-db.sql, nginx conf)
+│   └── PREPROD_TESTING_PLAN.md    # Приёмочный план тестирования всех 11 форматов
 ├── manuals/                       # Шаблон автономной HTML-инструкции администратора (к доработке в v2.0)
 ├── CHANGELOG.md                   # История изменений по версиям
 ├── internal/
