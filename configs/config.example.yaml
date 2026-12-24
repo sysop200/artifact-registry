@@ -1,4 +1,4 @@
-# Конфигурация Artifact Registry v1.1.10-3 (все значения можно переопределить через переменные окружения AR_*)
+# Конфигурация Artifact Registry v1.1.10-4 (все значения можно переопределить через переменные окружения AR_*)
 server:
   host: "0.0.0.0"
   port: 8081
@@ -25,7 +25,7 @@ server:
 
 database:
   dsn: "postgres://registry:registry_dev_password@127.0.0.1:5432/artifact_registry?sslmode=disable"
-  max_conns: 25
+  max_conns: 40
   min_conns: 2
   max_conn_lifetime: "30m"
   max_conn_idle_time: "5m"
@@ -50,7 +50,7 @@ security:
 outbound:
   timeout: "60s"
   dial_timeout: "15s"
-  user_agent: "Artifact-Registry/1.1.10-3"
+  user_agent: "Artifact-Registry/1.1.10-4"
   # Anti-SSRF: 169.254.169.254 заблокирован всегда; приватные подсети разрешаются только через белый список CIDR
   allow_private_cidrs: []
   allow_loopback: false

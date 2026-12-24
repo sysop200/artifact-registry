@@ -270,6 +270,7 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 				contentSvc.Close()
 				return err
 			}
+			proxyEng.SetEventBus(a.Bus)
 			browseSvc := repository.NewBrowseService(a.DB, a.Bus, logger)
 			searchSvc := search.NewService(a.DB, repoMgr, a.Bus, cfg.Server.BaseURL, logger)
 

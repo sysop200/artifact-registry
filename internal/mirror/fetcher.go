@@ -196,7 +196,7 @@ func (f *Fetcher) DownloadToTempFile(
 		}
 		f.applyAuth(req)
 
-		resp, err := f.httpClient.Do(req)
+		resp, err := f.httpClient.DoStream(req)
 		if err != nil {
 			lastErr = err
 			continue

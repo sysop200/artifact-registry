@@ -17,12 +17,65 @@ import (
 	"time"
 
 	"artifact-registry/internal/config"
+	"artifact-registry/internal/database"
 	"artifact-registry/internal/security"
 
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
+
+type dbPoolCollector struct {
+	db              *database.DB
+	acquiredDesc    *prometheus.Desc
+	idleDesc        *prometheus.Desc
+	totalDesc       *prometheus.Desc
+	maxDesc         *prometheus.Desc
+	acquireCount    *prometheus.Desc
+	emptyAcquire    *prometheus.Desc
+	acquireDuration *prometheus.Desc
+}
+
+func (c *dbPoolCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- c.acquiredDesc
+	ch <- c.idleDesc
+	ch <- c.totalDesc
+	ch <- c.maxDesc
+	ch <- c.acquireCount
+	ch <- c.emptyAcquire
+	ch <- c.acquireDuration
+}
+
+func (c *dbPoolCollector) Collect(ch chan<- prometheus.Metric) {
+	if c.db == nil || c.db.Pool == nil {
+		return
+	}
+	st := c.db.Pool.Stat()
+	ch <- prometheus.MustNewConstMetric(c.acquiredDesc, prometheus.GaugeValue, float64(st.AcquiredConns()))
+	ch <- prometheus.MustNewConstMetric(c.idleDesc, prometheus.GaugeValue, float64(st.IdleConns()))
+	ch <- prometheus.MustNewConstMetric(c.totalDesc, prometheus.GaugeValue, float64(st.TotalConns()))
+	ch <- prometheus.MustNewConstMetric(c.maxDesc, prometheus.GaugeValue, float64(st.MaxConns()))
+	ch <- prometheus.MustNewConstMetric(c.acquireCount, prometheus.CounterValue, float64(st.AcquireCount()))
+	ch <- prometheus.MustNewConstMetric(c.emptyAcquire, prometheus.CounterValue, float64(st.EmptyAcquireCount()))
+	ch <- prometheus.MustNewConstMetric(c.acquireDuration, prometheus.CounterValue, st.AcquireDuration().Seconds())
+}
+
+func registerDBPoolMetrics(db *database.DB) {
+	if db == nil || db.Pool == nil {
+		return
+	}
+	col := &dbPoolCollector{
+		db:              db,
+		acquiredDesc:    prometheus.NewDesc("artifact_registry_db_pool_acquired_conns", "Число занятых соединений пула PostgreSQL", nil, nil),
+		idleDesc:        prometheus.NewDesc("artifact_registry_db_pool_idle_conns", "Число свободных соединений пула PostgreSQL", nil, nil),
+		totalDesc:       prometheus.NewDesc("artifact_registry_db_pool_total_conns", "Общее число открытых соединений пула PostgreSQL", nil, nil),
+		maxDesc:         prometheus.NewDesc("artifact_registry_db_pool_max_conns", "Максимальный размер пула PostgreSQL", nil, nil),
+		acquireCount:    prometheus.NewDesc("artifact_registry_db_pool_acquire_total", "Общее число захватов соединения из пула PostgreSQL", nil, nil),
+		emptyAcquire:    prometheus.NewDesc("artifact_registry_db_pool_empty_acquire_total", "Число захватов с ожиданием свободного соединения PostgreSQL", nil, nil),
+		acquireDuration: prometheus.NewDesc("artifact_registry_db_pool_acquire_duration_seconds_total", "Суммарное время ожидания соединения из пула PostgreSQL", nil, nil),
+	}
+	_ = prometheus.Register(col)
+}
 
 type ctxKey string
 

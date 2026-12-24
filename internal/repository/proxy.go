@@ -13,20 +13,41 @@ import (
 	"sync"
 	"time"
 
+	"artifact-registry/internal/events"
 	"artifact-registry/internal/httpclient"
 
 	"github.com/google/uuid"
 	"github.com/maypok86/otter"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"golang.org/x/sync/singleflight"
+)
+
+var (
+	proxyMetaCacheHits = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "artifact_registry_proxy_meta_cache_hits_total",
+		Help: "Количество попаданий в in-memory кэш метаданных прокси-репозиториев",
+	})
+	proxyMetaCacheMisses = promauto.NewCounter(prometheus.CounterOpts{
+		Name: "artifact_registry_proxy_meta_cache_misses_total",
+		Help: "Количество промахов in-memory кэша метаданных прокси-репозиториев",
+	})
 )
 
 const (
 	autoBlockInitialBackoff = 40 * time.Second
 	autoBlockMaxBackoff     = 1 * time.Hour
 	autoBlockThreshold      = 2 // количество последовательных сбоев для включения Auto-Block
+	metaCacheMaxTTL         = 60 * time.Second
 )
 
 type negCacheEntry struct {
+	cacheToken string
+	expiresAt  time.Time
+}
+
+type metaCacheEntry struct {
+	asset      *AssetWithBlob
 	cacheToken string
 	expiresAt  time.Time
 }
@@ -45,8 +66,9 @@ type ProxyEngine struct {
 	client  *httpclient.Client
 	logger  *slog.Logger
 
-	sf       singleflight.Group
-	negCache otter.Cache[string, negCacheEntry]
+	sf        singleflight.Group
+	negCache  otter.Cache[string, negCacheEntry]
+	metaCache otter.Cache[string, metaCacheEntry]
 
 	abMu   sync.RWMutex
 	blocks map[uuid.UUID]*autoBlockState
@@ -57,21 +79,44 @@ func NewProxyEngine(mgr *Manager, content *ContentService, client *httpclient.Cl
 	if err != nil {
 		return nil, fmt.Errorf("init negative cache: %w", err)
 	}
+	mc, err := otter.MustBuilder[string, metaCacheEntry](10_000).Build()
+	if err != nil {
+		nc.Close()
+		return nil, fmt.Errorf("init meta cache: %w", err)
+	}
 	pe := &ProxyEngine{
-		manager:  mgr,
-		content:  content,
-		client:   client,
-		logger:   logger,
-		negCache: nc,
-		blocks:   make(map[uuid.UUID]*autoBlockState),
+		manager:   mgr,
+		content:   content,
+		client:    client,
+		logger:    logger,
+		negCache:  nc,
+		metaCache: mc,
+		blocks:    make(map[uuid.UUID]*autoBlockState),
 	}
 	mgr.SetProxyHooks(pe.Status, pe.InvalidateRepository)
 	return pe, nil
 }
 
-// Close освобождает ресурсы кэша.
+// SetEventBus подписывает кэш метаданных на события обновления/удаления ассетов для немедленной инвалидации.
+func (p *ProxyEngine) SetEventBus(bus *events.Bus) {
+	if bus == nil {
+		return
+	}
+	invalidate := func(ev events.Event) {
+		payload, ok := ev.Payload.(AssetEventPayload)
+		if !ok || payload.Path == "" {
+			return
+		}
+		p.metaCache.Delete(payload.RepositoryID.String() + ":" + payload.Path)
+	}
+	bus.Subscribe("asset.stored", invalidate)
+	bus.Subscribe("asset.deleted", invalidate)
+}
+
+// Close освобождает ресурсы кэшей.
 func (p *ProxyEngine) Close() {
 	p.negCache.Close()
+	p.metaCache.Close()
 }
 
 // Status возвращает текущее состояние Auto-Block для proxy-репозитория.
@@ -101,9 +146,46 @@ func (p *ProxyEngine) InvalidateRepository(repoID uuid.UUID) {
 	p.abMu.Lock()
 	delete(p.blocks, repoID)
 	p.abMu.Unlock()
-	// Negative cache записи также проверяют repo.CacheToken, поэтому при смене cache_token
+	// Negative cache и meta cache записи также проверяют repo.CacheToken, поэтому при смене cache_token
 	// старые записи автоматически перестают действовать; дополнительно очищаем для экономии памяти.
 	p.negCache.Clear()
+	p.metaCache.Clear()
+}
+
+func (p *ProxyEngine) metaCacheTTL(repo *Repository, isMetadata bool) time.Duration {
+	if repo.Config.Proxy == nil {
+		return 0
+	}
+	maxAgeMin := repo.Config.Proxy.ContentMaxAgeMinutes
+	if isMetadata {
+		maxAgeMin = repo.Config.Proxy.MetadataMaxAgeMinutes
+	}
+	if maxAgeMin == 0 {
+		return 0
+	}
+	if maxAgeMin < 0 {
+		return metaCacheMaxTTL
+	}
+	ttl := time.Duration(maxAgeMin) * time.Minute
+	if ttl > metaCacheMaxTTL {
+		return metaCacheMaxTTL
+	}
+	return ttl
+}
+
+func (p *ProxyEngine) putMetaCache(repo *Repository, cleanPath string, ab *AssetWithBlob, isMetadata bool) {
+	if ab == nil {
+		return
+	}
+	ttl := p.metaCacheTTL(repo, isMetadata)
+	if ttl <= 0 {
+		return
+	}
+	p.metaCache.Set(repo.ID.String()+":"+cleanPath, metaCacheEntry{
+		asset:      ab,
+		cacheToken: repo.CacheToken,
+		expiresAt:  time.Now().UTC().Add(ttl),
+	})
 }
 
 // ProxyFetchOptions задаёт форматные параметры при проксировании.
@@ -126,11 +208,22 @@ func (p *ProxyEngine) Fetch(ctx context.Context, repo *Repository, assetPath, ra
 		return nil, ErrInvalidPath
 	}
 
-	// 1. Проверяем локальный кэш в БД
+	// 1. Проверяем in-memory кэш горячих метаданных, затем локальный кэш в БД
+	metaKey := repo.ID.String() + ":" + cleanPath
+	if entry, ok := p.metaCache.Get(metaKey); ok {
+		if entry.cacheToken == repo.CacheToken && time.Now().UTC().Before(entry.expiresAt) && p.isFresh(repo, entry.asset, opts.IsMetadata) {
+			proxyMetaCacheHits.Inc()
+			return entry.asset, nil
+		}
+		p.metaCache.Delete(metaKey)
+	}
+	proxyMetaCacheMisses.Inc()
+
 	cached, cacheErr := p.content.GetAssetByPath(ctx, repo.ID, cleanPath)
 	hasCached := cacheErr == nil && cached != nil
 
 	if hasCached && p.isFresh(repo, cached, opts.IsMetadata) {
+		p.putMetaCache(repo, cleanPath, cached, opts.IsMetadata)
 		return cached, nil
 	}
 
@@ -287,7 +380,14 @@ func (p *ProxyEngine) fetchFromUpstream(
 		}
 	}
 
-	resp, err := p.client.Do(req)
+	var (
+		resp *http.Response
+	)
+	if opts.IsMetadata {
+		resp, err = p.client.Do(req)
+	} else {
+		resp, err = p.client.DoStream(req)
+	}
 	if err != nil {
 		p.recordUpstreamFailure(repo, err)
 		if cached != nil {
@@ -327,6 +427,7 @@ func (p *ProxyEngine) fetchFromUpstream(
 		_ = p.content.UpdateAssetAttributes(ctx, cached.Asset.ID, patch)
 		cached.Asset.Attributes["last_verified"] = nowStr
 		cached.Asset.Attributes["cache_token"] = repo.CacheToken
+		p.putMetaCache(repo, cleanPath, cached, opts.IsMetadata)
 		return cached, nil
 	}
 
@@ -428,5 +529,6 @@ func (p *ProxyEngine) fetchFromUpstream(
 		}
 		return nil, err
 	}
+	p.putMetaCache(repo, cleanPath, stored, opts.IsMetadata)
 	return stored, nil
 }

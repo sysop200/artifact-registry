@@ -290,6 +290,84 @@ func decodeOffsetToken(tok string) int {
 	return n
 }
 
+const keysetTokenPrefix = "k:"
+
+type componentCursor struct {
+	T  string `json:"t"`
+	N  string `json:"n"`
+	ID string `json:"id"`
+}
+
+type assetCursor struct {
+	T  string `json:"t"`
+	P  string `json:"p"`
+	ID string `json:"id"`
+}
+
+func encodeComponentCursor(t time.Time, name string, id uuid.UUID) string {
+	raw, _ := json.Marshal(componentCursor{
+		T:  t.UTC().Format(time.RFC3339Nano),
+		N:  name,
+		ID: id.String(),
+	})
+	return keysetTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeComponentCursor(tok string) (time.Time, string, uuid.UUID, bool) {
+	if !strings.HasPrefix(tok, keysetTokenPrefix) {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(tok, keysetTokenPrefix))
+	if err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	var c componentCursor
+	if err := json.Unmarshal(b, &c); err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	tm, err := time.Parse(time.RFC3339Nano, c.T)
+	if err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	id, err := uuid.Parse(c.ID)
+	if err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	return tm, c.N, id, true
+}
+
+func encodeAssetCursor(t time.Time, path string, id uuid.UUID) string {
+	raw, _ := json.Marshal(assetCursor{
+		T:  t.UTC().Format(time.RFC3339Nano),
+		P:  path,
+		ID: id.String(),
+	})
+	return keysetTokenPrefix + base64.RawURLEncoding.EncodeToString(raw)
+}
+
+func decodeAssetCursor(tok string) (time.Time, string, uuid.UUID, bool) {
+	if !strings.HasPrefix(tok, keysetTokenPrefix) {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(tok, keysetTokenPrefix))
+	if err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	var c assetCursor
+	if err := json.Unmarshal(b, &c); err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	tm, err := time.Parse(time.RFC3339Nano, c.T)
+	if err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	id, err := uuid.Parse(c.ID)
+	if err != nil {
+		return time.Time{}, "", uuid.Nil, false
+	}
+	return tm, c.P, id, true
+}
+
 func encodeOffsetToken(offset int) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(strconv.Itoa(offset)))
 }
@@ -307,7 +385,11 @@ func (s *Service) SearchComponents(ctx context.Context, p *security.Principal, q
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	offset := decodeOffsetToken(q.ContinuationToken)
+	curT, curName, curID, hasKeyset := decodeComponentCursor(q.ContinuationToken)
+	offset := 0
+	if !hasKeyset {
+		offset = decodeOffsetToken(q.ContinuationToken)
+	}
 
 	args := []any{allowed}
 	where := []string{"si.repository_id = ANY($1)"}
@@ -345,17 +427,30 @@ func (s *Service) SearchComponents(ctx context.Context, p *security.Principal, q
 		))
 	}
 
+	if hasKeyset {
+		phT := addArg(curT)
+		phN := addArg(curName)
+		phID := addArg(curID)
+		where = append(where, fmt.Sprintf(
+			"(si.last_modified < %s OR (si.last_modified = %s AND (si.name > %s OR (si.name = %s AND si.component_id > %s))))",
+			phT, phT, phN, phN, phID,
+		))
+	}
+
 	phLimit := addArg(limit + 1)
-	phOffset := addArg(offset)
+	offsetClause := ""
+	if !hasKeyset && offset > 0 {
+		offsetClause = " OFFSET " + addArg(offset)
+	}
 
 	sqlQuery := fmt.Sprintf(`
 		SELECT si.component_id, si.repository_id, si.repository_name, si.format,
 		       si.namespace, si.name, si.version, si.prerelease, si.format_attrs, si.last_modified
 		FROM search_index si
 		WHERE %s
-		ORDER BY si.last_modified DESC, si.name ASC
-		LIMIT %s OFFSET %s
-	`, strings.Join(where, " AND "), phLimit, phOffset)
+		ORDER BY si.last_modified DESC, si.name ASC, si.component_id ASC
+		LIMIT %s%s
+	`, strings.Join(where, " AND "), phLimit, offsetClause)
 
 	rows, err := s.db.Pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
@@ -390,7 +485,8 @@ func (s *Service) SearchComponents(ctx context.Context, p *security.Principal, q
 	if len(items) > limit {
 		items = items[:limit]
 		compIDs = compIDs[:limit]
-		nextTok = encodeOffsetToken(offset + limit)
+		last := items[limit-1]
+		nextTok = encodeComponentCursor(last.LastModified, last.Name, last.ID)
 	}
 
 	if len(compIDs) > 0 {
@@ -462,7 +558,11 @@ func (s *Service) SearchAssets(ctx context.Context, p *security.Principal, q Que
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	offset := decodeOffsetToken(q.ContinuationToken)
+	curT, curPath, curID, hasKeyset := decodeAssetCursor(q.ContinuationToken)
+	offset := 0
+	if !hasKeyset {
+		offset = decodeOffsetToken(q.ContinuationToken)
+	}
 
 	args := []any{allowed}
 	where := []string{"a.repository_id = ANY($1)"}
@@ -507,8 +607,21 @@ func (s *Service) SearchAssets(ctx context.Context, p *security.Principal, q Que
 		))
 	}
 
+	if hasKeyset {
+		phT := addArg(curT)
+		phP := addArg(curPath)
+		phID := addArg(curID)
+		where = append(where, fmt.Sprintf(
+			"(a.updated_at < %s OR (a.updated_at = %s AND (a.path > %s OR (a.path = %s AND a.id > %s))))",
+			phT, phT, phP, phP, phID,
+		))
+	}
+
 	phLimit := addArg(limit + 1)
-	phOffset := addArg(offset)
+	offsetClause := ""
+	if !hasKeyset && offset > 0 {
+		offsetClause = " OFFSET " + addArg(offset)
+	}
 
 	sqlQuery := fmt.Sprintf(`
 		SELECT a.id, a.repository_id, r.name, r.format, a.component_id, a.asset_blob_id,
@@ -519,9 +632,9 @@ func (s *Service) SearchAssets(ctx context.Context, p *security.Principal, q Que
 		JOIN asset_blobs ab ON ab.id = a.asset_blob_id
 		LEFT JOIN components c ON c.id = a.component_id
 		WHERE %s
-		ORDER BY a.updated_at DESC, a.path ASC
-		LIMIT %s OFFSET %s
-	`, strings.Join(where, " AND "), phLimit, phOffset)
+		ORDER BY a.updated_at DESC, a.path ASC, a.id ASC
+		LIMIT %s%s
+	`, strings.Join(where, " AND "), phLimit, offsetClause)
 
 	rows, err := s.db.Pool.Query(ctx, sqlQuery, args...)
 	if err != nil {
@@ -558,7 +671,8 @@ func (s *Service) SearchAssets(ctx context.Context, p *security.Principal, q Que
 	var nextTok string
 	if len(items) > limit {
 		items = items[:limit]
-		nextTok = encodeOffsetToken(offset + limit)
+		last := items[limit-1]
+		nextTok = encodeAssetCursor(last.UpdatedAt, last.Path, last.ID)
 	}
 	if items == nil {
 		items = []repository.Asset{}

@@ -31,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.10-3"
+var AppVersion = "1.1.10-4"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -86,6 +86,7 @@ func NewServer(
 		uploadSem: make(chan struct{}, 8),
 	}
 	s.buildRouter()
+	registerDBPoolMetrics(db)
 	// Глобальные http.Server.ReadTimeout/WriteTimeout намеренно не заданы, чтобы не обрывать потоковое
 	// скачивание многогигабайтных артефактов и длительные SSE-подключения (/api/v1/events/stream).
 	// Защита от slowloris обеспечивается ReadHeaderTimeout, IdleTimeout и bodyReadTimeoutMiddleware.

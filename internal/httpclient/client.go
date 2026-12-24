@@ -102,6 +102,7 @@ func ParseCIDRs(entries []string) ([]netip.Prefix, error) {
 type Client struct {
 	mu             sync.RWMutex
 	httpClient     *http.Client
+	downloadClient *http.Client
 	transport      *http.Transport
 	userAgent      string
 	staticAllowed  []netip.Prefix
@@ -144,25 +145,36 @@ func New(opts Options) (*Client, error) {
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
 		MaxIdleConnsPerHost:   20,
+		MaxConnsPerHost:       64,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
 		ExpectContinueTimeout: 2 * time.Second,
 	}
 	c.transport = transport
 
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		// Не передаём Authorization на чужой хост при редиректе
+		if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
+			req.Header.Del("Authorization")
+		}
+		return nil
+	}
+
 	c.httpClient = &http.Client{
-		Timeout:   opts.Timeout,
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 10 {
-				return errors.New("stopped after 10 redirects")
-			}
-			// Не передаём Authorization на чужой хост при редиректе
-			if len(via) > 0 && !strings.EqualFold(req.URL.Host, via[0].URL.Host) {
-				req.Header.Del("Authorization")
-			}
-			return nil
-		},
+		Timeout:       opts.Timeout,
+		Transport:     transport,
+		CheckRedirect: checkRedirect,
+	}
+	// downloadClient разделяет тот же защищённый transport (Anti-SSRF, TrustStore, Proxy, MaxConnsPerHost,
+	// ResponseHeaderTimeout), но не имеет общего Timeout, чтобы не обрывать потоковую загрузку крупных пакетов.
+	c.downloadClient = &http.Client{
+		Timeout:       0,
+		Transport:     transport,
+		CheckRedirect: checkRedirect,
 	}
 
 	return c, nil
@@ -175,6 +187,17 @@ func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	}
 	c.mu.RLock()
 	hc := c.httpClient
+	c.mu.RUnlock()
+	return hc.Do(req)
+}
+
+// DoStream выполняет потоковую загрузку без глобального http.Client.Timeout (действуют ctx и ResponseHeaderTimeout).
+func (c *Client) DoStream(req *http.Request) (*http.Response, error) {
+	if req.Header.Get("User-Agent") == "" {
+		req.Header.Set("User-Agent", c.userAgent)
+	}
+	c.mu.RLock()
+	hc := c.downloadClient
 	c.mu.RUnlock()
 	return hc.Do(req)
 }

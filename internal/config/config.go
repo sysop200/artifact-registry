@@ -113,7 +113,7 @@ func Default() *Config {
 		},
 		Database: DatabaseConfig{
 			DSN:             "postgres://registry:registry_dev_password@127.0.0.1:5432/artifact_registry?sslmode=disable",
-			MaxConns:        25,
+			MaxConns:        40,
 			MinConns:        2,
 			MaxConnLifetime: 30 * time.Minute,
 			MaxConnIdleTime: 5 * time.Minute,
@@ -135,7 +135,7 @@ func Default() *Config {
 		Outbound: OutboundConfig{
 			Timeout:     60 * time.Second,
 			DialTimeout: 15 * time.Second,
-			UserAgent:   "Artifact-Registry/1.1.10-3",
+			UserAgent:   "Artifact-Registry/1.1.10-4",
 		},
 		Logging: LoggingConfig{
 			Level:  "info",
