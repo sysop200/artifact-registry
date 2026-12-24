@@ -31,7 +31,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.10-2"
+var AppVersion = "1.1.10-3"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -52,6 +52,7 @@ type Server struct {
 	spaFS      fs.FS
 	logger     *slog.Logger
 	startedAt  time.Time
+	uploadSem  chan struct{}
 	router     chi.Router
 	httpServer *http.Server
 }
@@ -82,6 +83,7 @@ func NewServer(
 		spaFS:     spaFS,
 		logger:    logger,
 		startedAt: time.Now().UTC(),
+		uploadSem: make(chan struct{}, 8),
 	}
 	s.buildRouter()
 	// Глобальные http.Server.ReadTimeout/WriteTimeout намеренно не заданы, чтобы не обрывать потоковое
@@ -284,7 +286,8 @@ func mapDomainErr(err error) error {
 	switch {
 	case errors.Is(err, database.ErrReadOnlyFrozen):
 		return huma.Error503ServiceUnavailable("система находится в режиме обслуживания (запись временно заблокирована)")
-	case errors.Is(err, security.ErrRateLimited):
+	case errors.Is(err, security.ErrRateLimited),
+		errors.Is(err, security.ErrArgonBusy):
 		return huma.NewError(http.StatusTooManyRequests, err.Error())
 	case errors.Is(err, security.ErrInvalidCredentials),
 		errors.Is(err, security.ErrTokenRevoked):
@@ -385,7 +388,9 @@ func (s *Server) registerAuthRoutes(api huma.API) {
 		}
 		p, err := s.sec.Authenticate(ctx, username, in.Body.Password)
 		if err != nil {
-			s.sec.RecordAuthResult(ip, username, false)
+			if !errors.Is(err, security.ErrArgonBusy) {
+				s.sec.RecordAuthResult(ip, username, false)
+			}
 			s.sec.RecordAudit(ctx, username, ip, "security", "login", username, "failure", nil)
 			return nil, mapDomainErr(err)
 		}

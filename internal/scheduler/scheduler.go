@@ -29,6 +29,7 @@ var (
 	ErrInvalidSchedule  = errors.New("некорректное расписание задачи")
 	ErrTaskAlreadyRuns  = errors.New("задача уже выполняется")
 	ErrTaskDisabled     = errors.New("задача отключена (enabled=false)")
+	ErrAdvisoryLockBusy = errors.New("не удалось получить выделенное соединение БД для advisory lock")
 )
 
 // Task — модель задачи в таблице scheduled_tasks.
@@ -83,21 +84,25 @@ type Scheduler struct {
 	entries  map[uuid.UUID]cron.EntryID
 	timers   map[uuid.UUID]*time.Timer
 	cancels  map[uuid.UUID]context.CancelFunc
-	started  bool
+	started   bool
+	heavySem  chan struct{}
+	mirrorSem chan struct{}
 }
 
 func New(db *database.DB, bus *events.Bus, dataDir string, logger *slog.Logger) *Scheduler {
 	return &Scheduler{
-		db:       db,
-		bus:      bus,
-		dataDir:  dataDir,
-		logger:   logger,
-		cron:     cron.New(),
-		handlers: make(map[string]TaskHandler),
-		typeInfo: make(map[string]TaskTypeInfo),
-		entries:  make(map[uuid.UUID]cron.EntryID),
-		timers:   make(map[uuid.UUID]*time.Timer),
-		cancels:  make(map[uuid.UUID]context.CancelFunc),
+		db:        db,
+		bus:       bus,
+		dataDir:   dataDir,
+		logger:    logger,
+		cron:      cron.New(),
+		handlers:  make(map[string]TaskHandler),
+		typeInfo:  make(map[string]TaskTypeInfo),
+		entries:   make(map[uuid.UUID]cron.EntryID),
+		timers:    make(map[uuid.UUID]*time.Timer),
+		cancels:   make(map[uuid.UUID]context.CancelFunc),
+		heavySem:  make(chan struct{}, 2),
+		mirrorSem: make(chan struct{}, 1),
 	}
 }
 
@@ -570,45 +575,104 @@ func (s *Scheduler) executeAsync(runCtx context.Context, cancel context.CancelFu
 		}
 	}()
 
-	// Берём PostgreSQL advisory lock на отдельном соединении, чтобы избежать двойного запуска
+	// Ограничиваем параллельность тяжёлых задач (mirror-sync отдельно, остальные — общий heavySem)
+	sem := s.heavySem
+	if t.Type == "repository.mirror-sync" {
+		sem = s.mirrorSem
+	}
+	if sem != nil {
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+		default:
+			logf("ожидание свободного слота выполнения...")
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-runCtx.Done():
+				s.finishExecution(t.ID, execID, "cancelled", "отменена в очереди ожидания")
+				finished = true
+				return
+			}
+		}
+	}
+
+	// Берём PostgreSQL advisory lock на выделенном соединении вне основного пула запросов.
+	// При сбое подключения делаем несколько попыток и завершаем задачу ошибкой (никогда не выполняем без блокировки).
 	if s.db != nil && s.db.Pool != nil {
-		conn, err := s.db.Pool.Acquire(runCtx)
-		if err != nil {
-			logf("предупреждение: не удалось получить соединение БД для advisory lock (выполнение без блокировки): %v", err)
-			if s.logger != nil {
-				s.logger.Warn("scheduler failed to acquire db connection for advisory lock",
-					"task_id", t.ID,
-					"task_name", t.Name,
-					"error", err,
-				)
+		var (
+			lockConn *pgx.Conn
+			connErr  error
+		)
+		poolCfg := s.db.Pool.Config()
+		if poolCfg != nil && poolCfg.ConnConfig != nil {
+			for attempt := 0; attempt < 3; attempt++ {
+				if attempt > 0 {
+					timer := time.NewTimer(time.Duration(attempt) * 300 * time.Millisecond)
+					select {
+					case <-runCtx.Done():
+						timer.Stop()
+						s.finishExecution(t.ID, execID, "cancelled", "отменена при получении advisory lock")
+						finished = true
+						return
+					case <-timer.C:
+					}
+				}
+				dialCtx, dialCancel := context.WithTimeout(runCtx, 5*time.Second)
+				lockConn, connErr = pgx.ConnectConfig(dialCtx, poolCfg.ConnConfig.Copy())
+				dialCancel()
+				if connErr == nil {
+					break
+				}
 			}
 		} else {
-			lockKey := advisoryLockKey(t.ID)
-			var locked bool
-			if lockErr := conn.QueryRow(runCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&locked); lockErr != nil {
-				conn.Release()
-				logf("ошибка проверки advisory lock: %v", lockErr)
-				if s.logger != nil {
-					s.logger.Error("scheduler failed to query advisory lock",
-						"task_id", t.ID,
-						"task_name", t.Name,
-						"error", lockErr,
-					)
-				}
-				s.finishExecution(t.ID, execID, "failed", fmt.Sprintf("ошибка advisory lock: %v", lockErr))
-				finished = true
-				return
+			connErr = ErrAdvisoryLockBusy
+		}
+		if connErr != nil {
+			logf("ошибка получения выделенного соединения БД для advisory lock: %v", connErr)
+			if s.logger != nil {
+				s.logger.Error("scheduler failed to open dedicated advisory lock connection",
+					"task_id", t.ID,
+					"task_name", t.Name,
+					"error", connErr,
+				)
 			}
-			defer func() {
-				_, _ = conn.Exec(context.Background(), `SELECT pg_advisory_unlock($1)`, lockKey)
-				conn.Release()
-			}()
-			if !locked {
-				logf("задача пропущена: удерживается advisory lock другим процессом")
-				s.finishExecution(t.ID, execID, "cancelled", "удерживается блокировка другим экземпляром")
-				finished = true
-				return
+			s.finishExecution(t.ID, execID, "failed", fmt.Sprintf("не удалось получить advisory lock: %v", connErr))
+			finished = true
+			return
+		}
+		lockKey := advisoryLockKey(t.ID)
+		var locked bool
+		lockQueryCtx, lockQueryCancel := context.WithTimeout(runCtx, 5*time.Second)
+		lockErr := lockConn.QueryRow(lockQueryCtx, `SELECT pg_try_advisory_lock($1)`, lockKey).Scan(&locked)
+		lockQueryCancel()
+		if lockErr != nil {
+			closeCtx, closeCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = lockConn.Close(closeCtx)
+			closeCancel()
+			logf("ошибка проверки advisory lock: %v", lockErr)
+			if s.logger != nil {
+				s.logger.Error("scheduler failed to query advisory lock",
+					"task_id", t.ID,
+					"task_name", t.Name,
+					"error", lockErr,
+				)
 			}
+			s.finishExecution(t.ID, execID, "failed", fmt.Sprintf("ошибка advisory lock: %v", lockErr))
+			finished = true
+			return
+		}
+		defer func() {
+			unlockCtx, unlockCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer unlockCancel()
+			_, _ = lockConn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, lockKey)
+			_ = lockConn.Close(unlockCtx)
+		}()
+		if !locked {
+			logf("задача пропущена: удерживается advisory lock другим процессом")
+			s.finishExecution(t.ID, execID, "cancelled", "удерживается блокировка другим экземпляром")
+			finished = true
+			return
 		}
 	}
 

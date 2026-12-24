@@ -181,6 +181,13 @@ func (s *Service) CheckFailureLockout(ip, username string) error {
 	return s.protector.CheckFailureLockout(ip, username)
 }
 
+func (s *Service) CheckActionRateLimit(bucket, key string, limit int, window time.Duration) error {
+	if s.protector == nil {
+		return nil
+	}
+	return s.protector.CheckActionRateLimit(bucket, key, limit, window)
+}
+
 func (s *Service) RecordAuthResult(ip, username string, success bool) {
 	if s.protector != nil {
 		s.protector.RecordAuthResult(ip, username, success)
@@ -411,10 +418,11 @@ func (r *localRealm) Authenticate(ctx context.Context, username, secret string) 
 		return nil, ErrInvalidCredentials
 	}
 	if r.svc.protector != nil {
-		if err := r.svc.protector.acquireArgon2(ctx); err != nil {
+		ip := ClientIPFromContext(ctx)
+		if err := r.svc.protector.acquireArgon2(ctx, ip); err != nil {
 			return nil, err
 		}
-		defer r.svc.protector.releaseArgon2()
+		defer r.svc.protector.releaseArgon2(ip)
 	}
 	ok, err := VerifyPassword(secret, passwordHash)
 	if err != nil || !ok {
@@ -434,6 +442,9 @@ func (s *Service) Authenticate(ctx context.Context, username, secret string) (*P
 		p, err := r.Authenticate(ctx, username, secret)
 		if err == nil && p != nil {
 			return p, nil
+		}
+		if errors.Is(err, ErrArgonBusy) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
 		}
 	}
 	return nil, ErrInvalidCredentials

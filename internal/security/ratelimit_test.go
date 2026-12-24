@@ -46,17 +46,48 @@ func TestAuthProtectorArgon2SemaphoreCancelled(t *testing.T) {
 	p := NewAuthProtector()
 	capSem := cap(p.argonSem)
 	for i := 0; i < capSem; i++ {
-		if err := p.acquireArgon2(context.Background()); err != nil {
+		ip := "198.51.100." + string(rune('1'+i))
+		if err := p.acquireArgon2(context.Background(), ip); err != nil {
 			t.Fatalf("acquire slot %d failed: %v", i, err)
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if err := p.acquireArgon2(ctx); !errors.Is(err, context.Canceled) {
+	if err := p.acquireArgon2(ctx, "203.0.113.9"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled when argon2 semaphore full, got %v", err)
 	}
 	for i := 0; i < capSem; i++ {
-		p.releaseArgon2()
+		ip := "198.51.100." + string(rune('1'+i))
+		p.releaseArgon2(ip)
+	}
+}
+
+func TestAuthProtectorArgon2PerIPLimitAndActionRateLimit(t *testing.T) {
+	p := NewAuthProtector()
+	for i := 0; i < maxArgonPerIP; i++ {
+		if err := p.acquireArgon2(context.Background(), "192.0.2.10"); err != nil {
+			t.Fatalf("per-IP acquire %d failed: %v", i, err)
+		}
+	}
+	if err := p.acquireArgon2(context.Background(), "192.0.2.10"); !errors.Is(err, ErrArgonBusy) {
+		t.Fatalf("expected ErrArgonBusy on %dth concurrent login from same IP, got %v", maxArgonPerIP+1, err)
+	}
+	// Другой IP не должен быть заблокирован
+	if err := p.acquireArgon2(context.Background(), "192.0.2.11"); err != nil {
+		t.Fatalf("different IP should succeed: %v", err)
+	}
+	p.releaseArgon2("192.0.2.11")
+	for i := 0; i < maxArgonPerIP; i++ {
+		p.releaseArgon2("192.0.2.10")
+	}
+
+	for i := 0; i < 3; i++ {
+		if err := p.CheckActionRateLimit("tasks-run", "admin|127.0.0.1", 3, maxArgonWait); err != nil {
+			t.Fatalf("action rate limit attempt %d failed: %v", i+1, err)
+		}
+	}
+	if err := p.CheckActionRateLimit("tasks-run", "admin|127.0.0.1", 3, maxArgonWait); !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("expected ErrRateLimited on 4th action, got %v", err)
 	}
 }
 

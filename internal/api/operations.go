@@ -58,6 +58,10 @@ func mapOpsErr(err error) error {
 		errors.Is(err, scheduler.ErrTaskAlreadyRuns),
 		errors.Is(err, mirror.ErrAlreadyRunning):
 		return huma.Error409Conflict(err.Error())
+	case errors.Is(err, mirror.ErrTooManyConcurrentSyncs):
+		return huma.NewError(http.StatusTooManyRequests, err.Error())
+	case errors.Is(err, scheduler.ErrAdvisoryLockBusy):
+		return huma.Error503ServiceUnavailable(err.Error())
 	case errors.Is(err, mirror.ErrDiskQuotaExceeded):
 		return huma.NewError(http.StatusInsufficientStorage, err.Error())
 	case errors.Is(err, selector.ErrSyntax),
@@ -581,6 +585,9 @@ func (s *Server) registerOperationsRoutes(api huma.API, r chi.Router) {
 			tid, err := uuid.Parse(in.ID)
 			if err != nil {
 				return nil, huma.Error400BadRequest("некорректный UUID задачи")
+			}
+			if err := s.sec.CheckActionRateLimit("tasks-run", p.Username+"|"+security.ClientIPFromContext(ctx), 6, time.Minute); err != nil {
+				return nil, huma.Error429TooManyRequests(err.Error())
 			}
 			exec, err := s.ops.Scheduler.RunNow(ctx, tid)
 			if err != nil {

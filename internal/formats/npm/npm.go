@@ -642,17 +642,26 @@ func (p *Plugin) HandleUpload(ctx context.Context, repo *repository.Repository, 
 		_ = os.Remove(tmpPath)
 	}()
 
-	data, err := io.ReadAll(io.LimitReader(in.Body, 256<<20))
+	const maxNPMUploadBytes = 256 << 20
+	h1 := sha1.New() //nolint:gosec
+	h512 := sha512.New()
+	written, err := io.Copy(io.MultiWriter(tmp, h1, h512), io.LimitReader(in.Body, maxNPMUploadBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tmp.Write(data); err != nil {
+	if written > maxNPMUploadBytes {
+		return nil, fmt.Errorf("размер npm-пакета превышает лимит %d байт", maxNPMUploadBytes)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
 		return nil, err
 	}
 
-	pkgJSON, err := extractPackageJSON(data)
+	pkgJSON, err := extractPackageJSONFromReader(tmp)
 	if err != nil {
 		return nil, fmt.Errorf("некорректный npm .tgz архив: %w", err)
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return nil, err
 	}
 	pkgName, _ := pkgJSON["name"].(string)
 	ver, _ := pkgJSON["version"].(string)
@@ -664,17 +673,15 @@ func (p *Plugin) HandleUpload(ctx context.Context, repo *repository.Repository, 
 	tbFile := fmt.Sprintf("%s-%s.tgz", shortName, ver)
 	tbPath := fmt.Sprintf("%s/-/%s", pkgName, tbFile)
 
-	s1 := sha1.Sum(data)
-	shasum := hex.EncodeToString(s1[:])
-	s512 := sha512.Sum512(data)
-	integrity := "sha512-" + base64.StdEncoding.EncodeToString(s512[:])
+	shasum := hex.EncodeToString(h1.Sum(nil))
+	integrity := "sha512-" + base64.StdEncoding.EncodeToString(h512.Sum(nil))
 	desc, _ := pkgJSON["description"].(string)
 
 	ab, err := rt.Content.PutAsset(ctx, repo, repository.PutAssetRequest{
 		Path:        tbPath,
 		Kind:        "npm_tarball",
 		ContentType: "application/gzip",
-		Body:        bytes.NewReader(data),
+		Body:        tmp,
 		Component: &repository.ComponentCoord{
 			Namespace: scope,
 			Name:      shortName,
@@ -745,7 +752,11 @@ func (p *Plugin) HandleUpload(ctx context.Context, repo *repository.Repository, 
 }
 
 func extractPackageJSON(tgz []byte) (map[string]any, error) {
-	gz, err := gzip.NewReader(bytes.NewReader(tgz))
+	return extractPackageJSONFromReader(bytes.NewReader(tgz))
+}
+
+func extractPackageJSONFromReader(r io.Reader) (map[string]any, error) {
+	gz, err := gzip.NewReader(r)
 	if err != nil {
 		return nil, err
 	}

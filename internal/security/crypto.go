@@ -19,8 +19,8 @@ import (
 
 const (
 	argonTime    uint32 = 3
-	argonMemory  uint32 = 64 * 1024 // 64 MiB
-	argonThreads uint8  = 4
+	argonMemory  uint32 = 32 * 1024 // 32 MiB (OWASP-safe; старые PHC-хэши m=64MiB,p=4 проверяются штатно)
+	argonThreads uint8  = 1
 	argonKeyLen  uint32 = 32
 	saltLen             = 16
 )

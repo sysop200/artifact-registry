@@ -10,7 +10,10 @@ import (
 	"time"
 )
 
-var ErrRateLimited = errors.New("слишком много попыток аутентификации, повторите позже")
+var (
+	ErrRateLimited = errors.New("слишком много попыток аутентификации, повторите позже")
+	ErrArgonBusy   = errors.New("сервис аутентификации перегружен, повторите позже")
+)
 
 const (
 	loginWindow        = time.Minute
@@ -18,6 +21,8 @@ const (
 	failureWindow      = 15 * time.Minute
 	maxFailuresPerAcct = 5
 	maxFailuresPerIP   = 20
+	maxArgonPerIP      = 2
+	maxArgonWait       = 5 * time.Second
 	maxTrackerEntries  = 10000
 )
 
@@ -27,47 +32,107 @@ type windowCounter struct {
 }
 
 // AuthProtector ограничивает частоту попыток входа (brute-force), блокирует серии ошибок
-// и ограничивает число одновременных вычислений Argon2id для защиты от CPU/RAM DoS.
+// и ограничивает число одновременных вычислений Argon2id (глобально и на один IP) для защиты от CPU/RAM DoS.
 type AuthProtector struct {
 	mu           sync.Mutex
 	loginReqs    map[string]*windowCounter // key: clientIP
 	acctFailures map[string]*windowCounter // key: clientIP + "|" + username
 	ipFailures   map[string]*windowCounter // key: clientIP
+	actionReqs   map[string]*windowCounter // key: bucket + "|" + clientKey
+	argonPerIP   map[string]int            // key: clientIP
 	lastSweep    time.Time
 	argonSem     chan struct{}
 }
 
 func NewAuthProtector() *AuthProtector {
 	maxConc := runtime.NumCPU() * 2
-	if maxConc < 8 {
-		maxConc = 8
+	if maxConc < 4 {
+		maxConc = 4
 	}
-	if maxConc > 32 {
-		maxConc = 32
+	if maxConc > 16 {
+		maxConc = 16
 	}
 	return &AuthProtector{
 		loginReqs:    make(map[string]*windowCounter),
 		acctFailures: make(map[string]*windowCounter),
 		ipFailures:   make(map[string]*windowCounter),
+		actionReqs:   make(map[string]*windowCounter),
+		argonPerIP:   make(map[string]int),
 		lastSweep:    time.Now(),
 		argonSem:     make(chan struct{}, maxConc),
 	}
 }
 
-func (a *AuthProtector) acquireArgon2(ctx context.Context) error {
+func (a *AuthProtector) acquireArgon2(ctx context.Context, ip string) error {
+	ipKey := normalizeLimiterKey(ip, "unknown")
+	a.mu.Lock()
+	if a.argonPerIP[ipKey] >= maxArgonPerIP {
+		a.mu.Unlock()
+		return ErrArgonBusy
+	}
+	a.argonPerIP[ipKey]++
+	a.mu.Unlock()
+
+	waitCtx, cancel := context.WithTimeout(ctx, maxArgonWait)
+	defer cancel()
+
 	select {
 	case a.argonSem <- struct{}{}:
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	case <-waitCtx.Done():
+		a.releaseArgon2IP(ipKey)
+		if errors.Is(waitCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+			return ErrArgonBusy
+		}
+		return waitCtx.Err()
 	}
 }
 
-func (a *AuthProtector) releaseArgon2() {
+func (a *AuthProtector) releaseArgon2(ip string) {
 	select {
 	case <-a.argonSem:
 	default:
 	}
+	a.releaseArgon2IP(normalizeLimiterKey(ip, "unknown"))
+}
+
+func (a *AuthProtector) releaseArgon2IP(ipKey string) {
+	a.mu.Lock()
+	if n := a.argonPerIP[ipKey]; n <= 1 {
+		delete(a.argonPerIP, ipKey)
+	} else {
+		a.argonPerIP[ipKey] = n - 1
+	}
+	a.mu.Unlock()
+}
+
+// CheckActionRateLimit ограничивает частоту произвольных действий (например RunNow, поиск, тяжёлые API) в скользящем окне.
+func (a *AuthProtector) CheckActionRateLimit(bucket, key string, limit int, window time.Duration) error {
+	if limit <= 0 || window <= 0 {
+		return nil
+	}
+	fullKey := normalizeLimiterKey(bucket, "api") + "|" + normalizeLimiterKey(key, "unknown")
+	now := time.Now()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.maybeSweepLocked(now)
+
+	c := a.actionReqs[fullKey]
+	if c == nil {
+		if len(a.actionReqs) >= maxTrackerEntries {
+			evictWindowTrackerLocked(a.actionReqs, now, window)
+		}
+		c = &windowCounter{}
+		a.actionReqs[fullKey] = c
+	}
+	pruneWindow(c, now, window)
+	if len(c.timestamps) >= limit {
+		return ErrRateLimited
+	}
+	c.timestamps = append(c.timestamps, now)
+	c.lastSeen = now
+	return nil
 }
 
 // CheckLoginAllowed проверяет rate limit на login-эндпоинтах и блокировку после серии ошибок.
@@ -207,6 +272,7 @@ func (a *AuthProtector) maybeSweepLocked(now time.Time) {
 	sweepMap(a.loginReqs, now, loginWindow)
 	sweepMap(a.acctFailures, now, failureWindow)
 	sweepMap(a.ipFailures, now, failureWindow)
+	sweepMap(a.actionReqs, now, 5*time.Minute)
 }
 
 func sweepMap(m map[string]*windowCounter, now time.Time, window time.Duration) {

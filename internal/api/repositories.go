@@ -768,8 +768,17 @@ func (s *Server) handleComponentUpload(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "система находится в режиме обслуживания (запись временно заблокирована)", http.StatusServiceUnavailable)
 		return
 	}
+	// Ограничиваем число одновременных загрузок через Web UI / REST API, чтобы не исчерпать RAM и диск.
+	select {
+	case s.uploadSem <- struct{}{}:
+		defer func() { <-s.uploadSem }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "слишком много одновременных загрузок, повторите позже", http.StatusTooManyRequests)
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
-	if err := r.ParseMultipartForm(256 << 20); err != nil {
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
 		http.Error(w, "некорректная multipart-форма: "+err.Error(), http.StatusBadRequest)
 		return
 	}

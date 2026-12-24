@@ -23,7 +23,10 @@ import (
 	"github.com/google/uuid"
 )
 
-const minDiskHeadroomBytes int64 = 128 << 20 // 128 MiB минимальный резерв на диске
+const (
+	minDiskHeadroomBytes int64 = 128 << 20 // 128 MiB минимальный резерв на диске
+	maxConcurrentSyncs         = 2         // максимум одновременных синхронизаций разных зеркал
+)
 
 type activeRun struct {
 	runID           uuid.UUID
@@ -348,6 +351,10 @@ func (s *Service) StartSync(ctx context.Context, repoName, trigger, actor string
 	if _, busy := s.active[repo.ID]; busy {
 		s.mu.Unlock()
 		return nil, ErrAlreadyRunning
+	}
+	if len(s.active) >= maxConcurrentSyncs {
+		s.mu.Unlock()
+		return nil, ErrTooManyConcurrentSyncs
 	}
 
 	runID := uuid.New()

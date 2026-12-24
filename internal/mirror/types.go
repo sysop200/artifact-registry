@@ -12,6 +12,7 @@ import (
 
 var (
 	ErrAlreadyRunning          = errors.New("синхронизация этого репозитория уже выполняется")
+	ErrTooManyConcurrentSyncs  = errors.New("превышен лимит одновременных синхронизаций зеркал, повторите позже")
 	ErrNotMirroringRepo        = errors.New("операция доступна только для репозиториев типа mirroring")
 	ErrUnsupportedMirrorFormat = errors.New("формат репозитория пока не поддерживает mirroring (поддерживаются rpm и apt)")
 	ErrDiskQuotaExceeded       = errors.New("недостаточно свободного места или превышена квота BlobStore")
