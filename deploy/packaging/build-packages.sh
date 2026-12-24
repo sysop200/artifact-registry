@@ -49,12 +49,13 @@ mkdir -p \
   "${DEB_ROOT}/DEBIAN" \
   "${DEB_ROOT}/opt/artifact-registry/bin" \
   "${DEB_ROOT}/opt/artifact-registry/data/blobs/default" \
+  "${DEB_ROOT}/opt/artifact-registry/data/tmp" \
   "${DEB_ROOT}/opt/artifact-registry/logs" \
   "${DEB_ROOT}/lib/systemd/system" \
   "${DEB_ROOT}/etc/logrotate.d" \
   "${DEB_ROOT}/usr/bin"
 chmod 0755 "${DEB_ROOT}" "${DEB_ROOT}/DEBIAN" "${DEB_ROOT}/opt" "${DEB_ROOT}/opt/artifact-registry" "${DEB_ROOT}/opt/artifact-registry/bin" "${DEB_ROOT}/lib" "${DEB_ROOT}/lib/systemd" "${DEB_ROOT}/lib/systemd/system" "${DEB_ROOT}/etc" "${DEB_ROOT}/etc/logrotate.d" "${DEB_ROOT}/usr" "${DEB_ROOT}/usr/bin"
-chmod 0750 "${DEB_ROOT}/opt/artifact-registry/data" "${DEB_ROOT}/opt/artifact-registry/data/blobs" "${DEB_ROOT}/opt/artifact-registry/data/blobs/default" "${DEB_ROOT}/opt/artifact-registry/logs"
+chmod 0750 "${DEB_ROOT}/opt/artifact-registry/data" "${DEB_ROOT}/opt/artifact-registry/data/blobs" "${DEB_ROOT}/opt/artifact-registry/data/blobs/default" "${DEB_ROOT}/opt/artifact-registry/data/tmp" "${DEB_ROOT}/opt/artifact-registry/logs"
 
 install -m 0755 "${BINARY_PATH}" "${DEB_ROOT}/opt/artifact-registry/bin/artifact-registry"
 install -m 0755 "${SCRIPT_DIR}/setup-instance.sh" "${DEB_ROOT}/opt/artifact-registry/bin/setup-instance.sh"
@@ -177,6 +178,7 @@ Requires(postun): systemd
 rm -rf %{buildroot}
 mkdir -p %{buildroot}/opt/artifact-registry/bin
 mkdir -p %{buildroot}/opt/artifact-registry/data/blobs/default
+mkdir -p %{buildroot}/opt/artifact-registry/data/tmp
 mkdir -p %{buildroot}/opt/artifact-registry/logs
 mkdir -p %{buildroot}/usr/lib/systemd/system
 mkdir -p %{buildroot}/etc/logrotate.d
@@ -220,6 +222,7 @@ fi
 %dir %attr(0750,root,root) /opt/artifact-registry/data
 %dir %attr(0750,root,root) /opt/artifact-registry/data/blobs
 %dir %attr(0750,root,root) /opt/artifact-registry/data/blobs/default
+%dir %attr(0750,root,root) /opt/artifact-registry/data/tmp
 %dir %attr(0750,root,root) /opt/artifact-registry/logs
 /usr/lib/systemd/system/artifact-registry.service
 %config(noreplace) %attr(0644,root,root) /etc/logrotate.d/artifact-registry

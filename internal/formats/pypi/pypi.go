@@ -112,10 +112,15 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			http.Error(w, "invalid multipart form: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		f, fh, err := r.FormFile("content")
 		if err != nil {
 			f, fh, err = r.FormFile("file")

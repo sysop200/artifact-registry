@@ -486,10 +486,15 @@ func (p *Plugin) handlePublish(w http.ResponseWriter, r *http.Request, repo *rep
 	var bodyReader io.Reader = r.Body
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
 		r.Body = http.MaxBytesReader(w, r.Body, maxNupkgBytes)
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			http.Error(w, "ошибка разбора multipart-формы: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		f, _, err := r.FormFile("package")
 		if err != nil {
 			// Некоторые клиенты используют имя поля "file"

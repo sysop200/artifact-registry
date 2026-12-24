@@ -118,6 +118,7 @@ func New(cfg *config.Config, spaFS fs.FS) *Application {
 				cfg.Storage.DataDir,
 				filepath.Join(cfg.Storage.DataDir, "blobs"),
 				filepath.Join(cfg.Storage.DataDir, "logs"),
+				filepath.Join(cfg.Storage.DataDir, "tmp"),
 			} {
 				if err := os.MkdirAll(dir, 0o750); err != nil {
 					return fmt.Errorf("create dir %s: %w", dir, err)

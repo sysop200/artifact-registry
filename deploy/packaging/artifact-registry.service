@@ -9,6 +9,7 @@ Type=simple
 User=artifact-registry
 Group=artifact-registry
 WorkingDirectory=/opt/artifact-registry
+Environment=TMPDIR=/opt/artifact-registry/data/tmp
 EnvironmentFile=-/opt/artifact-registry/env
 ExecStart=/opt/artifact-registry/bin/artifact-registry serve -c /opt/artifact-registry/config.yaml
 Restart=on-failure

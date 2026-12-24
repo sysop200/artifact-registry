@@ -181,10 +181,15 @@ func (p *Plugin) handlePutChart(w http.ResponseWriter, r *http.Request, repo *re
 	var bodyReader io.Reader = r.Body
 	if strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/") {
 		r.Body = http.MaxBytesReader(w, r.Body, maxChartBytes)
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
 			http.Error(w, "ошибка разбора multipart-формы: "+err.Error(), http.StatusBadRequest)
 			return
 		}
+		defer func() {
+			if r.MultipartForm != nil {
+				_ = r.MultipartForm.RemoveAll()
+			}
+		}()
 		f, _, err := r.FormFile("chart")
 		if err != nil {
 			http.Error(w, "отсутствует файл chart в multipart-форме", http.StatusBadRequest)

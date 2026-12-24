@@ -788,10 +788,15 @@ func (s *Server) handleComponentUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 2<<30)
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(4 << 20); err != nil {
 		http.Error(w, "некорректная multipart-форма: "+err.Error(), http.StatusBadRequest)
 		return
 	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
 	repoName := strings.TrimSpace(r.URL.Query().Get("repository"))
 	if repoName == "" {
 		repoName = strings.TrimSpace(r.FormValue("repository"))

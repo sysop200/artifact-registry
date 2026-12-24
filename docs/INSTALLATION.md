@@ -21,16 +21,16 @@
 
 ```bash
 # Astra Linux / Debian / Ubuntu
-sudo apt install ./artifact-registry_1.1.10-6_amd64.deb
+sudo apt install ./artifact-registry_1.1.10-7_amd64.deb
 
 # RED OS / RHEL / Rocky / AlmaLinux
-sudo dnf install ./artifact-registry-1.1.10-6.x86_64.rpm
+sudo dnf install ./artifact-registry-1.1.10-7.x86_64.rpm
 ```
 
 Пакет устанавливает:
 - `/opt/artifact-registry/bin/artifact-registry` (симлинк `/usr/bin/artifact-registry`);
 - `/opt/artifact-registry/config.yaml` (конфигурация, не перезаписывается при обновлении);
-- `/opt/artifact-registry/data/blobs/default` и `/opt/artifact-registry/logs/`;
+- `/opt/artifact-registry/data/blobs/default`, `/opt/artifact-registry/data/tmp` (`TMPDIR`) и `/opt/artifact-registry/logs/`;
 - `systemd`-юнит `artifact-registry.service` (`/lib/systemd/system/` или `/usr/lib/systemd/system/`);
 - ротацию логов `/etc/logrotate.d/artifact-registry` (`daily`, `rotate 14`, `maxsize 100M`, `copytruncate`).
 

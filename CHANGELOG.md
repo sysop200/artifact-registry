@@ -20,6 +20,14 @@
 
 ---
 
+## [1.1.10-7] — 2026-12-24
+
+### Исправлено и улучшено (по итогам стресс-теста `172.31.6.8`)
+- Во всех 5 multipart-обработчиках (`internal/api/repositories.go`, `internal/formats/{pypi,apt,nuget,helm}`) снижен буфер `ParseMultipartForm` с `32 << 20` до **`4 << 20`** и добавлен явный `defer r.MultipartForm.RemoveAll()` (исключена утечка временных файлов в `tmpfs` `/tmp` — на стенде при `16×32 MiB` там оставалось `257 МБ`).
+- Настроено выделенное дисковое хранилище временных файлов **`Environment=TMPDIR=/opt/artifact-registry/data/tmp`** в `deploy/packaging/artifact-registry.service`, создание `<data_dir>/tmp` при старте (`internal/app/app.go`) и в упаковке `.deb`/`.rpm` (`deploy/packaging/build-packages.sh`), чтобы временные файлы загрузок и `mirroring` не расходовали RAM `tmpfs`.
+
+---
+
 ## [1.1.10-6] — 2026-12-24
 
 ### Добавлено и улучшено (по итогам аудита `bottlenecks.md`)
