@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ import (
 )
 
 // AppVersion задаёт версию приложения (может переопределяться при релизной сборке через -ldflags -X).
-var AppVersion = "1.1.10-4"
+var AppVersion = "1.1.10-5"
 
 // ReadinessChecker проверяет готовность жизненного цикла.
 type ReadinessChecker interface {
@@ -53,6 +54,8 @@ type Server struct {
 	logger     *slog.Logger
 	startedAt  time.Time
 	uploadSem  chan struct{}
+	indexHTML  []byte
+	indexETag  string
 	router     chi.Router
 	httpServer *http.Server
 }
@@ -86,15 +89,23 @@ func NewServer(
 		uploadSem: make(chan struct{}, 8),
 	}
 	s.buildRouter()
+	if s.spaFS != nil {
+		if raw, err := fs.ReadFile(s.spaFS, "index.html"); err == nil {
+			sum := sha256.Sum256(raw)
+			s.indexHTML = raw
+			s.indexETag = fmt.Sprintf(`"%s-%x"`, AppVersion, sum[:8])
+		}
+	}
 	registerDBPoolMetrics(db)
 	// Глобальные http.Server.ReadTimeout/WriteTimeout намеренно не заданы, чтобы не обрывать потоковое
 	// скачивание многогигабайтных артефактов и длительные SSE-подключения (/api/v1/events/stream).
-	// Защита от slowloris обеспечивается ReadHeaderTimeout, IdleTimeout и bodyReadTimeoutMiddleware.
+	// Защита от slowloris обеспечивается ReadHeaderTimeout, IdleTimeout, MaxHeaderBytes и bodyReadTimeoutMiddleware.
 	s.httpServer = &http.Server{
 		Addr:              cfg.Addr(),
 		Handler:           s.router,
 		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
 		IdleTimeout:       cfg.Server.IdleTimeout,
+		MaxHeaderBytes:    32 << 10,
 	}
 	return s
 }
@@ -205,6 +216,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 
 	ch := s.bus.SubscribeSSE()
+	if ch == nil {
+		http.Error(w, "превышен лимит одновременных SSE-подключений", http.StatusServiceUnavailable)
+		return
+	}
 	defer s.bus.UnsubscribeSSE(ch)
 
 	// Стартовое событие состояния системы
@@ -247,14 +262,25 @@ func (s *Server) handleSPA(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// History API fallback и корневой index.html (без кэширования, чтобы после обновления всегда загружался свежий SPA)
-	raw, err := fs.ReadFile(s.spaFS, "index.html")
-	if err != nil {
-		http.NotFound(w, r)
-		return
+	// History API fallback и корневой index.html (кэшируем в памяти при старте, отдаём с ETag + no-cache).
+	raw := s.indexHTML
+	if raw == nil {
+		var err error
+		raw, err = fs.ReadFile(s.spaFS, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	w.Header().Set("Cache-Control", "no-cache")
+	if s.indexETag != "" {
+		w.Header().Set("ETag", s.indexETag)
+		if r.Header.Get("If-None-Match") == s.indexETag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(raw)
 }
@@ -443,6 +469,9 @@ func (s *Server) registerAuthRoutes(api huma.API) {
 			OK bool `json:"ok"`
 		}
 	}, error) {
+		if err := s.sec.CheckActionRateLimit("auth-logout", security.ClientIPFromContext(ctx), 30, time.Minute); err != nil {
+			return nil, huma.Error429TooManyRequests(err.Error())
+		}
 		if p := PrincipalFromContext(ctx); p != nil && p.SessionJTI != "" {
 			_ = s.sec.RevokeSessionJWT(ctx, p.SessionJTI)
 			s.sec.RecordAudit(ctx, p.Username, "", "security", "logout", p.Username, "success", nil)

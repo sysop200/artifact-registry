@@ -95,9 +95,11 @@ func (s *Service) getDriver(format string) (Driver, bool) {
 	return d, ok
 }
 
-// RecoverInterruptedRuns переводит зависшие после рестарта сервера запуски в статус failed.
+// RecoverInterruptedRuns переводит зависшие после рестарта сервера запуски в статус failed (с жёстким таймаутом 5с, чтобы не задерживать readyz).
 func (s *Service) RecoverInterruptedRuns(ctx context.Context) {
-	_, _ = s.db.Pool.Exec(ctx, `
+	rctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	tag, err := s.db.Pool.Exec(rctx, `
 		UPDATE mirror_sync_runs
 		SET status = 'failed',
 		    phase = 'interrupted',
@@ -105,6 +107,13 @@ func (s *Service) RecoverInterruptedRuns(ctx context.Context) {
 		    finished_at = NOW()
 		WHERE status = 'running'
 	`)
+	if err != nil {
+		s.logger.Warn("failed to recover interrupted mirror runs", "error", err)
+		return
+	}
+	if tag.RowsAffected() > 0 {
+		s.logger.Info("recovered interrupted mirror sync runs", "count", tag.RowsAffected())
+	}
 }
 
 // StopAll отменяет все активные синхронизации при graceful shutdown.

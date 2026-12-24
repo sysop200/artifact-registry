@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"artifact-registry/internal/formats/oci"
 	"artifact-registry/internal/mirror"
@@ -380,6 +381,9 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 			if err != nil {
 				return nil, err
 			}
+			if err := s.sec.CheckActionRateLimit("mirror-sync", p.Username+"|"+security.ClientIPFromContext(ctx), 6, time.Minute); err != nil {
+				return nil, huma.Error429TooManyRequests(err.Error())
+			}
 			run, err := s.ops.Mirror.StartSync(ctx, repo.Name, "manual", p.Username)
 			if err != nil {
 				return nil, mapOpsErr(err)
@@ -663,6 +667,9 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 			if err != nil {
 				return nil, err
 			}
+			if err := s.sec.CheckActionRateLimit("search", p.Username+"|"+security.ClientIPFromContext(ctx), 60, time.Minute); err != nil {
+				return nil, huma.Error429TooManyRequests(err.Error())
+			}
 			res, err := s.searchSvc.SearchComponents(ctx, p, search.Query{
 				Q:                 in.Q,
 				Repository:        in.Repository,
@@ -706,6 +713,9 @@ func (s *Server) registerRepositoryRoutes(api huma.API, r chi.Router) {
 			p, err := requirePerm(ctx, "ar:search:read")
 			if err != nil {
 				return nil, err
+			}
+			if err := s.sec.CheckActionRateLimit("search", p.Username+"|"+security.ClientIPFromContext(ctx), 60, time.Minute); err != nil {
+				return nil, huma.Error429TooManyRequests(err.Error())
 			}
 			res, err := s.searchSvc.SearchAssets(ctx, p, search.Query{
 				Q:                 in.Q,

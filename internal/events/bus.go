@@ -37,12 +37,17 @@ func (b *Bus) Subscribe(eventType string, h Handler) {
 	b.handlers[eventType] = append(b.handlers[eventType], h)
 }
 
-// SubscribeSSE открывает буферизированный канал для SSE-клиента.
+const maxSSESubscribers = 200
+
+// SubscribeSSE открывает буферизированный канал для SSE-клиента (возвращает nil при превышении лимита подписчиков).
 func (b *Bus) SubscribeSSE() chan []byte {
-	ch := make(chan []byte, 32)
 	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.sseSubs) >= maxSSESubscribers {
+		return nil
+	}
+	ch := make(chan []byte, 32)
 	b.sseSubs[ch] = struct{}{}
-	b.mu.Unlock()
 	return ch
 }
 
