@@ -44,3 +44,7 @@ yarn-error.log*
 *.swo
 .DS_Store
 Thumbs.db
+
+# Local agent instructions (do not sync with git)
+/AGENTS.md
+/CLAUDE.md

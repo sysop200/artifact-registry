@@ -1,0 +1,53 @@
+name: CI (Pull Request & Main)
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  verify:
+    name: Build, Lint & Test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go (from go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Check go.mod and go.sum tidiness
+        run: |
+          set -euo pipefail
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+
+      - name: Typecheck & build Frontend SPA
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci --no-audit --no-fund
+          npx tsc -b --noEmit
+          npm run build
+          npm audit --audit-level=high
+          touch dist/.gitkeep
+
+      - name: Run go vet, build & tests (-race)
+        run: |
+          set -euo pipefail
+          go vet ./...
+          CGO_ENABLED=0 go build -trimpath ./cmd/artifact-registry
+          go test -race -count=1 ./...

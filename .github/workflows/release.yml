@@ -1,0 +1,164 @@
+name: Release (Linux x86_64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег версии для ручного запуска (например, v1.1.10-7)'
+        required: true
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build & Publish Linux amd64 Binary
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Install packaging dependencies (dpkg, rpm)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dpkg rpm jq
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release tag and version
+        id: meta
+        run: |
+          set -euo pipefail
+          INPUT_TAG="${{ inputs.tag }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ -z "${INPUT_TAG}" ]; then
+              echo "Ошибка: при ручном запуске workflow_dispatch укажите тег версии (например, v1.1.10-7)" >&2
+              exit 1
+            fi
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          case "${TAG}" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          VERSION="${TAG#v}"
+          RPM_VERSION="${VERSION%%-*}"
+          if [[ "${VERSION}" == *-* ]]; then
+            RPM_RELEASE="${VERSION#*-}"
+          else
+            RPM_RELEASE="1"
+          fi
+          RPM_RELEASE="${RPM_RELEASE//-/.}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "rpm_version=${RPM_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "rpm_release=${RPM_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Сборка релиза: tag=${TAG}, version=${VERSION}, rpm=${RPM_VERSION}-${RPM_RELEASE}"
+
+      - name: Set up Go (from go.mod)
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Build Frontend SPA (React 19 + Vite)
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci --no-audit --no-fund
+          npm run build
+          touch dist/.gitkeep
+
+      - name: Run go vet, security checks and unit tests
+        run: |
+          set -euo pipefail
+          (cd web && npm audit --audit-level=high)
+          go vet ./...
+          go test -race -count=1 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Build static Linux amd64 binary and .deb/.rpm packages
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${{ steps.meta.outputs.version }}"
+          OUT="dist/artifact-registry-linux-amd64"
+
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath \
+            -ldflags="-s -w -X artifact-registry/internal/api.AppVersion=${VERSION}" \
+            -o "${OUT}" ./cmd/artifact-registry
+
+          chmod +x "${OUT}"
+          "${OUT}" version
+
+          ./deploy/packaging/build-packages.sh "${VERSION}" "${OUT}"
+
+          RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
+          (
+            cd dist
+            sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256
+            sha256sum "artifact-registry_${VERSION}_amd64.deb" > "artifact-registry_${VERSION}_amd64.deb.sha256"
+            sha256sum "${RPM_NAME}" > "${RPM_NAME}.sha256"
+          )
+          ls -lh dist/
+          cat dist/*.sha256
+
+      - name: Create or update GitHub Release and prune old releases (keep last 3)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="/tmp/release-notes.md"
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="${VERSION}" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md | sed -e '/./,$!d' > "${NOTES_FILE}"
+          fi
+          if [ ! -s "${NOTES_FILE}" ]; then
+            printf 'Релиз **Artifact Registry %s** (статический бинарник Linux x86_64 со встроенным Web UI).\n' "${TAG}" > "${NOTES_FILE}"
+          fi
+
+          RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
+          FILES=(
+            "dist/artifact-registry-linux-amd64"
+            "dist/artifact-registry-linux-amd64.sha256"
+            "dist/artifact-registry_${VERSION}_amd64.deb"
+            "dist/artifact-registry_${VERSION}_amd64.deb.sha256"
+            "dist/${RPM_NAME}"
+            "dist/${RPM_NAME}.sha256"
+          )
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" --title "Artifact Registry ${TAG}" --notes-file "${NOTES_FILE}"
+            gh release upload "${TAG}" "${FILES[@]}" --clobber
+          else
+            gh release create "${TAG}" "${FILES[@]}" \
+              --title "Artifact Registry ${TAG}" \
+              --notes-file "${NOTES_FILE}"
+          fi
+
+          # Храним только 3 последних не-draft релиза
+          OLD_TAGS=$(gh release list --exclude-drafts --limit 100 --json tagName,createdAt \
+            --jq 'sort_by(.createdAt) | reverse | .[3:][]?.tagName')
+
+          for old_tag in ${OLD_TAGS}; do
+            echo "Удаляем старый релиз GitHub ${old_tag}..."
+            gh release delete "${old_tag}" --yes || true
+          done

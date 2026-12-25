@@ -4,9 +4,16 @@
 
 Поставляется в виде **единого статического бинарного файла** без внешних runtime-зависимостей и использует **PostgreSQL 16+** в качестве единого хранилища метаданных, поисковых индексов и настроек безопасности.
 
-> **Текущая версия:** `v1.1.10-7` (11 форматов)  
-> **Лицензия:** [Eclipse Public License 2.0 (EPL-2.0)](LICENSE)  
-> **Документация:** [История изменений](CHANGELOG.md) · [Результаты тестирования](stresstest.md) · [Техническое задание](docs/TECHNICAL_SPEC_GO.md) · [Дорожная карта](docs/ROADMAP.md) · [Установка (`.deb`/`.rpm`)](docs/INSTALLATION.md) · [Внешние PostgreSQL и Nginx](docs/standalone_install/README.md) · [План тестирования](docs/PREPROD_TESTING_PLAN.md)
+> **Текущая версия:** `v1.1.10-8` (11 форматов)  
+> **Лицензия:** [(EPL-2.0)](LICENSE)  
+> **Документация:**: 
+    - [История изменений](CHANGELOG.md)
+    - [Результаты тестирования](stresstest.md)
+    - [Техническое задание](docs/TECHNICAL_SPEC_GO.md)
+    - [Дорожная карта](docs/ROADMAP.md)
+    - [Установка (`.deb`/`.rpm`)](docs/INSTALLATION.md) 
+    - [Внешние PostgreSQL и Nginx](docs/standalone_install/README.md) 
+    - [План тестирования](docs/PREPROD_TESTING_PLAN.md)
 
 ---
 

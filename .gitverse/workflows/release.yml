@@ -1,0 +1,256 @@
+name: Release (Linux x86_64)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег версии для ручного запуска (например, v1.1.10-7)'
+        required: true
+        default: ''
+
+jobs:
+  build-and-release:
+    name: Build & Publish Linux amd64 Binary
+    runs-on: ubuntu-latest
+    container:
+      image: node:22-bookworm-slim
+
+    steps:
+      - name: Install build dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            dpkg \
+            git \
+            jq \
+            gcc \
+            libc6-dev \
+            rpm
+          rm -rf /var/lib/apt/lists/*
+          node -v
+          npm -v
+          git --version
+
+      - name: Checkout repository
+        shell: bash
+        env:
+          GV_SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          SERVER="${GV_SERVER%/}"
+          AUTH="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git -c advice.detachedHead=false \
+            -c "http.extraHeader=AUTHORIZATION: basic ${AUTH}" \
+            clone --depth=1 --branch "${REF_NAME}" --single-branch \
+            "${SERVER}/${REPO}.git" .
+          git log -1 --oneline
+
+      - name: Determine release tag and version
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          INPUT_TAG="${{ inputs.tag }}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ -z "${INPUT_TAG}" ]; then
+              echo "Ошибка: при ручном запуске workflow_dispatch укажите тег версии (например, v1.1.10-7)" >&2
+              exit 1
+            fi
+            TAG="${INPUT_TAG}"
+          else
+            TAG="${{ github.ref_name }}"
+          fi
+          case "${TAG}" in
+            v*) ;;
+            *) TAG="v${TAG}" ;;
+          esac
+          VERSION="${TAG#v}"
+          RPM_VERSION="${VERSION%%-*}"
+          if [[ "${VERSION}" == *-* ]]; then
+            RPM_RELEASE="${VERSION#*-}"
+          else
+            RPM_RELEASE="1"
+          fi
+          RPM_RELEASE="${RPM_RELEASE//-/.}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "rpm_version=${RPM_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "rpm_release=${RPM_RELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Сборка релиза: tag=${TAG}, version=${VERSION}, rpm=${RPM_VERSION}-${RPM_RELEASE}"
+
+      - name: Install Go (from go.mod)
+        shell: bash
+        run: |
+          set -euo pipefail
+          GO_VERSION="$(awk '/^go / {print $2; exit}' go.mod)"
+          TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
+          echo "Устанавливаем Go ${GO_VERSION} (${TARBALL})..."
+          curl -fSL --retry 5 --retry-delay 5 --connect-timeout 30 \
+            -o "/tmp/${TARBALL}" "https://go.dev/dl/${TARBALL}"
+          rm -rf /usr/local/go
+          tar -C /usr/local -xzf "/tmp/${TARBALL}"
+          rm -f "/tmp/${TARBALL}"
+          ln -sf /usr/local/go/bin/go /usr/local/bin/go
+          ln -sf /usr/local/go/bin/gofmt /usr/local/bin/gofmt
+          echo "/usr/local/go/bin" >> "$GITHUB_PATH"
+          go version
+
+      - name: Build Frontend SPA (React 19 + Vite)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd web
+          npm ci --no-audit --no-fund
+          npm run build
+          touch dist/.gitkeep
+
+      - name: Run go vet, security checks and unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd web && npm audit --audit-level=high)
+          go vet ./...
+          go test -race -count=1 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      - name: Build static Linux amd64 binary and .deb/.rpm packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          VERSION="${{ steps.meta.outputs.version }}"
+          OUT="dist/artifact-registry-linux-amd64"
+
+          GOOS=linux GOARCH=amd64 CGO_ENABLED=0 \
+            go build -trimpath \
+            -ldflags="-s -w -X artifact-registry/internal/api.AppVersion=${VERSION}" \
+            -o "${OUT}" ./cmd/artifact-registry
+
+          chmod +x "${OUT}"
+          "${OUT}" version
+
+          ./deploy/packaging/build-packages.sh "${VERSION}" "${OUT}"
+
+          RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
+          (
+            cd dist
+            sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256
+            sha256sum "artifact-registry_${VERSION}_amd64.deb" > "artifact-registry_${VERSION}_amd64.deb.sha256"
+            sha256sum "${RPM_NAME}" > "${RPM_NAME}.sha256"
+          )
+          ls -lh dist/
+          cat dist/*.sha256
+
+      - name: Create or update GitVerse Release and prune old releases (keep last 3)
+        shell: bash
+        env:
+          GV_API: https://api.gitverse.ru
+          REPO: ${{ github.repository }}
+          API_KEY: ${{ secrets.GITVERSE_API_KEY }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          TARGET_BRANCH: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${API_KEY}" ]; then
+            echo "Ошибка: не задан секрет GITVERSE_API_KEY (токен GitVerse с правом 'Репозитории -> Запись')." >&2
+            exit 1
+          fi
+
+          ACCEPT_HDR="Accept: application/vnd.gitverse.object+json;version=1"
+          AUTH_HDR="Authorization: Bearer ${API_KEY}"
+
+          NOTES=""
+          if [ -f CHANGELOG.md ]; then
+            NOTES=$(awk -v ver="${VERSION}" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md | sed -e '/./,$!d')
+          fi
+          if [ -z "${NOTES}" ]; then
+            NOTES="Релиз **Artifact Registry ${TAG}** (статический бинарник Linux x86_64 со встроенным Web UI)."
+          fi
+
+          RELEASE_ID=$(curl -fsS -H "${AUTH_HDR}" -H "${ACCEPT_HDR}" \
+            "${GV_API}/repos/${REPO}/releases/tags/${TAG}" 2>/dev/null | jq -r '.id // empty' || true)
+
+          if [ -z "${RELEASE_ID}" ]; then
+            PAYLOAD=$(jq -n \
+              --arg tag "${TAG}" \
+              --arg name "Artifact Registry ${TAG}" \
+              --arg target "${TARGET_BRANCH}" \
+              --arg body "${NOTES}" \
+              '{tag_name: $tag, name: $name, target_commitish: $target, body: $body, draft: false, prerelease: false, is_authorized_only: false}')
+
+            RESPONSE=$(curl -fsS -X POST \
+              -H "${AUTH_HDR}" \
+              -H "${ACCEPT_HDR}" \
+              -H "Content-Type: application/json" \
+              -d "${PAYLOAD}" \
+              "${GV_API}/repos/${REPO}/releases")
+            RELEASE_ID=$(printf '%s' "${RESPONSE}" | jq -r '.id // empty')
+            if [ -z "${RELEASE_ID}" ] || [ "${RELEASE_ID}" = "null" ]; then
+              echo "Ошибка создания релиза в GitVerse. Ответ API: ${RESPONSE}" >&2
+              exit 1
+            fi
+            echo "Создан новый релиз GitVerse ID=${RELEASE_ID} для тега ${TAG}"
+          else
+            echo "Используем существующий релиз GitVerse ID=${RELEASE_ID} для тега ${TAG}"
+          fi
+
+          upload_asset() {
+            local filepath="$1"
+            local filename
+            filename="$(basename "${filepath}")"
+
+            local existing_id
+            existing_id=$(curl -fsS -H "${AUTH_HDR}" -H "${ACCEPT_HDR}" \
+              "${GV_API}/repos/${REPO}/releases/${RELEASE_ID}/assets" \
+              | jq -r --arg n "${filename}" '(. // [])[] | select(.name == $n) | .id' | head -n 1 || true)
+
+            if [ -n "${existing_id}" ]; then
+              curl -fsS -X DELETE -H "${AUTH_HDR}" -H "${ACCEPT_HDR}" \
+                "${GV_API}/repos/${REPO}/releases/${RELEASE_ID}/assets/${existing_id}"
+            fi
+
+            curl -fsS --retry 3 --retry-delay 3 -X POST \
+              -H "${AUTH_HDR}" \
+              -H "${ACCEPT_HDR}" \
+              -H "Content-Type: multipart/form-data" \
+              -F "attachment=@${filepath}" \
+              "${GV_API}/repos/${REPO}/releases/${RELEASE_ID}/assets?name=${filename}" >/dev/null
+
+            echo "Загружен артефакт в GitVerse: ${filename}"
+          }
+
+          RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
+          upload_asset "dist/artifact-registry-linux-amd64"
+          upload_asset "dist/artifact-registry-linux-amd64.sha256"
+          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb"
+          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb.sha256"
+          upload_asset "dist/${RPM_NAME}"
+          upload_asset "dist/${RPM_NAME}.sha256"
+
+          # Храним только 3 последних не-draft релиза
+          OLD_IDS=$(curl -fsS -H "${AUTH_HDR}" -H "${ACCEPT_HDR}" \
+            "${GV_API}/repos/${REPO}/releases?per_page=100" \
+            | jq -r '[.[] | select(.draft != true)] | sort_by(.created_at) | reverse | .[3:][]?.id')
+
+          for old_id in ${OLD_IDS}; do
+            echo "Удаляем старый релиз GitVerse ID=${old_id}..."
+            curl -fsS -X DELETE -H "${AUTH_HDR}" -H "${ACCEPT_HDR}" \
+              "${GV_API}/repos/${REPO}/releases/${old_id}" >/dev/null || true
+          done

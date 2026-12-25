@@ -20,6 +20,17 @@
 
 ---
 
+## [1.1.10-8] — 2026-12-25
+
+### Исправлено
+- **Proxy (`rpm`, `apt`, `maven2`, `raw`) и `Browse` UI:** предотвращено кэширование HTML-листингов каталогов (`text/html`) и HTML-заглушек как артефактов (`ProxyFetchOptions.RejectHTML` / `RejectDirRedirect` в `internal/repository/proxy.go`, отсев путей с завершающим `/` в обработчиках форматов). В `web/src/features/browse/BrowsePage.tsx` выбор ассета (`onSelectAsset`) ограничен листовыми узлами (`node.is_leaf`), чтобы не-листовые папки с исторической коллизией `asset_id` продолжали раскрываться как каталоги. Для удаления уже попавших в БД записей без прямого SQL используйте `GET /api/v1/repositories/{name}/browse` (найти `asset_id`) и `DELETE /api/v1/assets/{id}`.
+
+### Инфраструктура и CI/CD
+- Добавлены раздельные пайплайны `.gitverse/workflows/` (с публикацией релизов через `https://api.gitverse.ru` и ротацией до 3 последних релизов) и `.github/workflows/` (через `gh release` и ротацией до 3 последних релизов).
+- В `.gitea/workflows/release.yml` добавлена ротация до 3 последних не-draft релизов.
+
+---
+
 ## [1.1.10-7] — 2026-12-24
 
 ### Исправлено и улучшено (по итогам стресс-теста `172.31.6.8`)

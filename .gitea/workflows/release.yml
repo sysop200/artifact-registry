@@ -236,3 +236,14 @@ jobs:
           RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
           upload_asset "dist/${RPM_NAME}"
           upload_asset "dist/${RPM_NAME}.sha256"
+
+          # Храним только 3 последних не-draft релиза
+          OLD_IDS=$(curl -fsS -H "Authorization: token ${TOKEN}" \
+            "${GITEA_API}/repos/${REPO}/releases?limit=100" \
+            | jq -r '[.[] | select(.draft != true)] | sort_by(.created_at) | reverse | .[3:][]?.id')
+
+          for old_id in ${OLD_IDS}; do
+            echo "Удаляем старый релиз Gitea ID=${old_id}..."
+            curl -fsS -X DELETE -H "Authorization: token ${TOKEN}" \
+              "${GITEA_API}/repos/${REPO}/releases/${old_id}" >/dev/null || true
+          done
