@@ -84,7 +84,7 @@ func isRPMMetadataPath(p string) bool {
 func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		if assetPath == "" {
+		if assetPath == "" || strings.HasSuffix(r.URL.Path, "/") {
 			http.NotFound(w, r)
 			return
 		}
@@ -97,6 +97,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			ab, err := rt.Proxy.Fetch(r.Context(), repo, assetPath, r.URL.RawQuery, repository.ProxyFetchOptions{
 				IsMetadata: isMeta,
 				Kind:       kind,
+				RejectHTML: true,
 			})
 			if err != nil {
 				repository.WriteDomainHTTPError(w, err)

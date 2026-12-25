@@ -92,9 +92,6 @@ function TreeBranch({
                   onSelectAsset(node.asset_id);
                 } else {
                   setExpanded((prev) => ({ ...prev, [node.request_path]: !prev[node.request_path] }));
-                  if (node.asset_id) {
-                    onSelectAsset(node.asset_id);
-                  }
                 }
               }}
               style={{ paddingLeft: `${depth * 16 + 10}px` }}

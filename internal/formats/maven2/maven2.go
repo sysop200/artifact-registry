@@ -129,7 +129,7 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 }
 
 func (p *Plugin) handleGet(w http.ResponseWriter, r *http.Request, repo *repository.Repository, assetPath string, rt *repository.PluginRuntime) {
-	if assetPath == "" {
+	if assetPath == "" || strings.HasSuffix(r.URL.Path, "/") {
 		http.NotFound(w, r)
 		return
 	}
@@ -157,6 +157,7 @@ func (p *Plugin) handleGet(w http.ResponseWriter, r *http.Request, repo *reposit
 			IsMetadata: isMeta,
 			Kind:       kind,
 			Component:  comp,
+			RejectHTML: true,
 		})
 	} else {
 		ab, err = rt.Content.GetAssetByPath(r.Context(), repo.ID, assetPath)

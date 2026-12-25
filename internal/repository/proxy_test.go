@@ -280,3 +280,77 @@ func TestCheckUpstreamFormats(t *testing.T) {
 		})
 	}
 }
+
+func TestProxyFetchRejectsHTMLDirectoryListing(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/8.0":
+			http.Redirect(w, r, "/8.0/", http.StatusMovedPermanently)
+		case "/8.0/":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html><body><h1>Index of /8.0/</h1></body></html>"))
+		case "/portal-error.rpm":
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			_, _ = w.Write([]byte("<html><body>Access Portal</body></html>"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, nil))
+	pe, err := NewProxyEngine(&Manager{}, nil, newTestHTTPClient(t), logger)
+	if err != nil {
+		t.Fatalf("NewProxyEngine: %v", err)
+	}
+	defer pe.Close()
+
+	repo := &Repository{
+		ID:     uuid.New(),
+		Name:   "redos-proxy",
+		Format: "rpm",
+		Type:   TypeProxy,
+		Config: RepositoryConfig{
+			Proxy: &ProxyConfig{
+				RemoteURL:               srv.URL,
+				NegativeCacheEnabled:    true,
+				NegativeCacheTTLMinutes: 5,
+			},
+		},
+	}
+
+	// 1. RejectHTML отклоняет 301 -> /8.0/ (text/html) без обращения к content.PutAsset
+	_, err = pe.fetchFromUpstream(context.Background(), repo, "8.0", "", nil, ProxyFetchOptions{
+		Kind:       "rpm",
+		RejectHTML: true,
+	}, "neg:8.0")
+	if !errors.Is(err, ErrAssetNotFound) {
+		t.Fatalf("expected ErrAssetNotFound for /8.0 directory listing, got %v", err)
+	}
+
+	// 2. RejectHTML отклоняет 200 text/html даже без завершающего '/' в finalURL
+	_, err = pe.fetchFromUpstream(context.Background(), repo, "portal-error.rpm", "", nil, ProxyFetchOptions{
+		Kind:       "rpm",
+		RejectHTML: true,
+	}, "neg:portal-error.rpm")
+	if !errors.Is(err, ErrAssetNotFound) {
+		t.Fatalf("expected ErrAssetNotFound for text/html response, got %v", err)
+	}
+
+	// 3. RejectDirRedirect (режим raw) отклоняет редирект /8.0 -> /8.0/ (text/html)
+	_, err = pe.fetchFromUpstream(context.Background(), repo, "8.0", "", nil, ProxyFetchOptions{
+		Kind:              "raw",
+		RejectDirRedirect: true,
+	}, "neg:raw:8.0")
+	if !errors.Is(err, ErrAssetNotFound) {
+		t.Fatalf("expected ErrAssetNotFound for raw dir redirect, got %v", err)
+	}
+
+	if pe.isAutoBlocked(repo.ID) {
+		t.Fatalf("upstream should not be auto-blocked on rejected HTML responses")
+	}
+	if !strings.Contains(logBuf.String(), "proxy rejected HTML directory/unexpected response") {
+		t.Fatalf("expected warning log about rejected HTML response, got: %s", logBuf.String())
+	}
+}

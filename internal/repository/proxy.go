@@ -190,12 +190,14 @@ func (p *ProxyEngine) putMetaCache(repo *Repository, cleanPath string, ab *Asset
 
 // ProxyFetchOptions задаёт форматные параметры при проксировании.
 type ProxyFetchOptions struct {
-	IsMetadata  bool
-	Kind        string
-	Component   *ComponentCoord
-	OverrideURL string // явный upstream URL (например, files.pythonhosted.org для PyPI или CDN для npm)
-	Headers     map[string]string
-	Transform   func(body io.Reader, contentType string) (io.Reader, error)
+	IsMetadata        bool
+	Kind              string
+	Component         *ComponentCoord
+	OverrideURL       string // явный upstream URL (например, files.pythonhosted.org для PyPI или CDN для npm)
+	Headers           map[string]string
+	Transform         func(body io.Reader, contentType string) (io.Reader, error)
+	RejectHTML        bool // отклонять text/html ответы upstream (не кэшировать HTML-листинги и HTML-заглушки)
+	RejectDirRedirect bool // отклонять text/html ответы, если finalURL после редиректа оканчивается на '/'
 }
 
 // Fetch получает артефакт из локального кэша или запрашивает его у upstream через singleflight.
@@ -486,6 +488,28 @@ func (p *ProxyEngine) fetchFromUpstream(
 			return nil, fmt.Errorf("%w: upstream returned HTTP %d (%s)", ErrUpstreamUnavailable, resp.StatusCode, finalHost)
 		}
 		return nil, fmt.Errorf("%w: upstream returned HTTP %d", ErrUpstreamUnavailable, resp.StatusCode)
+	}
+
+	respCT := strings.ToLower(strings.TrimSpace(strings.Split(resp.Header.Get("Content-Type"), ";")[0]))
+	isHTMLResp := respCT == "text/html" || respCT == "application/xhtml+xml"
+	isDirFinalURL := strings.HasSuffix(strings.Split(finalURL, "?")[0], "/")
+	if isHTMLResp && (opts.RejectHTML || (opts.RejectDirRedirect && isDirFinalURL)) {
+		p.recordUpstreamSuccess(repo.ID)
+		p.logger.Warn("proxy rejected HTML directory/unexpected response",
+			"repo", repo.Name,
+			"path", cleanPath,
+			"url", targetURL,
+			"final_url", finalURL,
+			"content_type", resp.Header.Get("Content-Type"),
+		)
+		if repo.Config.Proxy.NegativeCacheEnabled {
+			ttl := time.Duration(repo.Config.Proxy.NegativeCacheTTLMinutes) * time.Minute
+			p.negCache.Set(negKey, negCacheEntry{
+				cacheToken: repo.CacheToken,
+				expiresAt:  time.Now().UTC().Add(ttl),
+			})
+		}
+		return nil, ErrAssetNotFound
 	}
 
 	p.recordUpstreamSuccess(repo.ID)

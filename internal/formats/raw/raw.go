@@ -57,6 +57,10 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 			http.NotFound(w, r)
 			return
 		}
+		if repo.Type == repository.TypeProxy && strings.HasSuffix(r.URL.Path, "/") {
+			http.NotFound(w, r)
+			return
+		}
 		var (
 			ab  *repository.AssetWithBlob
 			err error
@@ -64,8 +68,9 @@ func (p *Plugin) HandleHTTP(w http.ResponseWriter, r *http.Request, repo *reposi
 		if repo.Type == repository.TypeProxy {
 			dir, file := splitRawCoords(assetPath)
 			ab, err = rt.Proxy.Fetch(r.Context(), repo, assetPath, r.URL.RawQuery, repository.ProxyFetchOptions{
-				IsMetadata: false,
-				Kind:       "raw",
+				IsMetadata:        false,
+				Kind:              "raw",
+				RejectDirRedirect: true,
 				Component: &repository.ComponentCoord{
 					Namespace: dir,
 					Name:      file,
