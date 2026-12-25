@@ -26,8 +26,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends dpkg rpm jq
 
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - name: Checkout repository (SHA-256)
+        shell: bash
+        env:
+          GH_SERVER: ${{ github.server_url }}
+          REPO: ${{ github.repository }}
+          TOKEN: ${{ github.token }}
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          SERVER="${GH_SERVER%/}"
+          AUTH="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          git init --object-format=sha256 .
+          git remote add origin "${SERVER}/${REPO}.git"
+          git -c "http.extraHeader=AUTHORIZATION: basic ${AUTH}" \
+            fetch --depth=1 origin "${REF}"
+          git -c advice.detachedHead=false checkout --detach FETCH_HEAD
+          git log -1 --oneline
 
       - name: Determine release tag and version
         id: meta
