@@ -20,6 +20,12 @@
 
 ---
 
+## [1.1.10-9] — 2026-12-25
+
+### Инфраструктура и CI/CD
+- **GitVerse Actions:** переключение `apt` на `mirror.yandex.ru`, упаковка релизных ассетов в `.tar.gz` + `SHA256SUMS.txt` под требования белого списка GitVerse, секрет `GV_API_KEY`, `--retry-all-errors` + fallback `dl.google.com/go/` при загрузке Go.
+- **GitHub Actions:** явный SHA-256 checkout (`git init --object-format=sha256` + `fetch --depth=1`) вместо `actions/checkout@v4`.
+
 ## [1.1.10-8] — 2026-12-25
 
 ### Исправлено
