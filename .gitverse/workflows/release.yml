@@ -97,8 +97,10 @@ jobs:
           GO_VERSION="$(awk '/^go / {print $2; exit}' go.mod)"
           TARBALL="go${GO_VERSION}.linux-amd64.tar.gz"
           echo "Устанавливаем Go ${GO_VERSION} (${TARBALL})..."
-          curl -fSL --retry 5 --retry-delay 5 --connect-timeout 30 \
-            -o "/tmp/${TARBALL}" "https://go.dev/dl/${TARBALL}"
+          curl -fSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
+            -o "/tmp/${TARBALL}" "https://go.dev/dl/${TARBALL}" || \
+          curl -fSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 \
+            -o "/tmp/${TARBALL}" "https://dl.google.com/go/${TARBALL}"
           rm -rf /usr/local/go
           tar -C /usr/local -xzf "/tmp/${TARBALL}"
           rm -f "/tmp/${TARBALL}"
@@ -144,14 +146,19 @@ jobs:
           ./deploy/packaging/build-packages.sh "${VERSION}" "${OUT}"
 
           RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
+          BIN_TAR="artifact-registry-${VERSION}-linux-amd64.tar.gz"
+          DEB_NAME="artifact-registry_${VERSION}_amd64.deb"
+          DEB_TAR="${DEB_NAME}.tar.gz"
+          RPM_TAR="${RPM_NAME}.tar.gz"
           (
             cd dist
-            sha256sum artifact-registry-linux-amd64 > artifact-registry-linux-amd64.sha256
-            sha256sum "artifact-registry_${VERSION}_amd64.deb" > "artifact-registry_${VERSION}_amd64.deb.sha256"
-            sha256sum "${RPM_NAME}" > "${RPM_NAME}.sha256"
+            tar -czf "${BIN_TAR}" artifact-registry-linux-amd64
+            tar -czf "${DEB_TAR}" "${DEB_NAME}"
+            tar -czf "${RPM_TAR}" "${RPM_NAME}"
+            sha256sum artifact-registry-linux-amd64 "${DEB_NAME}" "${RPM_NAME}" "${BIN_TAR}" "${DEB_TAR}" "${RPM_TAR}" > SHA256SUMS.txt
           )
           ls -lh dist/
-          cat dist/*.sha256
+          cat dist/SHA256SUMS.txt
 
       - name: Create or update GitVerse Release and prune old releases (keep last 3)
         shell: bash
@@ -226,23 +233,29 @@ jobs:
                 "${GV_API}/repos/${REPO}/releases/${RELEASE_ID}/assets/${existing_id}"
             fi
 
-            curl -fsS --retry 3 --retry-delay 3 -X POST \
+            local resp_file http_code
+            resp_file="$(mktemp)"
+            http_code=$(curl -sS --retry 3 --retry-delay 3 --retry-all-errors \
+              -o "${resp_file}" -w '%{http_code}' -X POST \
               -H "${AUTH_HDR}" \
               -H "${ACCEPT_HDR}" \
-              -H "Content-Type: multipart/form-data" \
               -F "attachment=@${filepath}" \
-              "${GV_API}/repos/${REPO}/releases/${RELEASE_ID}/assets?name=${filename}" >/dev/null
+              "${GV_API}/repos/${REPO}/releases/${RELEASE_ID}/assets?name=${filename}")
+            if [ "${http_code}" -lt 200 ] || [ "${http_code}" -ge 300 ]; then
+              echo "Ошибка загрузки ${filename}: HTTP ${http_code}. Ответ API: $(cat "${resp_file}")" >&2
+              rm -f "${resp_file}"
+              exit 1
+            fi
+            rm -f "${resp_file}"
 
             echo "Загружен артефакт в GitVerse: ${filename}"
           }
 
           RPM_NAME="artifact-registry-${{ steps.meta.outputs.rpm_version }}-${{ steps.meta.outputs.rpm_release }}.x86_64.rpm"
-          upload_asset "dist/artifact-registry-linux-amd64"
-          upload_asset "dist/artifact-registry-linux-amd64.sha256"
-          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb"
-          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb.sha256"
-          upload_asset "dist/${RPM_NAME}"
-          upload_asset "dist/${RPM_NAME}.sha256"
+          upload_asset "dist/artifact-registry-${VERSION}-linux-amd64.tar.gz"
+          upload_asset "dist/artifact-registry_${VERSION}_amd64.deb.tar.gz"
+          upload_asset "dist/${RPM_NAME}.tar.gz"
+          upload_asset "dist/SHA256SUMS.txt"
 
           # Храним только 3 последних не-draft релиза
           OLD_IDS=$(curl -fsS -H "${AUTH_HDR}" -H "${ACCEPT_HDR}" \
