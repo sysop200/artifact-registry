@@ -158,14 +158,14 @@ jobs:
         env:
           GV_API: https://api.gitverse.ru
           REPO: ${{ github.repository }}
-          API_KEY: ${{ secrets.GITVERSE_API_KEY }}
+          API_KEY: ${{ secrets.GV_API_KEY }}
           TAG: ${{ steps.meta.outputs.tag }}
           VERSION: ${{ steps.meta.outputs.version }}
           TARGET_BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           if [ -z "${API_KEY}" ]; then
-            echo "Ошибка: не задан секрет GITVERSE_API_KEY (токен GitVerse с правом 'Репозитории -> Запись')." >&2
+            echo "Ошибка: не задан секрет GV_API_KEY (токен GitVerse с правом 'Репозитории -> Запись')." >&2
             exit 1
           fi
 
